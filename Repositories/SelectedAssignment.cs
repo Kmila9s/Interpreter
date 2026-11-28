@@ -27,6 +27,9 @@ public class SelectionChoice
     /// Gets or sets whether this is the 'others' (default) branch.
     /// </summary>
     public bool IsOthers { get; set; } = false;
+
+    /// <summary>The choices resolved once (v3.2.2): what matching reads.</summary>
+    internal IReadOnlyList<CompiledChoice> Compiled { get; set; } = [];
 }
 
 /// <summary>
@@ -153,18 +156,15 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
         // first normalises both sides to integers via BinaryOrDecimalToInt
         // and falls back to string equality only when either side isn't
         // numeric. Also handles bit-string chars ('0', '1').
+        if (!_choicesCompiled) CompileChoices(); // choices added after construction (tests)
         foreach (var choice in Choices)
         {
             if (choice.IsOthers) { defaultChoice = choice; continue; }
-            foreach (var choiceVal in choice.Choices)
+            if (choice.Compiled.Any(c => c.Matches(selectorValue, matching: false, numeric: true)))
             {
-                if (CaseChoice.Matches(choiceVal, selectorValue, numeric: true))
-                {
-                    matched = choice;
-                    break;
-                }
+                matched = choice;
+                break;
             }
-            if (matched != null) break;
         }
 
         var chosen = matched ?? defaultChoice;
@@ -235,6 +235,17 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
         // checks — which until now only reached plain concurrent + process
         // assignments — to this selected (with…select) form.
         foreach (var choice in Choices) _target.Validate(choice, choice.ValueExpression, sourceLine);
+        CompileChoices();
+    }
+
+    private bool _choicesCompiled;
+
+    /// <summary>Resolves every choice once (literals, constants, enumeration literals, ranges).</summary>
+    private void CompileChoices()
+    {
+        foreach (var choice in Choices)
+            choice.Compiled = [.. choice.Choices.Select(c => CompiledChoice.Resolve(c, _variables))];
+        _choicesCompiled = true;
     }
 
     private void CompileSelector() =>
@@ -276,8 +287,14 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
                 _streamer.MoveNext();
             }
 
-            // Parse choices until ',' or ';'
+            // Parse choices until ',' or ';' — one choice per `|` (a range `1 to 3` is one choice).
             bool sawOthers = false;
+            var choiceTokens = new List<string>();
+            void EndChoice()
+            {
+                if (choiceTokens.Count > 0) choice.Choices.Add(string.Join(" ", choiceTokens));
+                choiceTokens.Clear();
+            }
             while (_streamer.Current != null && _streamer.Current.Value != "," && _streamer.Current.Value != ";")
             {
                 string val = _streamer.Current.Value;
@@ -305,11 +322,13 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
                             _streamer.Current);
 
                     // Add as a choice value
-                    choice.Choices.Add(val);
+                    choiceTokens.Add(val);
                 }
+                else EndChoice();
 
                 _streamer.MoveNext();
             }
+            EndChoice();
 
             Choices.Add(choice);
 

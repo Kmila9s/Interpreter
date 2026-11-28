@@ -35,6 +35,9 @@ public class CaseWhenBranch
     /// Zero means unknown.
     /// </summary>
     public int ConditionLine { get; set; }
+
+    /// <summary>The choices resolved once when the statement is read (v3.2.2): what matching reads.</summary>
+    internal IReadOnlyList<CompiledChoice> Compiled { get; set; } = [];
 }
 
 /// <summary>
@@ -192,44 +195,45 @@ public class CaseStructure : ISControl
     /// </summary>
     public async Task ExecuteAsync()
     {
-        // Expression selector (e.g. `case to_integer(cnt_q) is`) — evaluate the
-        // expression at run time; otherwise fall through on a resolved signal.
-        bool exprSelector = HasExpressionSelector;
-        if (!exprSelector && _selector is null) return;
+        if (SelectorValue() is not { } selectorValue) return;
+        int picked = SelectBranch(selectorValue);
+        if (picked >= 0) await new Executer(Branches[picked].Tasks).ExecuteAsync();
+    }
 
-        string selectorValue = exprSelector
-            ? EvaluateSelectorExpression()
-            : (_selector!.Value?.ToString() ?? "");
-
-        CaseWhenBranch? othersBranch = null;
-        foreach (var branch in Branches)
+    /// <summary>
+    /// The selector's value now, without quotes: an expression selector evaluated, a sliced
+    /// selector's slice (range-aware); null when the case has no selector it can read.
+    /// </summary>
+    public string? SelectorValue()
+    {
+        if (HasExpressionSelector) return EvaluateSelectorExpression();
+        if (_selector is null) return null;
+        string value = _selector.Value?.ToString()?.Replace("\"", "").Replace("'", "").Trim() ?? "";
+        if (HasSelectorSlice && value.Length > 0)
         {
-            // Save 'others' as the fallback but keep scanning for an exact arm.
-            if (branch.IsOthers)
-            {
-                othersBranch ??= branch;
-                continue;
-            }
-
-            // Check if selector matches any of the choices
-            foreach (var choice in branch.Choices)
-            {
-                bool hit = CaseChoice.Matches(choice, selectorValue, IsMatching, exprSelector);
-                if (hit)
-                {
-                    Executer executer = new(branch.Tasks);
-                    await executer.ExecuteAsync();
-                    return;
-                }
-            }
+            var (startPos, width) = _selector.SliceToSpan(_selectorSliceHigh, _selectorSliceLow, value.Length);
+            if (startPos >= 0 && width > 0 && startPos + width <= value.Length) value = value.Substring(startPos, width);
         }
+        return value;
+    }
 
-        // No explicit arm matched — run 'others' if present.
-        if (othersBranch != null)
+    /// <summary>
+    /// The alternative <paramref name="selectorValue"/> selects: the first whose choices match
+    /// (compiled once, G106/G107), else <c>others</c>; -1 when none. The single matcher of
+    /// every case path (process, resumable after <c>wait</c>, subprogram body).
+    /// </summary>
+    public int SelectBranch(string selectorValue)
+    {
+        bool numeric = HasExpressionSelector;
+        int others = -1;
+        for (int i = 0; i < Branches.Count; i++)
         {
-            Executer executer = new(othersBranch.Tasks);
-            await executer.ExecuteAsync();
+            var branch = Branches[i];
+            if (branch.IsOthers) { if (others < 0) others = i; continue; }
+            foreach (var choice in branch.Compiled)
+                if (choice.Matches(selectorValue, IsMatching, numeric)) return i;
         }
+        return others;
     }
 
     /// <summary>
@@ -333,23 +337,21 @@ public class CaseStructure : ISControl
         var seenChoices = new List<string>();
         foreach (var br in Branches)
         {
-            // Ranges (`a to b`) are currently stored as loose tokens
-            // ("a", "to", "b"), not as a single value — comparing those tokens
-            // would false-positive (e.g. two ranges both contribute a "to").
-            // Skip duplicate-checking any branch that contains a range.
-            bool hasRange = br.Choices.Any(c =>
-                c.Equals("to", StringComparison.OrdinalIgnoreCase) ||
-                c.Equals("downto", StringComparison.OrdinalIgnoreCase));
-            if (hasRange) continue;
-
             foreach (var ch in br.Choices)
             {
+                // A range (`a to b`) is not one value: not compared here.
+                if (ch.Contains(" to ", StringComparison.OrdinalIgnoreCase)
+                    || ch.Contains(" downto ", StringComparison.OrdinalIgnoreCase)) continue;
                 if (seenChoices.Any(prev => CaseChoice.Matches(prev, ch, numeric: true)))
                     throw new ParserException(
                         $"duplicate case choice '{ch}'", _streamer.Current ?? _streamer.Previous);
                 seenChoices.Add(ch);
             }
         }
+
+        // Every choice resolved once, here (v3.2.2): literals, constants, enumeration literals, ranges.
+        foreach (var br in Branches)
+            br.Compiled = [.. br.Choices.Select(c => CompiledChoice.Resolve(c, _variables))];
 
         // C6 (non-exhaustive): a std_logic / std_logic_vector / bit selector
         // always requires a `when others` branch — those types carry meta-values
@@ -480,6 +482,13 @@ public class CaseStructure : ISControl
         _streamer.Expect(KEYWORDS); // consume 'when'
 
         var branch = new CaseWhenBranch { ConditionLine = condLine };
+        // The tokens of the choice being read: one choice per `|` (a range `1 to 5` is one choice, G106).
+        var choiceTokens = new List<string>();
+        void EndChoice()
+        {
+            if (choiceTokens.Count > 0) branch.Choices.Add(string.Join(" ", choiceTokens));
+            choiceTokens.Clear();
+        }
 
         // Parse choices (can be multiple separated by '|')
         // Safety: limit iterations to prevent infinite loop
@@ -510,6 +519,7 @@ public class CaseStructure : ISControl
             }
             else if (currentValue == "|")
             {
+                EndChoice();
                 _streamer.MoveNext(); // skip separator
             }
             else if (!string.IsNullOrWhiteSpace(currentValue))
@@ -544,7 +554,7 @@ public class CaseStructure : ISControl
                     && !IsKnownChoiceConstant(currentValue))
                     throw new ParserException(
                         $"no declaration for case choice '{currentValue}'", _streamer.Current);
-                branch.Choices.Add(currentValue);
+                choiceTokens.Add(currentValue);
                 _streamer.MoveNext();
             }
             else
@@ -555,6 +565,7 @@ public class CaseStructure : ISControl
 
         if (iterations >= maxIterations)
             throw new InvalidOperationException("Case statement parsing exceeded maximum iterations - possible malformed input");
+        EndChoice();
 
         // Consume '=>' (single token) — required by VHDL after case choices.
         if (_streamer.Current?.Value != "=>")

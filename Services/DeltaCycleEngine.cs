@@ -1357,56 +1357,8 @@ public class DeltaCycleEngine : IDisposable
 
     private async Task<bool> RunTopCaseFromEntryAsync(Process process, CaseStructure caseStruct)
     {
-        // Expression selector (e.g. `case to_integer(cnt_q) is`): no single
-        // signal resolves, so evaluate the expression at run time — mirrors the
-        // concurrent `with <expr> select` path. Plain/sliced-signal selectors
-        // keep their existing behaviour.
-        bool exprSelector = caseStruct.HasExpressionSelector;
-        if (!exprSelector && caseStruct.Selector is null) return false;
-
-        // Mirror the selector-slice + choice-resolution logic from
-        // ExecuteCaseStructureWithSchedulingAsync so behaviour is
-        // identical on the non-wait path.
-        string selectorValue;
-        if (exprSelector)
-        {
-            selectorValue = caseStruct.EvaluateSelectorExpression();
-        }
-        else
-        {
-            selectorValue = caseStruct.Selector!.Value?.ToString()?.Replace("\"", "").Replace("'", "").Trim() ?? "";
-            if (caseStruct.HasSelectorSlice && selectorValue.Length > 0)
-            {
-                int hi = caseStruct.SelectorSliceHigh;
-                int lo = caseStruct.SelectorSliceLow;
-                // Range-aware selector slice: honour the selector's declared range.
-                var (startPos, width) = caseStruct.Selector.SliceToSpan(hi, lo, selectorValue.Length);
-                if (startPos >= 0 && width > 0 && startPos + width <= selectorValue.Length)
-                {
-                    selectorValue = selectorValue.Substring(startPos, width);
-                }
-            }
-        }
-
-        int matchIdx = -1;
-        int fallbackOthersIdx = -1;
-        for (int i = 0; i < caseStruct.Branches.Count; i++)
-        {
-            var b = caseStruct.Branches[i];
-            if (b.IsOthers) { if (fallbackOthersIdx < 0) fallbackOthersIdx = i; continue; }
-            foreach (var choice in b.Choices)
-            {
-                string cleanChoice = ResolveChoiceForCase(choice);
-                bool hit = CaseChoice.Matches(cleanChoice, selectorValue, caseStruct.IsMatching, exprSelector);
-                if (hit)
-                {
-                    matchIdx = i;
-                    break;
-                }
-            }
-            if (matchIdx == i) break;
-        }
-        if (matchIdx < 0) matchIdx = fallbackOthersIdx;
+        if (caseStruct.SelectorValue() is not { } selectorValue) return false;
+        int matchIdx = caseStruct.SelectBranch(selectorValue);
         if (matchIdx < 0) return false;
 
         var pickedBranch = caseStruct.Branches[matchIdx];
@@ -1652,72 +1604,9 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private async Task ExecuteCaseStructureWithSchedulingAsync(CaseStructure caseStruct)
     {
-        // Expression selector (e.g. `case to_integer(cnt_q) is`): evaluate at run
-        // time, mirroring the concurrent `with <expr> select` path. Plain/sliced
-        // signal selectors keep their existing behaviour.
-        bool exprSelector = caseStruct.HasExpressionSelector;
-        if (!exprSelector && caseStruct.Selector is null) return;
-
-        string selectorValue = exprSelector
-            ? caseStruct.EvaluateSelectorExpression()
-            : (caseStruct.Selector!.Value?.ToString()?.Replace("\"", "").Replace("'", "").Trim() ?? "");
-
-        // Bench bug #19 follow-up (P2A CPU dispatch): when the selector is
-        // written as a slice (`case word(23 downto 16) is`), the engine was
-        // reading the whole vector. Extract the slice bits so the choice
-        // comparison sees the right value. Storage convention: MSB-first
-        // (vector position 0 holds the high bit).
-        if (!exprSelector && caseStruct.HasSelectorSlice && selectorValue.Length > 0)
-        {
-            int hi = caseStruct.SelectorSliceHigh;
-            int lo = caseStruct.SelectorSliceLow;
-            // Range-aware selector slice: honour the selector's declared range.
-            var (startPos, width) = caseStruct.Selector!.SliceToSpan(hi, lo, selectorValue.Length);
-            if (startPos >= 0 && width > 0 && startPos + width <= selectorValue.Length)
-            {
-                selectorValue = selectorValue.Substring(startPos, width);
-            }
-        }
-
-        CaseWhenBranch? matchingBranch = null;
-
-        // Find matching branch
-        foreach (var branch in caseStruct.Branches)
-        {
-            if (branch.IsOthers)
-            {
-                // Save others as fallback
-                if (matchingBranch == null)
-                {
-                    matchingBranch = branch;
-                }
-                continue;
-            }
-
-            // Check if any choice matches the selector.
-            //
-            // Bench bug #19 follow-up (P2A FSM): choices captured during
-            // synthesis are raw tokens — string literals (`"00"`), hex
-            // literals (`x"0B"`), integer literals (`5`), AND identifier
-            // references to constants (`OP_LOAD`). The legacy code only
-            // string-compared the raw token to the selector's binary value,
-            // so identifier choices never matched. ResolveChoiceForCase
-            // walks the resolution rules so a case `when OP_LOAD =>` fires
-            // when the selector slice equals the constant's binary value.
-            foreach (var choice in branch.Choices)
-            {
-                string cleanChoice = ResolveChoiceForCase(choice);
-                bool hit = CaseChoice.Matches(cleanChoice, selectorValue, caseStruct.IsMatching, exprSelector);
-                if (hit)
-                {
-                    matchingBranch = branch;
-                    break;
-                }
-            }
-
-            if (matchingBranch == branch)
-                break;
-        }
+        if (caseStruct.SelectorValue() is not { } selectorValue) return;
+        int picked = caseStruct.SelectBranch(selectorValue);
+        CaseWhenBranch? matchingBranch = picked >= 0 ? caseStruct.Branches[picked] : null;
 
         if (matchingBranch != null)
         {
@@ -1737,74 +1626,6 @@ public class DeltaCycleEngine : IDisposable
                 }
             }
         }
-    }
-
-    /// <summary>
-    /// Normalises a raw case-choice token into the same shape as the
-    /// selector's runtime value so the equality test can fire when the
-    /// choice was written as a constant identifier, hex literal, integer
-    /// literal, or quoted bit string. Returns the original (cleaned) text
-    /// when the token doesn't resolve to anything recognisable so the
-    /// legacy string match still has a chance.
-    /// </summary>
-    private string ResolveChoiceForCase(string choice)
-    {
-        Parser.Services.ParseProfile.RecordCompile();
-        string clean = choice?.Trim() ?? string.Empty;
-        if (clean.Length == 0) return clean;
-
-        // `x"NN"`, `"0101"`, `'1'` → their bits.
-        if (Models.HdlLiteral.TryBits(clean, out string literalBits))
-            return literalBits;
-
-        // Identifier reference to a known signal/constant in scope: use the
-        // current value of that signal. Constants don't change so this is
-        // safe; for non-constant signals we capture whatever the latest
-        // value happens to be (an unlikely case-arm pattern, but accepted).
-        try
-        {
-            var match = _allSignals?.FirstOrDefault(v =>
-                v is not null && !string.IsNullOrEmpty(v.Name) &&
-                v.Name.Equals(clean, StringComparison.OrdinalIgnoreCase));
-            if (match is not null)
-            {
-                object? matchValue = match.Value;
-                string v = matchValue?.ToString() ?? string.Empty;
-                // The Variable's Value already has quotes stripped, so it
-                // should be a clean bit string when type is STD_LOGIC_VECTOR.
-                return v.Replace("\"", "").Replace("'", "").Trim();
-            }
-        }
-        catch
-        {
-            // F-G-04 follow-up (2026-07-09): a subtype-typed signal whose
-            // Value hasn't been fully initialised can throw NRE from its
-            // wrapper's ToString. Falling through to the raw-string
-            // fallback below still lets literal-string case arms match,
-            // and package-constant case arms fall through to `when others`
-            // — matches pre-scanner behaviour for those patterns.
-        }
-
-        // Constants from the PackageRegistry (loaded by PackageSubtypeScanner
-        // at project scan time). Package constants aren't part of the arch
-        // signal set but are visible to case-arm matchers via `use
-        // work.<pkg>.all;`.
-        try
-        {
-            var pkgConst = PackageRegistry.Instance.GetConstant(clean);
-            if (pkgConst?.Value != null)
-            {
-                string cv = pkgConst.Value.ToString() ?? string.Empty;
-                return cv.Replace("\"", "").Replace("'", "").Trim();
-            }
-        }
-        catch { /* fall through */ }
-
-        // Plain integer literal — last-resort fallback if the selector
-        // happens to be decimal-shaped too. Not converted to binary here
-        // because the selector's width is unknown at this layer; falling
-        // back to a string match preserves the legacy behaviour.
-        return clean.Replace("\"", string.Empty).Replace("'", string.Empty);
     }
 
     /// <summary>
