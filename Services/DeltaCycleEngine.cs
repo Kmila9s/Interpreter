@@ -1054,7 +1054,7 @@ public class DeltaCycleEngine : IDisposable
         }
         if (waitStmt.IsTimed)
         {
-            ulong delayTicks = _signalScheduler.DelayTicks(waitStmt.DelayFs);
+            ulong delayTicks = _signalScheduler.DelayTicks(waitStmt.CurrentDelayFs());
             ScheduleProcessWake(process, _currentTick + delayTicks);
             process.TimeoutTick = _currentTick + delayTicks;
         }

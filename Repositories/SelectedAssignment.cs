@@ -53,6 +53,9 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
     private readonly HashSet<Variable> _variables;
     /// <summary>The objects in scope (what its delays may read: generics and constants among them).</summary>
     internal HashSet<Variable> Scope => _variables;
+
+    /// <summary>Each choice's compiled assignment (what <see cref="StaticDelays"/> reads its delays from).</summary>
+    internal IEnumerable<Operation> Assignments => _target.Assignments;
     /// <summary>1-based source line of the statement (errors in its condition/selector report it).</summary>
     private int _line;
 

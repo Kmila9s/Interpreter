@@ -44,8 +44,24 @@ public sealed class WaitForStatement : ISControl
     private int _line;
 
 
-    /// <summary>Delay in femtoseconds parsed from the source; 0 for bare wait.</summary>
+    /// <summary>
+    /// Delay in femtoseconds when it is known before the run (over literals and constants);
+    /// 0 for a bare wait or a delay read when the wait runs (<see cref="IsStaticDelay"/>).
+    /// </summary>
     public long DelayFs { get; private set; } = 0;
+
+    // The compiled delay of `wait for`, read each time the wait runs when it reads a
+    // signal or a variable (G112); null otherwise.
+    private Interpreter.Models.TimeExpr? _delay;
+
+    /// <summary>True when the delay is fixed before the run (<see cref="DelayFs"/>).</summary>
+    public bool IsStaticDelay => _delay is null;
+
+    /// <summary>The delay of this execution, in femtoseconds.</summary>
+    public long CurrentDelayFs() =>
+        _delay is null ? DelayFs
+        : _delay.TryEvaluateFs(out long fs) ? fs
+        : throw new ParserException($"cannot evaluate the time expression of the wait statement", _line, 0);
 
     /// <summary>True when this is <c>wait for X unit;</c> — schedule a resume.</summary>
     public bool IsTimed { get; private set; } = false;
@@ -148,7 +164,16 @@ public sealed class WaitForStatement : ISControl
     private void SetDelay(List<Token> tokens)
     {
         string text = string.Join(' ', tokens.Select(t => t.Value));
-        if (!Interpreter.Models.TimeValue.TryEvaluateFs(text, _variables, out long fs))
+        var delay = Interpreter.Models.TimeExpr.Compile(text, _variables);
+        if (delay is { IsStatic: false })
+        {
+            // Over a signal or a variable: read each time the wait runs (G112).
+            _delay = delay;
+            IsTimed = true;
+            IsTerminal = false;
+            return;
+        }
+        if (delay is null || !delay.TryEvaluateFs(out long fs))
             throw new ParserException($"time expression '{text}' is not supported in a wait statement yet", tokens[0]);
         DelayFs = fs;
         IsTimed = DelayFs > 0;

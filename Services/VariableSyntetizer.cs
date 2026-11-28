@@ -1230,7 +1230,7 @@ public class VariableSyntetizer : ISControl
         string text = string.Join(" ", tokens);
         // Generics (`PERIOD`) and the objects declared so far; an expression over
         // signals is kept as text and evaluated where it is used (`wait for`, `after`).
-        return TimeValue.TryEvaluateFs(text, [.. _comparator, .. Variables], out long fs) ? fs : text;
+        return TimeExpr.TryEvaluateFs(text, [.. _comparator, .. Variables], out long fs) ? fs : text;
     }
 
     /// <summary>

@@ -88,7 +88,7 @@ public class Operation : IOperation, IConcurrentStatement {
     public Waveform? Waveform { get; private set; }
 
     /// <summary>The value expressions of the waveform elements after the first.</summary>
-    private List<Operation>? _laterElements;
+    private List<IrExpr>? _laterElements;
 
     /// <summary>
     /// The waveform to schedule, given the first element's value
@@ -99,14 +99,14 @@ public class Operation : IOperation, IConcurrentStatement {
         if (Waveform is not { } w) return [new WaveformElement(first, 0)];
         if (w.IsPlain) return [new WaveformElement(first, 0)];
         var result = new WaveformElement[w.Elements.Count];
-        result[0] = new(first, w.ElementDelayFs(0, Variables, SourceLine));
+        result[0] = new(first, w.ElementDelayFs(0, SourceLine));
         for (int i = 1; i < result.Length; i++)
-            result[i] = new(_laterElements![i - 1].Evaluate(), w.ElementDelayFs(i, Variables, SourceLine));
+            result[i] = new(_laterElements![i - 1].Evaluate(), w.ElementDelayFs(i, SourceLine));
         return result;
     }
 
     /// <summary>The pulse-rejection limit in fs (negative = the first delay).</summary>
-    public long RejectFs => Waveform?.Reject is { } r ? Models.Waveform.DelayFs(r, Variables, SourceLine) : -1;
+    public long RejectFs => Waveform?.RejectFs(SourceLine) ?? -1;
 
     /// <summary>
     /// True for variable assignments (<c>:=</c>) inside a process body.
@@ -178,10 +178,10 @@ public class Operation : IOperation, IConcurrentStatement {
                     RawData = splitted[1].Trim();
                     if (isSignalAssignment)
                     {
-                        Waveform = Models.Waveform.Parse(RawData);
+                        Waveform = Models.Waveform.Parse(RawData, this.Variables);
                         RawData = Waveform.FirstValue;
                         if (Waveform.Elements.Count > 1)
-                            _laterElements = [.. Waveform.Elements.Skip(1).Select(e => new Operation(e.Value, this.Variables, SourceLine))];
+                            _laterElements = [.. Waveform.Elements.Skip(1).Select(e => ExpressionCompiler.Compile(e.Value, this.Variables, SourceLine))];
                     }
                 }
             }
