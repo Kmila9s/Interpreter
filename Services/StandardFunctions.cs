@@ -397,8 +397,8 @@ public static class StandardFunctions
         // Sub-expression inside a function-call arg (2026-07-05 DIP-adder
         // fix). Re-fold live so `std_logic_vector(unsigned(a)+unsigned(b))`
         // tracks a/b changes tick-by-tick.
-        if (arg is Models.DeferredExpression de)
-            return de.Evaluate().Value?.ToString() ?? "";
+        if (arg is Ir.IrExpr de)
+            return de.EvaluateResult().Value?.ToString() ?? "";
 
         if (arg is Variable v)
             return v.Value?.ToString() ?? "";
@@ -451,7 +451,7 @@ public static class StandardFunctions
                     ? new Variable("__ArgInt", n, DATATYPES.INTEGER)
                     : new Variable("__ArgRaw", s.Replace("\"", ""), DATATYPES.STD_LOGIC_VECTOR);
             default:
-                return Operation.ToArgVariablePublic(arg);
+                return ExpressionCompiler.ToArgVariablePublic(arg);
         }
     }
 

@@ -73,8 +73,8 @@ public class DeferredFunction
                 return (object)v;
             if (arg is DeferredFunction nested)
                 return (object)nested.Evaluate();
-            if (arg is DeferredExpression subExpr)
-                return (object)subExpr.Evaluate();
+            if (arg is Ir.IrExpr subExpr)
+                return (object)subExpr.EvaluateResult();
             if (arg is DeferredUserFunction userCall)
                 return (object)userCall.Evaluate();
             if (arg is string s)

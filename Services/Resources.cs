@@ -376,6 +376,7 @@ public class Resources
     private static string? TryGetRaw(object? node)
     {
         if (node == null) return null;
+        if (node is Ir.IrExpr expr) return expr.Text; // a compiled condition
         try
         {
             var p = node.GetType().GetProperty("RawData");

@@ -1127,8 +1127,7 @@ public class DeltaCycleEngine : IDisposable
                 bool condition = false;
                 if (ws.Condition != null)
                 {
-                    var result = ws.Condition.Execute();
-                    condition = Truth.Of(result);
+                    condition = Truth.Of(ws.Condition.Evaluate());
                 }
                 if (!condition) return false;
             }
@@ -1311,8 +1310,7 @@ public class DeltaCycleEngine : IDisposable
             if (b.IsElse) { matchIdx = i; break; } // else is last per parse
             if (b.Condition != null)
             {
-                var result = b.Condition.Execute();
-                if (Truth.Of(result))
+                if (Truth.Of(b.Condition.Evaluate()))
                 {
                     matchIdx = i;
                     break;
@@ -1623,8 +1621,7 @@ public class DeltaCycleEngine : IDisposable
             // Evaluate condition
             if (branch.Condition != null)
             {
-                var result = branch.Condition.Execute();
-                if (Truth.Of(result))
+                if (Truth.Of(branch.Condition.Evaluate()))
                 {
                     // #5: branch taken — let breakpoint consumers pause on the
                     // condition's source line.
@@ -1866,8 +1863,7 @@ public class DeltaCycleEngine : IDisposable
             bool condition = false;
             if (whileLoop.Condition != null)
             {
-                var result = whileLoop.Condition.Execute();
-                condition = Truth.Of(result);
+                condition = Truth.Of(whileLoop.Condition.Evaluate());
             }
 
             if (!condition)

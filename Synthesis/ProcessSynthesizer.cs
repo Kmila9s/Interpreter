@@ -566,7 +566,7 @@ internal static class ProcessSynthesizer
     /// postfix item list — we just wire it into a fresh net via the
     /// existing concurrent-assign synthesiser.
     /// </summary>
-    private static Net SynthesizeCondition(Operation cond, HashSet<Variable> scope,
+    private static Net SynthesizeCondition(Ir.IrExpr cond, HashSet<Variable> scope,
         SynthesisContext ctx, string sourceLine)
     {
         var outNet = ctx.NewInternal(width: 1, sourceLine: sourceLine);
@@ -695,7 +695,7 @@ internal static class ProcessSynthesizer
         {
             // Sync-reset shape: outer `if rising_edge(clk) then …`.
             var br = ifs.Branches[0];
-            var (sig, rising) = DetectClockEdge(br.Condition);
+            var (sig, rising) = DetectClockEdge(br.Condition, process);
             // Pattern-matching null check — see Synthesize() comment.
             // The Variable type's overloaded operators don't behave
             // correctly for two-sided null and would falsely report a
@@ -712,7 +712,7 @@ internal static class ProcessSynthesizer
             // regression risk to SimulatorBench's async-reset cases.
             if (ifs.Branches.Count >= 2)
             {
-                var (sigElsif, risingElsif) = DetectClockEdge(ifs.Branches[1].Condition);
+                var (sigElsif, risingElsif) = DetectClockEdge(ifs.Branches[1].Condition, process);
                 if (sigElsif is not null)
                 {
                     var rewritten = new IfStructure(new HashSet<Variable>(), default!);
@@ -735,10 +735,10 @@ internal static class ProcessSynthesizer
         return (nullSig, false, nullTasks);
     }
 
-    private static (Variable? signal, bool rising) DetectClockEdge(Operation? cond)
+    private static (Variable? signal, bool rising) DetectClockEdge(Ir.IrExpr? cond, Process process)
     {
         if (cond is null) return (null, false);
-        foreach (var item in cond.Items)
+        foreach (var item in cond.Postfix)
         {
             if (item is DeferredFunction df &&
                 (df.FunctionName.Equals("rising_edge", StringComparison.OrdinalIgnoreCase)
@@ -761,7 +761,9 @@ internal static class ProcessSynthesizer
                 if (dash > 0 && apo > dash)
                 {
                     string sig = attr.Name[(dash + 1)..apo];
-                    var found = cond.Variables.FirstOrDefault(v => v.Name.Equals(sig, StringComparison.OrdinalIgnoreCase));
+                    // The process scope: its signals and ports, then its variables (as it was parsed).
+                    var found = process.SignalsPorts.FirstOrDefault(v => v.Name.Equals(sig, StringComparison.OrdinalIgnoreCase))
+                        ?? process.Variables.FirstOrDefault(v => v.Name.Equals(sig, StringComparison.OrdinalIgnoreCase));
                     if (found is not null) return (found, true);
                 }
             }

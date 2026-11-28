@@ -28,8 +28,8 @@ public class ConditionalBranch
     /// </summary>
     public bool IsDefault { get; set; } = false;
 
-    /// <summary>The condition, parsed on first use and re-evaluated against live values.</summary>
-    internal Operation? Condition;
+    /// <summary>The compiled condition, re-evaluated against live values.</summary>
+    internal Ir.IrExpr? Condition;
 }
 
 /// <summary>
@@ -140,7 +140,7 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement
             if (string.IsNullOrEmpty(branch.ConditionExpression))
                 continue;
 
-            branch.Condition ??= new Operation(branch.ConditionExpression, _variables, _line);
+            branch.Condition ??= ExpressionCompiler.Compile(branch.ConditionExpression, _variables, _line);
             if (Truth.Of(branch.Condition.Evaluate()))
             {
                 _target.Assign(branch, branch.ValueExpression, scheduler);

@@ -66,12 +66,9 @@ public sealed class WaitForStatement : ISControl
     public bool IsCondition { get; private set; } = false;
 
     /// <summary>
-    /// F-G-13b: compiled condition expression, built via the same
-    /// <see cref="Operation"/> pipeline used by <c>if</c>/<c>elsif</c>
-    /// conditions. <c>Execute()</c> returns a <see cref="Variable"/> whose
-    /// <c>Value</c> is a bool.
+    /// F-G-13b: the compiled <c>until</c> condition (compiled once, like every condition).
     /// </summary>
-    public Operation? Condition { get; private set; }
+    public Ir.IrExpr? Condition { get; private set; }
 
     /// <summary>
     /// F-G-13b: signals referenced by <see cref="Condition"/>, extracted at
@@ -162,7 +159,7 @@ public sealed class WaitForStatement : ISControl
     private void SetCondition(List<Token> on, List<string> until)
     {
         if (_variables == null) { IsTerminal = true; return; }
-        if (until.Count > 0) Condition = new Operation(string.Join(" ", until), _variables, _line);
+        if (until.Count > 0) Condition = ExpressionCompiler.Compile(string.Join(" ", until), _variables, _line);
 
         if (on.Count > 0)
         {
@@ -191,8 +188,7 @@ public sealed class WaitForStatement : ISControl
     public bool EvaluateCondition()
     {
         if (Condition == null) return IsCondition;
-        var result = Condition.Execute();
-        return Truth.Of(result);
+        return Truth.Of(Condition.Evaluate());
     }
 
     /// <summary>No-op; wait timing is handled specially by the engine.</summary>
