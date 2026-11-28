@@ -138,11 +138,12 @@ public class ForLoopStructure : ILoopStructure
         // leave those references pointing at a stale instance — `diff(i)`
         // inside the body wouldn't see the iterator advance.
         // Bench Phase F bug #14 fix.
+        var (start, end) = Bounds();
         Variable loopVar = _loopVar ?? new Variable(
-            LoopVariableName, RangeStart.ToString(), Constants.DATATYPES.INTEGER);
+            LoopVariableName, start.ToString(), Constants.DATATYPES.INTEGER);
 
         int step = IsAscending ? 1 : -1;
-        for (int i = RangeStart; IsAscending ? i <= RangeEnd : i >= RangeEnd; i += step)
+        for (int i = start; IsAscending ? i <= end : i >= end; i += step)
         {
             loopVar.Value = i.ToString();
             if (!await LoopPass.RunAsync(Tasks, LoopLabel)) break;
@@ -216,7 +217,7 @@ public class ForLoopStructure : ILoopStructure
         }
 
         // Parse range start
-        RangeStart = ParseRangeValue();
+        (RangeStart, _startExpr) = ParseRangeValue();
 
         // Parse direction (to or downto)
         if (_streamer.Current?.Value.ToLower() == "to")
@@ -231,7 +232,7 @@ public class ForLoopStructure : ILoopStructure
         }
 
         // Parse range end
-        RangeEnd = ParseRangeValue();
+        (RangeEnd, _endExpr) = ParseRangeValue();
 
         ExpectLoopKeyword();
 
@@ -251,7 +252,26 @@ public class ForLoopStructure : ILoopStructure
     /// v0.13.0: Added support for expressions like "TREE_DEPTH - 1".
     /// </summary>
     /// <returns>The parsed integer value, or 0 if parsing fails.</returns>
-    private int ParseRangeValue()
+    // A bound that reads a signal or a variable, compiled once and evaluated each time the
+    // loop is entered (G113); null for a bound fixed when parsed (RangeStart/RangeEnd).
+    private Ir.IrExpr? _startExpr, _endExpr;
+
+    /// <summary>
+    /// The range for one execution of the loop, evaluated when it is entered (LRM: once per
+    /// loop entry): a bound over a signal or a variable takes its current value.
+    /// </summary>
+    public (int Start, int End) Bounds() => (Current(_startExpr, RangeStart), Current(_endExpr, RangeEnd));
+
+    private static int Current(Ir.IrExpr? bound, int parsed) =>
+        bound is null ? parsed
+        : bound.Evaluate() switch
+        {
+            int i => i,
+            long l => (int)l,
+            var other => int.TryParse(other?.ToString(), out int v) ? v : parsed,
+        };
+
+    private (int Value, Ir.IrExpr? Dynamic) ParseRangeValue()
     {
         // Collect tokens until we hit 'to', 'downto', 'loop', or 'generate'
         StringBuilder exprBuilder = new();
@@ -268,11 +288,26 @@ public class ForLoopStructure : ILoopStructure
 
         string expr = exprBuilder.ToString().Trim();
         if (string.IsNullOrEmpty(expr))
-            return 0;
+            return (0, null);
 
         // Try simple integer first
         if (int.TryParse(expr, out int simpleResult))
-            return simpleResult;
+            return (simpleResult, null);
+
+        // A bound over a signal or a variable is evaluated when the loop is entered (G113).
+        Ir.IrExpr? dynamic = null;
+        try
+        {
+            var compiled = ExpressionCompiler.Compile(expr, _variables, _streamer.Current?.SourceLine ?? 0);
+            if (compiled.ReadsState) dynamic = compiled;
+        }
+        catch (Exception e) when (e is not SimulationRuntimeException) { /* the parsed value below stands */ }
+        return (ParsedRangeValue(expr), dynamic);
+    }
+
+    /// <summary>The bound's value when parsed (what synthesis unrolls with).</summary>
+    private int ParsedRangeValue(string expr)
+    {
 
         // Try single variable lookup
         if (!expr.Contains(' '))

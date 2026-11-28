@@ -51,7 +51,14 @@ public class DeferredFunction
         Arguments = arguments;
         ResultType = resultType;
         Variables = variables;
+        // A name argument is looked up once, here, not on every evaluation (v3.2.2).
+        _arguments = [.. arguments.Select(arg => arg is string s
+            ? variables.FirstOrDefault(v => v.Name.Equals(s, StringComparison.OrdinalIgnoreCase)) ?? (object)s
+            : arg)];
     }
+
+    // The arguments with every name already resolved to its object (else kept as text).
+    private readonly object[] _arguments;
 
     /// <summary>
     /// Evaluates the function and returns the result as a Variable.
@@ -65,9 +72,9 @@ public class DeferredFunction
         //                       to_integer(unsigned(addr))) → recursively
         //                       evaluate to its Variable result, hand the
         //                       resulting Variable to StandardFunctions
-        //   • string       → look up by name in the surrounding scope
-        //   • everything else (int literals, etc.) → pass through
-        var resolvedArgs = Arguments.Select(arg =>
+        //   • a name (resolved when built) → its object; other text and
+        //     everything else (int literals, etc.) → pass through
+        var resolvedArgs = _arguments.Select(arg =>
         {
             if (arg is Variable v)
                 return (object)v;
@@ -77,12 +84,6 @@ public class DeferredFunction
                 return (object)subExpr.EvaluateResult();
             if (arg is DeferredUserFunction userCall)
                 return (object)userCall.Evaluate();
-            if (arg is string s)
-            {
-                var found = Variables.FirstOrDefault(v =>
-                    v.Name.Equals(s, StringComparison.OrdinalIgnoreCase));
-                return (object)(found ?? (object)s);
-            }
             return arg;
         }).ToArray();
 

@@ -95,6 +95,9 @@ public class CaseStructure : ISControl
     /// </summary>
     private string _selectorExpr = string.Empty;
 
+    // The selector expression, compiled once (v3.2.2); null for a plain or sliced signal selector.
+    private Ir.IrExpr? _selectorExpression;
+
     /// <summary>
     /// Gets the selector variable for the case statement.
     /// </summary>
@@ -123,10 +126,8 @@ public class CaseStructure : ISControl
     /// </summary>
     public string EvaluateSelectorExpression()
     {
-        if (string.IsNullOrEmpty(_selectorExpr)) return string.Empty;
-        var op = new Operation(_selectorExpr, _variables, _line);
-        var result = op.Execute();
-        string value = result is Variable vr ? (vr.Value?.ToString() ?? "") : (result?.ToString() ?? "");
+        if (_selectorExpression is null) return string.Empty;
+        string value = _selectorExpression.Evaluate()?.ToString() ?? "";
         return value.Replace("\"", "").Replace("'", "").Trim();
     }
 
@@ -282,11 +283,32 @@ public class CaseStructure : ISControl
             selectorExprBuilder.Append('(').Append(string.Join(" ", innerTokens)).Append(')');
         }
 
+        // G114: anything else before `is` makes the selector an expression
+        // (`to_integer(n) mod 4`, `a + 1`, `(a + b) mod 4`): every token up to `is`.
+        if (!(hasParens ? _streamer.Current?.Value == ")" : IsKeywordIs(_streamer.Current)))
+        {
+            _selector = null;
+            _selectorSliceHigh = _selectorSliceLow = -1;
+            if (hasParens) selectorExprBuilder.Insert(0, "( ");
+            int depth = hasParens ? 1 : 0;
+            while (_streamer.Current is { } t && !(depth == 0 && IsKeywordIs(t)))
+            {
+                if (t.Value == "(") depth++;
+                else if (t.Value == ")") depth--;
+                selectorExprBuilder.Append(' ').Append(t.Value);
+                _streamer.MoveNext();
+            }
+            hasParens = false; // the closing parenthesis was part of the expression
+        }
+
         // Only keep the expression text when it isn't a plain resolvable signal;
         // the plain-signal path (and sliced-signal path) is handled by _selector
         // and the slice fields, byte-identical to before this change.
         if (_selector is null)
+        {
             _selectorExpr = selectorExprBuilder.ToString();
+            _selectorExpression = ExpressionCompiler.Compile(_selectorExpr, _variables, _line);
+        }
 
         // v0.16.1: Consume closing parenthesis if we had an opening one
         if (hasParens && _streamer.Current?.Value == ")")
@@ -365,6 +387,9 @@ public class CaseStructure : ISControl
     /// the <c>)</c> — they just don't populate the slice fields and the
     /// downstream synthesizer falls back to the whole-vector comparison.
     /// </remarks>
+    private static bool IsKeywordIs(Token? token) =>
+        token is { Type: KEYWORDS } && token.Value.Equals("is", StringComparison.OrdinalIgnoreCase);
+
     private List<string> ParseSelectorSlice()
     {
         _streamer.MoveNext(); // consume the leading '('

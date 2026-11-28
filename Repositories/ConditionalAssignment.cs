@@ -54,11 +54,7 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement
     private readonly HashSet<Variable> _variables;
     /// <summary>The objects in scope (what its delays may read: generics and constants among them).</summary>
     internal HashSet<Variable> Scope => _variables;
-    /// <summary>1-based source line of the statement (errors in its condition/selector report it).</summary>
-    private int _line;
 
-    /// <summary>The token stream used for parsing the conditional assignment, or null if constructed explicitly.</summary>
-    private readonly TokenStream? _streamer;
     /// <summary>The target and each branch's assignment.</summary>
     private readonly BranchTarget<ConditionalBranch> _target;
 
@@ -88,18 +84,6 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement
         [Operation.TargetSelectors(_target.Text), .. Branches.Select(b => b.ValueExpression), .. Branches.Select(b => b.ConditionExpression ?? string.Empty)];
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="ConditionalAssignment"/> class.
-    /// </summary>
-    /// <param name="variables">The variables in scope.</param>
-    /// <param name="streamer">The token stream for parsing.</param>
-    public ConditionalAssignment(HashSet<Variable> variables, TokenStream streamer)
-    {
-        _variables = variables;
-        _streamer = streamer;
-        _target = new BranchTarget<ConditionalBranch>(variables);
-    }
-
-    /// <summary>
     /// Initializes a new instance with an explicit target, whole (<c>y</c>) or
     /// part (<c>y(0)</c>, <c>v(3 downto 2)</c>).
     /// </summary>
@@ -108,7 +92,6 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement
     public ConditionalAssignment(HashSet<Variable> variables, string target)
     {
         _variables = variables;
-        _streamer = null;
         _target = new BranchTarget<ConditionalBranch>(variables);
         _target.Set(target);
     }
@@ -137,11 +120,7 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement
                 return Task.CompletedTask;
             }
 
-            if (string.IsNullOrEmpty(branch.ConditionExpression))
-                continue;
-
-            branch.Condition ??= ExpressionCompiler.Compile(branch.ConditionExpression, _variables, _line);
-            if (Truth.Of(branch.Condition.Evaluate()))
+            if (branch.Condition is { } condition && Truth.Of(condition.Evaluate()))
             {
                 _target.Assign(branch, branch.ValueExpression, scheduler);
                 return Task.CompletedTask;
@@ -152,106 +131,8 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement
     }
 
 
-    /// <summary>
-    /// Synthesizes the conditional assignment from the token stream.
-    /// </summary>
-    public void Syntetize()
-    {
-        if (_streamer == null) return;
-
-        _line = _streamer.Current?.SourceLine ?? 0;
-        _target.Read(_streamer);
-
-        // Expect '<='
-        if (_streamer.Current?.Value == "<=")
-        {
-            _streamer.MoveNext();
-        }
-
-        // Parse branches
-        ParseBranches();
-    }
-
-    /// <summary>
-    /// Parses the conditional branches.
-    /// </summary>
-    private void ParseBranches()
-    {
-        while (_streamer != null && _streamer.Current != null && _streamer.Current.Value != ";")
-        {
-            var branch = new ConditionalBranch();
-
-            // Parse value expression until 'when' or ';'
-            var valueBuilder = new StringBuilder();
-            int parenDepth = 0;
-
-            while (_streamer.Current != null && _streamer.Current.Value != ";")
-            {
-                if (_streamer.Current.Value == "(")
-                    parenDepth++;
-                else if (_streamer.Current.Value == ")")
-                    parenDepth--;
-
-                // Stop at 'when' (but not inside parentheses)
-                if (_streamer.Current.Value.ToLower() == "when" && parenDepth == 0)
-                    break;
-
-                // Stop at 'else' (but not inside parentheses)
-                if (_streamer.Current.Value.ToLower() == "else" && parenDepth == 0)
-                    break;
-
-                valueBuilder.Append(_streamer.Current.Value + " ");
-                _streamer.MoveNext();
-            }
-
-            branch.ValueExpression = valueBuilder.ToString().Trim();
-
-            // Check for 'when' condition
-            if (_streamer.Current?.Value.ToLower() == "when")
-            {
-                _streamer.MoveNext(); // consume 'when'
-
-                // Parse condition until 'else' or ';'
-                var conditionBuilder = new StringBuilder();
-                parenDepth = 0;
-
-                while (_streamer.Current != null && _streamer.Current.Value != ";")
-                {
-                    if (_streamer.Current.Value == "(")
-                        parenDepth++;
-                    else if (_streamer.Current.Value == ")")
-                        parenDepth--;
-
-                    if (_streamer.Current.Value.ToLower() == "else" && parenDepth == 0)
-                        break;
-
-                    conditionBuilder.Append(_streamer.Current.Value + " ");
-                    _streamer.MoveNext();
-                }
-
-                branch.ConditionExpression = conditionBuilder.ToString().Trim();
-            }
-            else
-            {
-                // No 'when' - this is the default branch
-                branch.IsDefault = true;
-            }
-
-            Branches.Add(branch);
-
-            // Check for 'else'
-            if (_streamer.Current?.Value.ToLower() == "else")
-            {
-                _streamer.MoveNext(); // consume 'else'
-            }
-        }
-
-        // Consume ';'
-        if (_streamer?.Current?.Value == ";")
-        {
-            _streamer.MoveNext();
-        }
-    }
+    /// <summary>Nothing to read: <see cref="TryParse"/> builds the statement from its text.</summary>
+    public void Syntetize() { }
 
     /// <summary>
     /// Parses a conditional assignment from raw operation string.
@@ -277,11 +158,13 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement
         string valuePart = operation[(assignIndex + 2)..].Trim();
 
         var assignment = new ConditionalAssignment(variables, targetPart);
-        assignment._line = sourceLine;
         assignment._target.Operator = isVariable ? ":=" : "<=";
 
-        // Parse branches from value part
+        // Parse branches from value part; every condition is compiled once, here (v3.2.2).
         ParseBranchesFromString(assignment, valuePart);
+        foreach (var branch in assignment.Branches)
+            if (!branch.IsDefault && !string.IsNullOrEmpty(branch.ConditionExpression))
+                branch.Condition = ExpressionCompiler.Compile(branch.ConditionExpression, variables, sourceLine);
 
         // v1.22.0 (item 3): extend the input-port (C8) and type/width (C4/C5)
         // checks to this conditional (when…else) form. Only branch values are

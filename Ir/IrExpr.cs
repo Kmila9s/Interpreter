@@ -52,6 +52,25 @@ public sealed class IrExpr
         _ => item,
     };
 
+    /// <summary>
+    /// True when the value can change while simulating: an operand is a signal, a variable or
+    /// a port (not a literal, a constant or a generic), or a run-time read (a user function,
+    /// an attribute, an indexed read, <c>now</c>).
+    /// </summary>
+    internal bool ReadsState => _readsState ??= Postfix.Any(ReadsStateItem);
+
+    private bool? _readsState;
+
+    private static bool ReadsStateItem(object item) => item switch
+    {
+        Operator => false,
+        Variable v => !v.IsConstant,
+        IrExpr nested => nested.ReadsState,
+        Models.DeferredFunction df => df.Arguments.Any(a => a is not string && ReadsStateItem(a)),
+        int => false,
+        _ => true,
+    };
+
     /// <summary>The current value.</summary>
     public object Evaluate() => EvaluateResult().Value!;
 

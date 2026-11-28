@@ -60,8 +60,8 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
     private readonly TokenStream? _streamer;
     /// <summary>The target and each choice's assignment.</summary>
     private readonly BranchTarget<SelectionChoice> _target;
-    /// <summary>The selector, parsed on first use and re-evaluated against live values.</summary>
-    private Operation? _selector;
+    /// <summary>The selector, compiled once (v3.2.2) and re-evaluated against live values.</summary>
+    private Ir.IrExpr? _selector;
 
     /// <summary>
     /// Gets the selector expression.
@@ -118,6 +118,7 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
         SelectorExpression = selectorExpression;
         _target = new BranchTarget<SelectionChoice>(variables);
         _target.Set(targetName);
+        CompileSelector();
     }
 
     /// <summary>
@@ -137,8 +138,7 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
         if (!_target.IsDeclared || string.IsNullOrEmpty(SelectorExpression) || Choices.Count == 0)
             return Task.CompletedTask;
 
-        _selector ??= new Operation(SelectorExpression, _variables, _line);
-        string selectorValue = ExtractValue(_selector.Evaluate());
+        string selectorValue = ExtractValue(_selector!.Evaluate());
 
         SelectionChoice? matched = null;
         SelectionChoice? defaultChoice = null;
@@ -208,6 +208,7 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
             _streamer.MoveNext();
         }
         SelectorExpression = selectorBuilder.ToString().Trim();
+        CompileSelector();
 
         // Expect 'select'
         if (_streamer.Current?.Value.ToLower() == "select")
@@ -232,6 +233,9 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
         // assignments — to this selected (with…select) form.
         foreach (var choice in Choices) _target.Validate(choice, choice.ValueExpression, sourceLine);
     }
+
+    private void CompileSelector() =>
+        _selector = string.IsNullOrEmpty(SelectorExpression) ? null : ExpressionCompiler.Compile(SelectorExpression, _variables, _line);
 
     /// <summary>
     /// Parses the selection choices.

@@ -32,10 +32,10 @@ namespace Interpreter.Models;
 /// </para>
 /// <para>
 /// Fix: at parse time, wrap the call as a <see cref="DeferredUserFunction"/>
-/// carrying the argument <b>expressions</b> (not their values) plus a
+/// carrying the argument <b>expressions</b>, compiled once (v3.2.2), plus a
 /// reference to the caller's live <c>Variables</c> scope. On each
-/// <see cref="Evaluate"/> call the wrapper re-parses+re-executes each
-/// argument expression against the live scope, then invokes
+/// <see cref="Evaluate"/> call the wrapper evaluates each
+/// argument expression against the current values, then invokes
 /// <see cref="FunctionExecutor.ExecuteFunction"/> with the freshly
 /// resolved values. The result is a brand-new <see cref="Variable"/>
 /// per fire — no stale caching.
@@ -50,10 +50,11 @@ public class DeferredUserFunction
     /// registration; consumers match by ordinal case-insensitive).</summary>
     public string FunctionName { get; }
 
-    /// <summary>Raw argument expression strings, in caller order.
-    /// Re-parsed into a fresh <see cref="Operation"/> on every
-    /// <see cref="Evaluate"/> so signal reads bind to current values.</summary>
+    /// <summary>Raw argument expression strings, in caller order.</summary>
     public IReadOnlyList<string> ArgExpressions { get; }
+
+    // The argument expressions, compiled once (v3.2.2); each evaluation re-reads live values.
+    private readonly Ir.IrExpr[] _args;
 
     /// <summary>Return type declared by the function signature. Copied
     /// into the produced <see cref="Variable"/> so downstream operators
@@ -91,6 +92,7 @@ public class DeferredUserFunction
         ReturnType = returnType;
         ReturnTypeSize = returnTypeSize;
         Variables = variables;
+        _args = [.. argExpressions.Select(a => ExpressionCompiler.Compile(a, variables))];
     }
 
     /// <summary>
@@ -105,8 +107,8 @@ public class DeferredUserFunction
         var argValues = new object[ArgExpressions.Count];
         for (int i = 0; i < ArgExpressions.Count; i++)
         {
-            var argOp = new Operation(ArgExpressions[i], Variables);
-            var argResult = argOp.Execute();
+            // A fresh result per call, as a stand-alone expression yields it.
+            var argResult = new Variable("ConditionResult", "false", DATATYPES.BOOLEAN) { PortType = PortType.OUT, Value = _args[i].Evaluate() };
             // The actual itself (not only its value), so an unconstrained formal takes its shape (G101).
             argValues[i] = argResult is Variable av
                 ? (av.Value is null ? "0" : av)

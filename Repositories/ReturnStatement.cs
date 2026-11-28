@@ -44,6 +44,9 @@ public class ReturnStatement : ISControl
     /// </summary>
     public string ExpressionString { get; private set; } = string.Empty;
 
+    // The return value expression, compiled once when the statement is read.
+    private Ir.IrExpr? _expression;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="ReturnStatement"/> class.
     /// </summary>
@@ -56,19 +59,6 @@ public class ReturnStatement : ISControl
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="ReturnStatement"/> class with explicit values.
-    /// </summary>
-    /// <param name="variables">The variables in scope.</param>
-    /// <param name="expressionString">The return expression string.</param>
-    public ReturnStatement(HashSet<Variable> variables, string expressionString)
-    {
-        _variables = variables;
-        _streamer = null;
-        ExpressionString = expressionString;
-        HasExpression = !string.IsNullOrEmpty(expressionString);
-    }
-
-    /// <summary>
     /// Executes the return statement asynchronously.
     /// </summary>
     /// <exception cref="ReturnException">Always thrown to return from function/procedure.</exception>
@@ -76,21 +66,9 @@ public class ReturnStatement : ISControl
     {
         object? returnValue = null;
 
-        if (HasExpression && !string.IsNullOrEmpty(ExpressionString))
+        if (_expression is { } expression)
         {
-            // Evaluate the return expression
-            Operation op = new(ExpressionString, _variables);
-            var result = op.Execute();
-
-            // Extract value from Variable if needed
-            if (result is Variable varResult)
-            {
-                returnValue = varResult.Value;
-            }
-            else
-            {
-                returnValue = result;
-            }
+            returnValue = expression.Evaluate(); // compiled once (v3.2.2)
         }
 
         throw new ReturnException(returnValue);
@@ -117,6 +95,7 @@ public class ReturnStatement : ISControl
                 _streamer.MoveNext();
             }
             ExpressionString = expressionBuilder.ToString().Trim();
+            if (ExpressionString.Length > 0) _expression = ExpressionCompiler.Compile(ExpressionString, _variables);
         }
 
         // Consume ';'

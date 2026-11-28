@@ -1073,7 +1073,7 @@ public class DeltaCycleEngine : IDisposable
         Interpreter.Repositories.ForLoopStructure fs,
         Interpreter.Models.LoopFrame frame)
     {
-        int end = fs.RangeEnd;
+        int end = frame.IterationEnd;
         bool isDescending = !fs.IsAscending;
         int step = isDescending ? -1 : 1;
         var loopVar = fs.LoopVar;
@@ -1229,10 +1229,13 @@ public class DeltaCycleEngine : IDisposable
                 return await RunTopCaseFromEntryAsync(process, cs);
             case Interpreter.Repositories.ForLoopStructure or Interpreter.Repositories.WhileLoopStructure
                 or Interpreter.Repositories.SimpleLoopStructure:
+                // A for loop's range is evaluated once, on entry (G113).
+                var (first, last) = task is Interpreter.Repositories.ForLoopStructure f ? f.Bounds() : (0, 0);
                 var frame = new Interpreter.Models.LoopFrame
                 {
                     LoopRef = task,
-                    IterationVal = task is Interpreter.Repositories.ForLoopStructure f ? f.RangeStart : 0,
+                    IterationVal = first,
+                    IterationEnd = last,
                     InnerPc = 0,
                 };
                 return await RunFramedAsync(process, frame);
@@ -1809,8 +1812,7 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private async Task ExecuteForLoopWithSchedulingAsync(ForLoopStructure forLoop)
     {
-        int start = forLoop.RangeStart;
-        int end = forLoop.RangeEnd;
+        var (start, end) = forLoop.Bounds(); // evaluated once, on entry (G113)
         bool isDescending = !forLoop.IsAscending;
         int step = isDescending ? -1 : 1;
 
