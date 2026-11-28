@@ -31,6 +31,7 @@ public static partial class TimeValue
 
     private static bool TryEvaluate(string text, HashSet<Variable>? scope, int depth, out double value, out bool isTime)
     {
+        Parser.Services.ParseProfile.RecordCompile();
         var tokens = Lexeme().Matches(text).Select(m => m.Value).ToList();
         int pos = 0;
         var parser = new Evaluator(tokens, scope, depth);

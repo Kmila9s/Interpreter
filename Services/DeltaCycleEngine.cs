@@ -1749,6 +1749,7 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private string ResolveChoiceForCase(string choice)
     {
+        Parser.Services.ParseProfile.RecordCompile();
         string clean = choice?.Trim() ?? string.Empty;
         if (clean.Length == 0) return clean;
 

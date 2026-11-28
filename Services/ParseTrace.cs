@@ -123,6 +123,7 @@ public static class ParseTrace
     /// </summary>
     public static string RenderReportTokens(List<string> tokens, HashSet<Variable> variables)
     {
+        Parser.Services.ParseProfile.RecordCompile();
         var sb = new System.Text.StringBuilder();
         bool needSpace = false;
         void Append(string s)

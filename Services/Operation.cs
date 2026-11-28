@@ -271,11 +271,8 @@ public class Operation : IOperation, IConcurrentStatement {
             else ValidateAggregateTargetWidth();
         }
 
-        if (_profileStopwatch != null)
-        {
-            _profileStopwatch.Stop();
-            ParseProfile.RecordOperationCtor(_profileStopwatch.ElapsedTicks);
-        }
+        _profileStopwatch?.Stop();
+        ParseProfile.RecordOperationCtor(_profileStopwatch?.ElapsedTicks ?? 0);
     }
 
     /// <summary>
