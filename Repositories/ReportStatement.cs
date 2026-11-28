@@ -95,7 +95,11 @@ public sealed class ReportStatement : ISControl
         if (_streamer.Current?.Value == ";") _streamer.MoveNext(); // consume ';'
 
         RawExpression = raw.ToString().TrimEnd();
+        _message = ReportMessage.Compile(_tokens, _variables);
     }
+
+    // The message, compiled once when the statement is read (v3.2.2).
+    private ReportMessage? _message;
 
     /// <summary>
     /// Fires the report to <see cref="ReportBus"/>. Best-effort renders the
@@ -105,10 +109,7 @@ public sealed class ReportStatement : ISControl
     /// </summary>
     public Task ExecuteAsync()
     {
-        // F-G-15 (2026-07-18): delegate rendering to the shared helper so
-        // top-level reports and procedure-inlined reports produce identical
-        // output — including `to_string(sig(slice))` evaluation.
-        var rendered = ParseTrace.RenderReportTokens(_tokens, _variables);
+        var rendered = _message?.Render() ?? string.Empty;
         if (string.IsNullOrEmpty(rendered)) rendered = RawExpression;
         ReportBus.Instance.Emit(rendered);
         // `severity failure` ends the simulation with an error, as in GHDL.

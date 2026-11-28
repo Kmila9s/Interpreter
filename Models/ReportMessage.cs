@@ -1,0 +1,286 @@
+using Interpreter.Ir;
+using Interpreter.Services;
+using Parser.Models;
+
+namespace Interpreter.Models;
+
+/// <summary>
+/// The message of a <c>report</c> (or of an assertion), compiled once from its tokens
+/// (v3.2.2) into parts that only read values when the message is rendered:
+/// <list type="bullet">
+/// <item><description>String literals lose their quotes (<c>""</c> unescaped); fragmented
+/// literals (callers that re-split joined text on blanks) are rebuilt.</description></item>
+/// <item><description>A bare identifier of an object in scope is that object's current value;
+/// any other token is its text.</description></item>
+/// <item><description><c>to_string</c>/<c>to_hstring</c>/<c>to_bstring</c> of an object, or of a
+/// slice <c>name(hi downto|to lo)</c>, are rendered from the object's value (range-aware
+/// slice); a slice outside the value renders its tokens one by one instead.</description></item>
+/// <item><description><c>T'image(e)</c>, optionally indexed (<c>std_logic'image(x)(2)</c>):
+/// <c>e</c> compiled once and written as GHDL does (G81).</description></item>
+/// <item><description><c>&amp;</c> joins its operands without a blank, as GHDL prints them;
+/// everything else is separated by single blanks.</description></item>
+/// </list>
+/// </summary>
+public sealed class ReportMessage
+{
+    private readonly IReadOnlyList<Part> _parts;
+
+    private ReportMessage(IReadOnlyList<Part> parts) => _parts = parts;
+
+    /// <summary>Compiles <paramref name="tokens"/> against <paramref name="scope"/>.</summary>
+    public static ReportMessage Compile(IReadOnlyList<string> tokens, HashSet<Variable> scope)
+    {
+        Parser.Services.ParseProfile.RecordCompile();
+        return new ReportMessage(Parts(tokens, 0, tokens.Count, scope));
+    }
+
+    /// <summary>The message with the current values.</summary>
+    public string Render()
+    {
+        var sb = new System.Text.StringBuilder();
+        bool needSpace = false;
+        Render(_parts, sb, ref needSpace);
+        return sb.ToString();
+    }
+
+    private static void Render(IReadOnlyList<Part> parts, System.Text.StringBuilder sb, ref bool needSpace)
+    {
+        foreach (var part in parts)
+        {
+            if (part is Concat) { needSpace = false; continue; }
+            if (part is TypedString { } typed)
+            {
+                // A slice outside the value is not rendered as one: its tokens are, one by one.
+                if (typed.TryText() is { } text) Append(sb, text, ref needSpace);
+                else Render(typed.Fallback, sb, ref needSpace);
+                continue;
+            }
+            if (part is Image { } image)
+            {
+                Append(sb, image.Text(out bool indexed), ref needSpace);
+                // An index outside the image is not one: its tokens are rendered one by one.
+                if (!indexed) Render(image.IndexTokens, sb, ref needSpace);
+                continue;
+            }
+            Append(sb, part.Text(), ref needSpace);
+        }
+    }
+
+    private static void Append(System.Text.StringBuilder sb, string s, ref bool needSpace)
+    {
+        if (s.Length == 0) return;
+        if (needSpace) sb.Append(' ');
+        sb.Append(s);
+        needSpace = true;
+    }
+
+    private static List<Part> Parts(IReadOnlyList<string> tokens, int from, int to, HashSet<Variable> scope)
+    {
+        var parts = new List<Part>();
+        for (int i = from; i < to; i++)
+        {
+            var t = tokens[i];
+            if (t == "&") { parts.Add(new Concat()); continue; }
+
+            var lower = t.ToLowerInvariant();
+            if ((lower == "to_string" || lower == "to_hstring" || lower == "to_bstring")
+                && TypedString.TryCompile(tokens, i, to, scope, lower) is { } typed)
+            {
+                parts.Add(typed);
+                i += typed.Consumed - 1;
+                continue;
+            }
+
+            if (lower.EndsWith("'image", StringComparison.Ordinal) && Image.TryCompile(tokens, i, to, scope) is { } image)
+            {
+                parts.Add(image);
+                i += image.Consumed - 1;
+                continue;
+            }
+
+            // A string literal token (the tokenizer keeps it whole, G56): its text, with `""` unescaped.
+            if (t.Length >= 2 && t.StartsWith('"') && t.EndsWith('"'))
+            {
+                parts.Add(new Fixed(t.Substring(1, t.Length - 2).Replace("\"\"", "\"")));
+                continue;
+            }
+
+            // Fragmented string literal opener: `"foo` with no matching close.
+            if (t.StartsWith('"'))
+            {
+                var frag = new System.Text.StringBuilder(t.Substring(1));
+                string prev = t.Substring(1);
+                while (++i < to && !tokens[i].EndsWith('"'))
+                {
+                    var cur = tokens[i];
+                    // A run of the same single character (`====`) keeps its shape.
+                    if (cur.Length == 1 && prev.Length >= 1 && prev[^1] == cur[0]) frag.Append(cur);
+                    else frag.Append(' ').Append(cur);
+                    prev = cur;
+                }
+                if (i < to)
+                {
+                    var lastContent = tokens[i][..^1];
+                    if (lastContent.Length == 1 && prev.Length >= 1 && prev[^1] == lastContent[0]) frag.Append(lastContent);
+                    else if (lastContent.Length > 0) frag.Append(' ').Append(lastContent);
+                }
+                parts.Add(new Fixed(frag.ToString()));
+                continue;
+            }
+
+            // Bare identifier: the object's current value; else the text.
+            var v = scope.FirstOrDefault(x => x.Name.Equals(t, StringComparison.OrdinalIgnoreCase));
+            parts.Add(v is not null ? new ObjectValue(v) : new Fixed(t));
+        }
+        return parts;
+    }
+
+    /// <summary>Index of the <c>)</c> closing the <c>(</c> token at <paramref name="open"/>, or -1.</summary>
+    private static int Close(IReadOnlyList<string> tokens, int open, int to)
+    {
+        int depth = 0;
+        for (int k = open; k < to; k++)
+        {
+            if (tokens[k] == "(") depth++;
+            else if (tokens[k] == ")" && --depth == 0) return k;
+        }
+        return -1;
+    }
+
+    private abstract class Part
+    {
+        public abstract string Text();
+    }
+
+    private sealed class Concat : Part
+    {
+        public override string Text() => string.Empty;
+    }
+
+    private sealed class Fixed(string text) : Part
+    {
+        public override string Text() => text;
+    }
+
+    private sealed class ObjectValue(Variable v) : Part
+    {
+        public override string Text() => v.Value is string s ? s : v.Value?.ToString() ?? string.Empty;
+    }
+
+    /// <summary><c>to_string(name)</c> or <c>to_string(name(hi downto|to lo))</c>.</summary>
+    private sealed class TypedString : Part
+    {
+        private readonly Variable _object;
+        private readonly string _caller;
+        private readonly (int High, int Low)? _slice;
+
+        /// <summary>The tokens it spans.</summary>
+        public int Consumed { get; }
+
+        /// <summary>Its tokens rendered one by one, when the slice falls outside the value.</summary>
+        public IReadOnlyList<Part> Fallback { get; }
+
+        private TypedString(Variable obj, string caller, (int, int)? slice, int consumed, IReadOnlyList<Part> fallback)
+        {
+            _object = obj; _caller = caller; _slice = slice; Consumed = consumed; Fallback = fallback;
+        }
+
+        public static TypedString? TryCompile(IReadOnlyList<string> tokens, int start, int to, HashSet<Variable> scope, string caller)
+        {
+            // Minimum: `<caller>` `(` `<name>` `)` → 4 tokens.
+            if (start + 3 >= to || tokens[start + 1] != "(") return null;
+            var v = scope.FirstOrDefault(x => x.Name.Equals(tokens[start + 2], StringComparison.OrdinalIgnoreCase));
+            if (v is null) return null;
+            if (tokens[start + 3] == ")") return new TypedString(v, caller, null, 4, []);
+
+            // <caller>(<name>(<hi> downto|to <lo>)) — 9 tokens.
+            if (start + 8 >= to || tokens[start + 3] != "(" || tokens[start + 7] != ")" || tokens[start + 8] != ")") return null;
+            var dir = tokens[start + 5].ToLowerInvariant();
+            if (dir != "downto" && dir != "to") return null;
+            if (!int.TryParse(tokens[start + 4], out int hi) || !int.TryParse(tokens[start + 6], out int lo)) return null;
+            int high = dir == "downto" ? hi : lo, low = dir == "downto" ? lo : hi;
+            if (high < low) return null;
+            return new TypedString(v, caller, (high, low), 9, FallbackParts(tokens, start, scope));
+        }
+
+        // The tokens of a to_string call rendered one by one (no to_string match at the start).
+        private static List<Part> FallbackParts(IReadOnlyList<string> tokens, int start, HashSet<Variable> scope)
+        {
+            var parts = new List<Part> { ObjectOrText(tokens[start], scope) };
+            parts.AddRange(Parts(tokens, start + 1, start + 9, scope));
+            return parts;
+        }
+
+        private static Part ObjectOrText(string t, HashSet<Variable> scope) =>
+            scope.FirstOrDefault(x => x.Name.Equals(t, StringComparison.OrdinalIgnoreCase)) is { } v ? new ObjectValue(v) : new Fixed(t);
+
+        /// <summary>The rendered value, or null when the slice falls outside it.</summary>
+        public string? TryText()
+        {
+            if (_slice is not var (high, low)) return ParseTrace.FormatValue(_object.Value, null, _caller);
+            var raw = _object.Value?.ToString() ?? string.Empty;
+            var (startChar, length) = _object.SliceToSpan(high, low, raw.Length);
+            if (startChar < 0 || length <= 0 || startChar + length > raw.Length) return null;
+            return ParseTrace.FormatValue(_object.Value, raw.Substring(startChar, length), _caller);
+        }
+
+        public override string Text() => TryText() ?? string.Empty;
+    }
+
+    /// <summary><c>T'image(e)</c>, optionally indexed by <c>(n)</c>.</summary>
+    private sealed class Image : Part
+    {
+        private readonly string _type;
+        private readonly IrExpr? _value;
+        private readonly Exception? _error;
+        private readonly int? _index;
+
+        /// <summary>The tokens it spans (with a trailing <c>(n)</c>).</summary>
+        public int Consumed { get; }
+
+        /// <summary>The <c>( n )</c> tokens, rendered one by one when <c>n</c> is outside the image.</summary>
+        public IReadOnlyList<Part> IndexTokens { get; }
+
+        private Image(string type, IrExpr? value, Exception? error, int? index, int consumed, IReadOnlyList<Part> indexTokens)
+        {
+            _type = type; _value = value; _error = error; _index = index; Consumed = consumed; IndexTokens = indexTokens;
+        }
+
+        public static Image? TryCompile(IReadOnlyList<string> tokens, int start, int to, HashSet<Variable> scope)
+        {
+            if (start + 1 >= to || tokens[start + 1] != "(") return null;
+            int close = Close(tokens, start + 1, to);
+            if (close < 0) return null;
+            string type = tokens[start][..tokens[start].IndexOf('\'')].ToLowerInvariant();
+            IrExpr? value = null;
+            Exception? error = null;
+            // A value that does not compile fails when the message is rendered, as it did before.
+            try { value = ExpressionCompiler.Compile(string.Join(" ", Enumerable.Range(start + 2, close - start - 2).Select(k => tokens[k])), scope); }
+            catch (Exception e) when (e is not SimulationRuntimeException) { error = e; }
+            int consumed = close - start + 1;
+            if (close + 3 < to && tokens[close + 1] == "(" && tokens[close + 3] == ")" && int.TryParse(tokens[close + 2], out int n))
+                return new Image(type, value, error, n, consumed + 3, Parts(tokens, close + 1, close + 4, scope));
+            return new Image(type, value, error, null, consumed, []);
+        }
+
+        public override string Text() => Text(out _);
+
+        /// <summary>The image now; <paramref name="indexed"/> is false when a written <c>(n)</c> falls outside it.</summary>
+        public string Text(out bool indexed)
+        {
+            if (_error is not null) throw _error;
+            var value = _value!.EvaluateResult();
+            string raw = value.Value is bool b ? (b ? "true" : "false") : value.Value?.ToString() ?? string.Empty;
+            string text = _type switch
+            {
+                "time" => PhysicalTime.TryFs(value.Value, out long fs) ? PhysicalTime.Image(fs) : raw,
+                "std_logic" or "std_ulogic" or "bit" or "character" => $"'{raw.Trim('\'')}'",
+                "boolean" => raw.ToLowerInvariant(),
+                _ => raw,
+            };
+            // `(n)`: one character of the image (1-based).
+            indexed = _index is not int n || (n >= 1 && n <= text.Length);
+            return _index is int i && indexed ? text[i - 1].ToString() : text;
+        }
+    }
+}

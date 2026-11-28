@@ -29,10 +29,8 @@ namespace Interpreter.Repositories;
 ///
 /// The condition is compiled once when the statement is read (v3.2.2); a condition
 /// that does not compile keeps the old run-time behaviour: the assertion fires.
-/// Report-message rendering delegates to
-/// <see cref="ParseTrace.RenderReportTokens"/> so it gets the same
-/// <c>to_string(sig(slice))</c> / string-fragment / identifier-substitution
-/// handling as top-level and procedure-inlined reports.
+/// Its message is a <see cref="ReportMessage"/>, compiled once like a
+/// <c>report</c>'s (<c>to_string(sig(slice))</c>, <c>'image</c>, identifiers).
 /// </summary>
 public sealed class AssertStatement : ISControl
 {
@@ -50,6 +48,9 @@ public sealed class AssertStatement : ISControl
 
     /// <summary>Tokens of the optional <c>report</c> expression (empty when absent).</summary>
     private readonly List<string> _reportTokens = new();
+
+    // The report message, compiled once (null when absent).
+    private ReportMessage? _message;
 
     /// <summary>VHDL severity level (default <c>error</c> per LRM).</summary>
     public string Severity { get; private set; } = "error";
@@ -114,6 +115,7 @@ public sealed class AssertStatement : ISControl
         }
 
         if (_streamer.Current?.Value == ";") _streamer.MoveNext();
+        if (_reportTokens.Count > 0) _message = ReportMessage.Compile(_reportTokens, _variables);
     }
 
     /// <summary>Evaluates the condition and emits an assertion violation report when it does not hold.</summary>
@@ -138,9 +140,7 @@ public sealed class AssertStatement : ISControl
 
         if (conditionHolds) return Task.CompletedTask;
 
-        var msg = _reportTokens.Count > 0
-            ? ParseTrace.RenderReportTokens(_reportTokens, _variables)
-            : "Assertion violation";
+        var msg = _message?.Render() ?? "Assertion violation";
         ReportBus.Instance.Emit($"[assert-{Severity}] {msg}");
         // `severity failure` ends the simulation with an error (GHDL: "simulation failed").
         if (Severity == "failure") throw new SimulationEndException(true, msg);
