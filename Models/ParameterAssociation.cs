@@ -26,10 +26,10 @@ public static class ParameterAssociation
         int position = 0;
         foreach (string element in actuals)
         {
-            int arrow = TopLevelArrow(element);
+            var sides = VhdlText.TopLevelSplit(element, "=>");
             int index;
             string actual;
-            if (arrow < 0)
+            if (sides.Count == 1)
             {
                 index = position++;
                 if (index >= formals.Count)
@@ -38,11 +38,11 @@ public static class ParameterAssociation
             }
             else
             {
-                string formal = element[..arrow].Trim();
+                string formal = sides[0].Trim();
                 index = IndexOf(formals, formal);
                 if (index < 0)
                     throw new ParserException($"no formal \"{formal}\" in \"{subprogram}\"", line, 0, formal);
-                actual = element[(arrow + 2)..].Trim();
+                actual = sides[1].Trim();
             }
             if (given[index])
                 throw new ParserException($"formal \"{formals[index].Name}\" of \"{subprogram}\" is associated twice", line, 0, formals[index].Name);
@@ -56,28 +56,12 @@ public static class ParameterAssociation
 
     /// <summary>The actuals of <paramref name="actuals"/> without any <c>formal =&gt;</c> part, in the order written.</summary>
     public static IEnumerable<string> ActualTexts(IEnumerable<string> actuals) =>
-        actuals.Select(a => TopLevelArrow(a) is int arrow and >= 0 ? a[(arrow + 2)..].Trim() : a.Trim());
+        actuals.Select(a => VhdlText.TopLevelSplit(a, "=>")[^1].Trim());
 
     private static int IndexOf(IReadOnlyList<ParameterDefinition> formals, string name)
     {
         for (int i = 0; i < formals.Count; i++)
             if (formals[i].Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return i;
-        return -1;
-    }
-
-    /// <summary>Index of a <c>=&gt;</c> outside parentheses and literals, or -1.</summary>
-    private static int TopLevelArrow(string text)
-    {
-        int depth = 0;
-        for (int i = 0; i + 1 < text.Length; i++)
-        {
-            char c = text[i];
-            if (c == '"') { int close = text.IndexOf('"', i + 1); if (close > 0) i = close; continue; }
-            if (c == '\'' && i + 2 < text.Length && text[i + 2] == '\'') { i += 2; continue; }
-            if (c == '(') depth++;
-            else if (c == ')') depth--;
-            else if (depth == 0 && c == '=' && text[i + 1] == '>') return i;
-        }
         return -1;
     }
 }

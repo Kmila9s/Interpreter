@@ -295,14 +295,8 @@ public class ForLoopStructure : ILoopStructure
             return (simpleResult, null);
 
         // A bound over a signal or a variable is evaluated when the loop is entered (G113).
-        Ir.IrExpr? dynamic = null;
-        try
-        {
-            var compiled = ExpressionCompiler.Compile(expr, _variables, _streamer.Current?.SourceLine ?? 0);
-            if (compiled.ReadsState) dynamic = compiled;
-        }
-        catch (Exception e) when (e is not SimulationRuntimeException) { /* the parsed value below stands */ }
-        return (ParsedRangeValue(expr), dynamic);
+        var compiled = ExpressionCompiler.TryCompile(expr, _variables, _streamer.Current?.SourceLine ?? 0);
+        return (ParsedRangeValue(expr), compiled is { ReadsState: true } ? compiled : null);
     }
 
     /// <summary>The bound's value when parsed (what synthesis unrolls with).</summary>

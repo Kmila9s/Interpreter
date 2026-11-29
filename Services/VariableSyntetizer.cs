@@ -2097,8 +2097,8 @@ public class VariableSyntetizer : ISControl
         if (!string.IsNullOrEmpty(functionNameRaw))
         {
             // Register a real FunctionDefinition (signature + body) so call
-            // sites resolve through FunctionExecutor instead of the black-box
-            // stub. PackageRegistry is the registry FunctionExecutor reads;
+            // sites run its compiled body (DeferredUserFunction) instead of the
+            // black-box stub. PackageRegistry is the registry those calls read;
             // FunctionRegistry still gets the entry so the parser-side
             // user-function detection (IsUserFunction etc.) keeps working.
             var def = new FunctionDefinition

@@ -129,7 +129,7 @@ public sealed class ReportMessage
             }
 
             // Bare identifier: the object's current value; else the text.
-            var v = scope.FirstOrDefault(x => x.Name.Equals(t, StringComparison.OrdinalIgnoreCase));
+            var v = scope.Find(t);
             parts.Add(v is not null ? new ObjectValue(v) : new Fixed(t));
         }
         return parts;
@@ -189,7 +189,7 @@ public sealed class ReportMessage
         {
             // Minimum: `<caller>` `(` `<name>` `)` → 4 tokens.
             if (start + 3 >= to || tokens[start + 1] != "(") return null;
-            var v = scope.FirstOrDefault(x => x.Name.Equals(tokens[start + 2], StringComparison.OrdinalIgnoreCase));
+            var v = scope.Find(tokens[start + 2]);
             if (v is null) return null;
             if (tokens[start + 3] == ")") return new TypedString(v, caller, null, 4, []);
 
@@ -212,7 +212,7 @@ public sealed class ReportMessage
         }
 
         private static Part ObjectOrText(string t, HashSet<Variable> scope) =>
-            scope.FirstOrDefault(x => x.Name.Equals(t, StringComparison.OrdinalIgnoreCase)) is { } v ? new ObjectValue(v) : new Fixed(t);
+            scope.Find(t) is { } v ? new ObjectValue(v) : new Fixed(t);
 
         /// <summary>The rendered value, or null when the slice falls outside it.</summary>
         public string? TryText()

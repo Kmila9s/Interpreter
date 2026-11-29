@@ -38,9 +38,10 @@ public class ProcedureCallStatement : ISControl
     private Variable?[] _signalActuals = [];
     private IrExpr?[] _valueActuals = [];
     private Variable?[] _actualObjects = [];
-    private AssignmentTarget?[] _copyOut = [];
-    // `in` signal formals whose actual is a part of a signal (re-read on resume).
-    private readonly List<int> _refreshed = [];
+    // The out/inout variable formals and the actual each is copied to; the `in` signal formals
+    // whose actual is a part of a signal (re-read on resume).
+    private (int Formal, AssignmentTarget Target)[] _copyOut = [];
+    private (int Formal, IrExpr Actual)[] _refreshed = [];
     private SubprogramBody? _body;
 
     /// <summary>Gets the procedure name.</summary>
@@ -48,9 +49,6 @@ public class ProcedureCallStatement : ISControl
 
     /// <summary>The actuals as written, without any <c>formal =&gt;</c> part (what the call reads).</summary>
     public List<string> Arguments { get; private set; } = new();
-
-    /// <summary>True when the procedure is declared.</summary>
-    public bool IsValid { get; private set; } = false;
 
     /// <summary>The procedure's parameters bound to this call's actuals (formal order; null = none).</summary>
     internal string?[] BoundActuals { get; private set; } = [];
@@ -93,18 +91,16 @@ public class ProcedureCallStatement : ISControl
         if (_definition is null) return null;
         var values = new object?[_valueActuals.Length];
         for (int i = 0; i < values.Length; i++) values[i] = _valueActuals[i]?.EvaluateResult().Value;
-        // A formal shaped by its actual's value (not an object) takes the body compiled for that shape.
-        var body = _body ?? SubprogramBody.For(_definition, i => FormalFor(i, values[i]), _variables);
-        return new Activation(body,
-            i => _signalActuals[i] is { } signal ? signal.Cell : Activation.CopyIn(body, i, values[i]),
-            CopyOut(), _refreshed.Select(i => (i, _valueActuals[i]!)));
+        var body = _body ?? BodyFor(values);
+        var cells = new Variable[values.Length];
+        for (int i = 0; i < cells.Length; i++)
+            cells[i] = _signalActuals[i] is { } signal ? signal.Cell : Activation.CopyIn(body, i, values[i]);
+        return new Activation(body, cells, _copyOut, _refreshed);
     }
 
-    private IEnumerable<(int, AssignmentTarget)> CopyOut()
-    {
-        for (int i = 0; i < _copyOut.Length; i++)
-            if (_copyOut[i] is { } target) yield return (i, target);
-    }
+    /// <summary>The body for a formal shaped by its actual's value (not an object), compiled per shape.</summary>
+    private SubprogramBody BodyFor(object?[] values) =>
+        SubprogramBody.For(_definition!, i => FormalFor(i, values[i]), _variables);
 
     /// <summary>The formal <paramref name="index"/> shaped for this call (an unconstrained formal takes its actual's shape).</summary>
     private Variable FormalFor(int index, object? value)
@@ -132,11 +128,7 @@ public class ProcedureCallStatement : ISControl
             ProcedureName = _streamer.Current.Value;
             _streamer.MoveNext();
         }
-        else
-        {
-            IsValid = false;
-            return;
-        }
+        else return;
 
         if (_streamer.Current?.Value == "(")
         {
@@ -173,7 +165,6 @@ public class ProcedureCallStatement : ISControl
 
         Arguments = [.. ParameterAssociation.ActualTexts(_associations)];
         var definition = FunctionRegistry.Instance.Get(ProcedureName);
-        IsValid = definition is { IsPure: false };
         if (definition is { IsPure: false } && !string.IsNullOrEmpty(definition.BodyRaw))
         {
             // An association that does not compile reports its error when the call runs, as before v3.2.2.
@@ -205,11 +196,12 @@ public class ProcedureCallStatement : ISControl
         _signalActuals = new Variable?[formals.Count];
         _valueActuals = new IrExpr?[formals.Count];
         _actualObjects = new Variable?[formals.Count];
-        _copyOut = new AssignmentTarget?[formals.Count];
+        var copyOut = new List<(int, AssignmentTarget)>();
+        var refreshed = new List<(int, IrExpr)>();
         for (int i = 0; i < formals.Count; i++)
         {
             if (BoundActuals[i] is not { } actual) continue;
-            var obj = _variables.FirstOrDefault(v => v.Name.Equals(actual, StringComparison.OrdinalIgnoreCase));
+            var obj = _variables.Find(actual);
             if (formals[i].IsSignal && obj is not null)
             {
                 _signalActuals[i] = obj;
@@ -223,21 +215,19 @@ public class ProcedureCallStatement : ISControl
                     throw new ParserException(
                         $"the actual of {formals[i].Mode.ToString().ToLowerInvariant()} signal formal \"{formals[i].Name}\" of \"{ProcedureName}\" must be a whole signal (\"{actual}\")", _line, 0, actual);
                 _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line);
-                _refreshed.Add(i);
+                refreshed.Add((i, _valueActuals[i]!));
                 continue;
             }
             _actualObjects[i] = obj;
             _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line);
-            if (formals[i].Mode is ParameterMode.Out or ParameterMode.InOut)
-                _copyOut[i] = AssignmentTarget.Resolve(actual, _variables);
+            if (formals[i].Mode is ParameterMode.Out or ParameterMode.InOut && AssignmentTarget.Resolve(actual, _variables) is { } target)
+                copyOut.Add((i, target));
         }
+        _copyOut = [.. copyOut];
+        _refreshed = [.. refreshed];
         // Compiled now when the shapes are known; a body that does not compile reports its
         // error when the procedure is called, as before v3.2.2.
-        if (!NeedsRuntimeShape())
-        {
-            try { _body = SubprogramBody.For(definition, i => FormalFor(i, null), _variables); }
-            catch (Exception e) when (e is not SimulationRuntimeException) { _body = null; }
-        }
+        if (!NeedsRuntimeShape()) _body = SubprogramBody.TryFor(definition, i => FormalFor(i, null), _variables);
     }
 
     /// <summary>True when the statement at <paramref name="streamer"/> calls a declared procedure.</summary>

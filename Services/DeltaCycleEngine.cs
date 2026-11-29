@@ -143,8 +143,12 @@ public class DeltaCycleEngine : IDisposable
     private static void ReinstateActivations(Process process)
     {
         if (process.Frames.Count == 0) return;
-        foreach (var frame in process.Frames.Reverse())
-            if (frame is Interpreter.Models.ProcedureFrame call) call.Activation.Reinstate();
+        bool inProcedure = false;
+        foreach (var frame in process.Frames) inProcedure |= frame is Interpreter.Models.ProcedureFrame;
+        if (!inProcedure) return;
+        var frames = process.Frames.ToArray(); // innermost first
+        for (int i = frames.Length - 1; i >= 0; i--)
+            if (frames[i] is Interpreter.Models.ProcedureFrame call) call.Activation.Reinstate();
     }
 
     /// <summary>
@@ -154,7 +158,8 @@ public class DeltaCycleEngine : IDisposable
     private void RegisterConditionBlocked(Process process, Interpreter.Repositories.WaitForStatement wait)
     {
         // The signals themselves: a subprogram's signal formal forwards to its actual.
-        process.ConditionKeys = [.. wait.Sensitivity.Select(s => s.Cell)];
+        process.ConditionKeys.Clear();
+        foreach (var signal in wait.Sensitivity) process.ConditionKeys.Add(signal.Cell);
         foreach (var sig in process.ConditionKeys)
         {
             if (!_conditionBlocked.TryGetValue(sig, out var list))
@@ -1413,18 +1418,11 @@ public class DeltaCycleEngine : IDisposable
     }
 
     // =========================================================================
-    // Phase 3 (Session 26, 2026-07-22): process-aware procedure runners.
-    //
-    // Entry: RunTopProcedureFromEntryAsync resolves the per-call bound body
-    // via ProcedureCallStatement.ResolveBoundBody, pushes a ProcedureFrame,
-    // and delegates to RunProcedureFromFrameAsync. The frame-drain switch
-    // in ExecuteProcessSegmentAsync resumes the same runner when the
-    // process wakes from a wait fired inside the procedure body.
-    //
-    // Empty-body path (procedure not in FunctionRegistry, e.g.
-    // PackageRegistry-only ProcedureDefinition): falls back to the legacy
-    // ProcedureCallStatement.ExecuteAsync — preserves F-G-12 report + F-G-14
-    // signal-assign semantics for procedures that predate Phase 3's synth.
+    // Process-aware procedure runners (v3.2.2): RunTopProcedureFromEntryAsync
+    // starts a call (a fresh Activation of the procedure's compiled body),
+    // pushes a ProcedureFrame and delegates to RunProcedureFromFrameAsync. The
+    // frame-drain switch in ExecuteProcessSegmentAsync reinstates the call and
+    // resumes the same runner when the process wakes from a wait inside it.
     // =========================================================================
 
     private async Task<bool> RunTopProcedureFromEntryAsync(

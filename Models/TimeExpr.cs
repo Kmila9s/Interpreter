@@ -162,8 +162,8 @@ public sealed partial class TimeExpr
             if (PhysicalTime.IsTime(obj) && PhysicalTime.TryFs(obj.Value, out long fs)) return (fs, true);
             object? raw = obj.Value;
             string text = raw?.ToString() ?? string.Empty;
-            if (raw is int or long || double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
-                return (double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture), false);
+            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double number))
+                return (number, false);
             return Compile(text, scope, depth + 1) is { } node && node.TryEvaluate(out double v, out bool t) ? (v, t) : null;
         }
     }

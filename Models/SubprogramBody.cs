@@ -56,7 +56,8 @@ public sealed class SubprogramBody
             shaped[i] = formal(i);
             key.Append(i).Append('=').Append(ParameterDefinition.ShapeKey(shaped[i]!)).Append(';');
         }
-        if (definition.Bodies.TryGetValue(key.ToString(), out var body)) return body;
+        string shapeKey = key.ToString();
+        if (definition.Bodies.TryGetValue(shapeKey, out var body)) return body;
 
         Parser.Services.ParseProfile.RecordCompile();
         var formals = new Variable[parameters.Count];
@@ -64,7 +65,7 @@ public sealed class SubprogramBody
         var locals = definition.LocalVariables.Select(Writable).ToArray();
         body = new SubprogramBody(definition, formals, locals);
         // Registered before its statements are read: a recursive call in them finds it.
-        definition.Bodies[key.ToString()] = body;
+        definition.Bodies[shapeKey] = body;
 
         HashSet<Variable> scope = [.. formals, .. locals];
         scope.UnionWith(outer); // the formals and locals hide outer objects of the same name
@@ -75,11 +76,22 @@ public sealed class SubprogramBody
         }
         catch
         {
-            definition.Bodies.Remove(key.ToString()); // not a body: the next call reports the error again
+            definition.Bodies.Remove(shapeKey); // not a body: the next call reports the error again
             throw;
         }
         body.Loops = [.. LoopParameters(body.Tasks)];
+        body.SlotArray = [.. formals, .. locals, .. body.Loops];
         return body;
+    }
+
+    /// <summary>
+    /// <see cref="For"/>, or null when the body does not compile: the call compiles it again
+    /// when it runs and reports the error then, as before v3.2.2.
+    /// </summary>
+    internal static SubprogramBody? TryFor(FunctionDefinition definition, Func<int, Variable> formal, HashSet<Variable> outer)
+    {
+        try { return For(definition, formal, outer); }
+        catch (Exception e) when (e is not SimulationRuntimeException) { return null; }
     }
 
     /// <summary>The statements of a subprogram body read from <paramref name="streamer"/> against <paramref name="scope"/>.</summary>
@@ -91,7 +103,7 @@ public sealed class SubprogramBody
     }
 
     /// <summary>The slots, in the order of an activation's cells: formals, locals, loop parameters.</summary>
-    internal IEnumerable<Variable> Slots => _formals.Concat(Locals).Concat(Loops);
+    internal Variable[] SlotArray { get; private set; } = [];
 
     /// <summary>
     /// Runs the statements now, writing immediately (a function, or a procedure called from a

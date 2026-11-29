@@ -97,13 +97,6 @@ public static class ParseTrace
     }
 
     /// <summary>
-    /// Renders report tokens once, now (a <see cref="Models.ReportMessage"/> compiled and
-    /// rendered on the spot): for messages read a single time, such as a textio literal.
-    /// </summary>
-    public static string RenderReportTokens(List<string> tokens, HashSet<Variable> variables) =>
-        Models.ReportMessage.Compile(tokens, variables).Render();
-
-    /// <summary>
     /// F-G-15+ (2026-07-18): renders a value according to the caller (<c>to_string</c>, <c>to_hstring</c>,
     /// <c>to_bstring</c>) and VHDL type conventions.
     ///

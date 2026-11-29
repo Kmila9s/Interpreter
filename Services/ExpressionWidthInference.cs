@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
+using Interpreter.Models;
 using Parser.Models;
 using static Parser.Models.Constants.DATATYPES;
 
@@ -125,7 +126,7 @@ internal static class ExpressionWidthInference
         var m = LiteralSlice.Match(atom);
         if (m.Success)
         {
-            if (!IsSimpleBitVector(Lookup(SliceBaseName(atom), vars))) return null;
+            if (!IsSimpleBitVector(vars.Find(SliceBaseName(atom)))) return null;
             int a = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
             int b = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
             return Math.Abs(a - b) + 1;
@@ -134,13 +135,13 @@ internal static class ExpressionWidthInference
         // Single literal index name(N) → 1 bit, but ONLY on a plain 1-D bit vector
         // (on an array-of-vectors `name(N)` is a whole element → unknown here).
         if (LiteralIndex.IsMatch(atom))
-            return IsSimpleBitVector(Lookup(SliceBaseName(atom), vars)) ? 1 : (int?)null;
+            return IsSimpleBitVector(vars.Find(SliceBaseName(atom))) ? 1 : (int?)null;
 
         // Bare identifier: scalar → 1; 1-D vector with a RELIABLE declared range → Size;
         // otherwise unknown (generic/expression width, or array-of-vectors).
         if (Identifier.IsMatch(atom))
         {
-            var v = Lookup(atom, vars);
+            var v = vars.Find(atom);
             if (v is null) return null;
             if (v.Type == STD_LOGIC || v.Type == BIT) return 1;
             if (v.Type == STD_LOGIC_VECTOR && v.HasDeclaredRange && v.Size > 0 && v.ElementSize <= 0)
@@ -152,12 +153,6 @@ internal static class ExpressionWidthInference
         // parenthesised sub-expression, integer, … → width not certain.
         return null;
     }
-
-    /// <summary>Case-insensitive signal/variable lookup by name.</summary>
-    private static Variable? Lookup(string name, HashSet<Variable> vars) =>
-        vars?.FirstOrDefault(x =>
-            x is not null && !string.IsNullOrEmpty(x.Name) &&
-            x.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The identifier before the first '(' in an indexed/sliced atom.</summary>
     private static string SliceBaseName(string atom)

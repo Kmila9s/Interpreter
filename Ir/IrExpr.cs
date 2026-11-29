@@ -95,11 +95,12 @@ public sealed class IrExpr
     /// assignments, conditions and function arguments (an <see cref="IrExpr"/> operand).
     /// The result carries its type, width and type mark (signed/unsigned).
     /// </summary>
-    internal static Variable EvaluateRpn(IEnumerable<object> items, string expression, string? target = null)
+    internal static Variable EvaluateRpn(object[] items, string expression, string? target = null)
     {
         Stack<Variable> variables = new();
 
-        foreach(var item in items){
+        for (int k = 0; k < items.Length; k++){
+            var item = items[k];
             if(item is Variable newVar){
                 variables.Push(newVar);
             }
@@ -117,12 +118,8 @@ public sealed class IrExpr
             else if(item is Models.DeferredAttribute deferredAttr){
                 variables.Push(deferredAttr.Evaluate());
             }
-            // 2026-07-20: user-defined function whose body is registered.
-            // Evaluate re-parses each arg expression against the live scope
-            // and re-runs FunctionExecutor.ExecuteFunction. Without this
-            // branch, `q <= step_r(state);` inside a clocked process would
-            // freeze after the first fire (the pre-P22-fn eager-execute
-            // path baked the result into a Variable that never refreshed).
+            // A user-defined function: its compiled body runs in a fresh activation with the
+            // actuals' current values (never a value frozen when parsed).
             else if(item is Models.DeferredUserFunction deferredUser){
                 var result = deferredUser.Evaluate();
                 variables.Push(result);

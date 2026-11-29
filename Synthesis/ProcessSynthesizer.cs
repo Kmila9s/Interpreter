@@ -163,8 +163,8 @@ internal static class ProcessSynthesizer
                     // to signal actuals thread directly into the caller's
                     // `running` map because the formal→actual rename already
                     // resolved to caller-scope Variable names. Runs against
-                    // <paramref name="scope"/> (caller scope + locals cloned
-                    // by ResolveBoundBody) so any callee-local names materialise
+                    // <paramref name="scope"/> (caller scope + the procedure's
+                    // locals, from ProcedureInliner) so any callee-local names materialise
                     // as their own nets. Recursion / procedure-in-procedure
                     // works transparently: each nested call resolves + walks
                     // through this same branch.

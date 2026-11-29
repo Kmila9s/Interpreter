@@ -356,7 +356,7 @@ public static class StandardFunctions
                 // returning null! silently. Callers coerce null → "0"/""
                 // downstream, but the user never sees WHY their function
                 // returned a stub. IEEE-STUB entries appear in the shared
-                // SkipDiagnosticLog alongside VHD-PROC-PARTIAL and friends.
+                // SkipDiagnosticLog alongside the other VHD-* codes.
                 SkipDiagnosticLog.Instance.AddWarning(
                     "IEEE-STUB",
                     functionName,

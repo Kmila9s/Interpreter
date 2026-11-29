@@ -28,12 +28,32 @@ public abstract class CompiledChoice
         if (RangeParts(clean) is var (left, right) && Bound(left, scope) is long l && Bound(right, scope) is long r)
             return new RangeChoice(Math.Min(l, r), Math.Max(l, r));
         if (HdlLiteral.TryBits(clean, out string bits)) return new FixedChoice(bits);
-        var obj = scope.FirstOrDefault(v => v is not null && !string.IsNullOrEmpty(v.Name)
-                                            && v.Name.Equals(clean, StringComparison.OrdinalIgnoreCase));
+        var obj = scope.Find(clean);
         if (obj is { IsConstant: false }) return new LiveChoice(obj);
         if (obj is not null) return new FixedChoice(ValueText(obj));
         if (PackageRegistry.Instance.GetConstant(clean) is { Value: not null } pkg) return new FixedChoice(ValueText(pkg));
         return new FixedChoice(clean);
+    }
+
+    /// <summary>True when <paramref name="text"/>, one choice as written, is a range (<c>a to b</c>, <c>a downto b</c>).</summary>
+    public static bool IsRange(string text) => RangeParts(text.Trim()) is not null;
+
+    /// <summary>
+    /// The alternative <paramref name="selector"/> selects among <paramref name="alternatives"/>: the
+    /// first whose choices match, else the <c>others</c> one; -1 when none. The single selection
+    /// rule of <c>case</c> and <c>with … select</c>.
+    /// </summary>
+    public static int Select<T>(IReadOnlyList<T> alternatives, Func<T, bool> isOthers, Func<T, IReadOnlyList<CompiledChoice>> choices,
+        string selector, bool matching, bool numeric)
+    {
+        int others = -1;
+        for (int i = 0; i < alternatives.Count; i++)
+        {
+            if (isOthers(alternatives[i])) { if (others < 0) others = i; continue; }
+            foreach (var choice in choices(alternatives[i]))
+                if (choice.Matches(selector, matching, numeric)) return i;
+        }
+        return others;
     }
 
     /// <summary>The two bounds of <c>a to b</c> / <c>a downto b</c> (top level), or null.</summary>
@@ -54,9 +74,7 @@ public abstract class CompiledChoice
         return StaticExpression.TryEvaluate(text, StaticExpression.ConstantsIn(scope), out long folded) ? folded : null;
     }
 
-    private static string ValueText(Variable v) => Clean(v.Value?.ToString() ?? string.Empty);
-
-    private static string Clean(string value) => value.Replace("\"", "").Replace("'", "").Trim();
+    private static string ValueText(Variable v) => CaseChoice.Clean(v.Value?.ToString() ?? string.Empty);
 
     private sealed class FixedChoice(string value) : CompiledChoice
     {
@@ -73,6 +91,6 @@ public abstract class CompiledChoice
     private sealed class RangeChoice(long low, long high) : CompiledChoice
     {
         public override bool Matches(string selector, bool matching, bool numeric) =>
-            HdlLiteral.TryParseInt(selector.Replace("\"", "").Replace("'", "").Trim(), out long v) && v >= low && v <= high;
+            HdlLiteral.TryParseInt(CaseChoice.Clean(selector), out long v) && v >= low && v <= high;
     }
 }

@@ -34,7 +34,7 @@ internal static class ProcedureInliner
             if (call.BoundActuals[i] is not { } argRaw) continue;
             var argTokens = argRaw.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             var actualVar = argTokens.Length == 1
-                ? call.Scope.FirstOrDefault(v => v.Name.Equals(argTokens[0], StringComparison.OrdinalIgnoreCase))
+                ? call.Scope.Find(argTokens[0])
                 : null;
             if (actualVar is not null)
             {

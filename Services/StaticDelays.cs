@@ -51,7 +51,6 @@ public static class StaticDelays
         }
     }
 
-    /// <summary>Cheap pre-check: only a value with the word <c>after</c> can carry a delay.</summary>
     /// <summary>The greatest common divisor of <paramref name="a"/> and <paramref name="b"/>.</summary>
     public static long Gcd(long a, long b)
     {

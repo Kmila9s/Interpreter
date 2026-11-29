@@ -84,11 +84,7 @@ public sealed class AssertStatement : ISControl
             _streamer.MoveNext();
         }
         ConditionString = cond.ToString().Trim();
-        if (ConditionString.Length > 0)
-        {
-            try { _condition = ExpressionCompiler.Compile(ConditionString, _variables, _line); }
-            catch (Exception e) when (e is not SimulationRuntimeException) { _condition = null; }
-        }
+        if (ConditionString.Length > 0) _condition = ExpressionCompiler.TryCompile(ConditionString, _variables, _line);
 
         // Optional `report <expr>`.
         if (_streamer.Current?.Value?.ToLowerInvariant() == "report")

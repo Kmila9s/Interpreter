@@ -819,7 +819,7 @@ internal static class ConcurrentAssignSynthesizer
                         if (!localsByName.ContainsKey(prefixOp.Result.Name)) return null;
                         break;
                     case Interpreter.Repositories.ProcedureCallStatement _:
-                        // Vet at execution time (ResolveBoundBody may throw).
+                        // Vetted when inlined (ProcedureInliner may throw).
                         break;
                     case Interpreter.Repositories.ForLoopStructure _:
                         // Pass 24 (2026-07-30): bounded for-loops in fn body
@@ -861,8 +861,8 @@ internal static class ConcurrentAssignSynthesizer
                 // (no phi needed since the prefix has no branches).
                 //
                 // Pass 5: also handles ProcedureCallStatement — resolve the
-                // procedure's bound body (formals textually substituted with
-                // actuals by ResolveBoundBody), walk it via ProcessSynthesizer.WalkTasks
+                // procedure's inlined body (formals renamed to the actuals by
+                // ProcedureInliner), walk it via ProcessSynthesizer.WalkTasks
                 // against a fresh per-call `running` dict, then transfer any
                 // writes to caller-side locals into the scope-alias stack so
                 // the terminal read paths see the procedure's effect.
@@ -1005,8 +1005,8 @@ internal static class ConcurrentAssignSynthesizer
     ///         detected by the outer prefix-vetting gate.</item>
     /// </list>
     /// Mutates the first leading if's Branches; safe because
-    /// <see cref="TryInlineUserFunction"/> re-parses the body per call
-    /// and doesn't cache back onto <c>FunctionDefinition.SynthesizedBody</c>.
+    /// <see cref="TryInlineUserFunction"/> reads the body afresh for each call
+    /// (never the simulation's compiled <c>FunctionDefinition.Bodies</c>).
     /// </remarks>
     private static IList<object>? TryCanonicalizeMultiReturn(IList<object> body)
     {

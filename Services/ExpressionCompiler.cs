@@ -49,13 +49,23 @@ internal sealed class ExpressionCompiler
     public static IrExpr Compile(string text, HashSet<Variable> scope, int sourceLine = 0) =>
         new ExpressionCompiler(text, scope, sourceLine).Compile();
 
+    /// <summary>
+    /// <see cref="Compile(string, HashSet{Variable}, int)"/>, or null when the text does not compile:
+    /// for statements that keep reporting such an error when they run, as before v3.2.2.
+    /// </summary>
+    public static IrExpr? TryCompile(string text, HashSet<Variable> scope, int sourceLine = 0)
+    {
+        try { return Compile(text, scope, sourceLine); }
+        catch (Exception e) when (e is not SimulationRuntimeException) { return null; }
+    }
+
     /// <summary>The compiled expression.</summary>
     public IrExpr Compile()
     {
         var profile = ParseProfile.Enabled ? System.Diagnostics.Stopwatch.StartNew() : null;
         var postfix = new ShuntingYard(WithUnarySigns([.. Syntetize()])).Result.ToArray();
         profile?.Stop();
-        ParseProfile.RecordOperationCtor(profile?.ElapsedTicks ?? 0);
+        ParseProfile.RecordExpressionCompile(profile?.ElapsedTicks ?? 0);
         return new IrExpr(postfix, _text, SourceLine);
     }
 
@@ -917,7 +927,7 @@ internal sealed class ExpressionCompiler
             return (false, null!);
 
         // Bench bug #19 follow-up: collect each top-level comma-separated
-        // argument expression so we can hand them to FunctionExecutor.
+        // association element (`a` or `f => a`) for the function's binder.
         _currentSyntetizeIndex++; // consume '('
         var argExpressions = new List<string>();
         var currentArg = new System.Text.StringBuilder();

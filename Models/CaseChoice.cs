@@ -20,7 +20,8 @@ public static class CaseChoice
         return a.Equals(b, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string Clean(string value) => value.Replace("\"", "").Replace("'", "").Trim();
+    /// <summary>The value without quotes, trimmed (how choices and selectors compare).</summary>
+    internal static string Clean(string value) => value.Replace("\"", "").Replace("'", "").Trim();
 
     private static bool Wildcard(string choice, string selector)
     {

@@ -80,7 +80,7 @@ public sealed class TextioCall : ISControl
             // string'("…") or "…" [& …]: rendered once by the shared report renderer.
             var literal = value.SkipWhile(t => !t.IsStringLiteral).Select(t => t.Value).ToList();
             if (literal.Count > 0 && literal[^1] == ")") literal.RemoveAt(literal.Count - 1);
-            return new TextioCall(name, LineVariable(args[0][0], scope), ParseTrace.RenderReportTokens(literal, scope), null);
+            return new TextioCall(name, LineVariable(args[0][0], scope), ReportMessage.Compile(literal, scope).Render(), null);
         }
         if (value.Count == 1 && value[0].Value is { Length: 3 } c && c[0] == '\'' && c[2] == '\'')
             return new TextioCall(name, LineVariable(args[0][0], scope), c[1].ToString(), null);

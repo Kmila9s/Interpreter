@@ -78,16 +78,9 @@ public class FunctionDefinition
     public Dictionary<string, SubprogramBody> Bodies { get; } = new();
 
     /// <summary>
-    /// Phase 3 (Session 26, 2026-07-22): per-call-site cached bound
-    /// bodies for procedures with waits. Key is (procedure name,
-    /// joined-actual-names-lowercase). Value is the re-parsed
-    /// <c>List&lt;object&gt;</c> with formal identifiers substituted for
-    /// actuals, produced once per unique callsite by
-    /// <see cref="Interpreter.Repositories.ProcedureCallStatement.ResolveBoundBody"/>.
-    /// Testbenches typically call the same procedure with the same
-    /// actuals many times, so the cache absorbs the per-call re-parse
-    /// cost after the first call. Null until the first bound-body
-    /// resolution.
+    /// Synthesis only: the procedure's body inlined for a call signature — key (procedure
+    /// name, joined actuals) — by <c>Synthesis.ProcedureInliner</c> (formals renamed to the
+    /// actuals). Simulation never inlines; it runs <see cref="Bodies"/>. Null until first used.
     /// </summary>
     public Dictionary<(string, string), List<object>>? BoundBodyCache { get; set; }
 

@@ -208,7 +208,7 @@ public class CaseStructure : ISControl
     {
         if (HasExpressionSelector) return EvaluateSelectorExpression();
         if (_selector is null) return null;
-        string value = _selector.Value?.ToString()?.Replace("\"", "").Replace("'", "").Trim() ?? "";
+        string value = CaseChoice.Clean(_selector.Value?.ToString() ?? "");
         if (HasSelectorSlice && value.Length > 0)
         {
             var (startPos, width) = _selector.SliceToSpan(_selectorSliceHigh, _selectorSliceLow, value.Length);
@@ -224,16 +224,7 @@ public class CaseStructure : ISControl
     /// </summary>
     public int SelectBranch(string selectorValue)
     {
-        bool numeric = HasExpressionSelector;
-        int others = -1;
-        for (int i = 0; i < Branches.Count; i++)
-        {
-            var branch = Branches[i];
-            if (branch.IsOthers) { if (others < 0) others = i; continue; }
-            foreach (var choice in branch.Compiled)
-                if (choice.Matches(selectorValue, IsMatching, numeric)) return i;
-        }
-        return others;
+        return CompiledChoice.Select(Branches, b => b.IsOthers, b => b.Compiled, selectorValue, IsMatching, numeric: HasExpressionSelector);
     }
 
     /// <summary>
@@ -340,8 +331,7 @@ public class CaseStructure : ISControl
             foreach (var ch in br.Choices)
             {
                 // A range (`a to b`) is not one value: not compared here.
-                if (ch.Contains(" to ", StringComparison.OrdinalIgnoreCase)
-                    || ch.Contains(" downto ", StringComparison.OrdinalIgnoreCase)) continue;
+                if (CompiledChoice.IsRange(ch)) continue;
                 if (seenChoices.Any(prev => CaseChoice.Matches(prev, ch, numeric: true)))
                     throw new ParserException(
                         $"duplicate case choice '{ch}'", _streamer.Current ?? _streamer.Previous);

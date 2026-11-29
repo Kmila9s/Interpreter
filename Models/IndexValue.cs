@@ -30,11 +30,7 @@ public sealed class IndexValue
         Source = source;
         Expression = expression;
         Scope = scope;
-        if (expression is not null && scope is not null)
-        {
-            try { _expression = Services.ExpressionCompiler.Compile(expression, scope); }
-            catch (Exception e) when (e is not SimulationRuntimeException) { _expression = null; }
-        }
+        if (expression is not null && scope is not null) _expression = Services.ExpressionCompiler.TryCompile(expression, scope);
     }
 
     /// <summary>A fixed index.</summary>

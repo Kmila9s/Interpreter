@@ -54,8 +54,6 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
 {
     /// <summary>The variables in scope during selector and value evaluation.</summary>
     private readonly HashSet<Variable> _variables;
-    /// <summary>The objects in scope (what its delays may read: generics and constants among them).</summary>
-    internal HashSet<Variable> Scope => _variables;
 
     /// <summary>Each choice's compiled assignment (what <see cref="StaticDelays"/> reads its delays from).</summary>
     internal IEnumerable<Operation> Assignments => _target.Assignments;
@@ -146,9 +144,6 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
 
         string selectorValue = ExtractValue(_selector!.Evaluate());
 
-        SelectionChoice? matched = null;
-        SelectionChoice? defaultChoice = null;
-
         // 2026-07-05 (STATUS §1): compare via numeric-value normalisation
         // when both sides parse as integers. Previously a vector selector
         // ("0001") never matched a decimal alternative ("1") because the
@@ -157,18 +152,8 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
         // and falls back to string equality only when either side isn't
         // numeric. Also handles bit-string chars ('0', '1').
         if (!_choicesCompiled) CompileChoices(); // choices added after construction (tests)
-        foreach (var choice in Choices)
-        {
-            if (choice.IsOthers) { defaultChoice = choice; continue; }
-            if (choice.Compiled.Any(c => c.Matches(selectorValue, matching: false, numeric: true)))
-            {
-                matched = choice;
-                break;
-            }
-        }
-
-        var chosen = matched ?? defaultChoice;
-        if (chosen != null) _target.Assign(chosen, chosen.ValueExpression, scheduler);
+        int picked = CompiledChoice.Select(Choices, c => c.IsOthers, c => c.Compiled, selectorValue, matching: false, numeric: true);
+        if (picked >= 0) _target.Assign(Choices[picked], Choices[picked].ValueExpression, scheduler);
 
         return Task.CompletedTask;
     }
