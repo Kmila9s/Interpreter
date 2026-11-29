@@ -12,7 +12,7 @@
 
 El núcleo de simulación de Kmila: un motor por ciclos delta con drivers y resolución IEEE 1164, salida de formas de onda (VCD) y la síntesis de VHDL a netlist que alimenta la vista de esquemático.
 
-El motor ejecuta un diseño neutral respecto al lenguaje (`Interpreter.Ir`: `IrDesign`, `IrSignal`, `IrProcess`) al que cada front-end de HDL baja su árbol de análisis; `Ir.Vhdl.VhdlDesignAdapter` es el de VHDL.
+El motor ejecuta un diseño neutral respecto al lenguaje (`Interpreter.Ir`: `IrDesign`, `IrSignal`, `IrProcess`) al que cada front-end de HDL baja su árbol de análisis; `Ir.Vhdl.VhdlDesignAdapter` es el de VHDL. Cada expresión, expresión de tiempo, elección de `case` y mensaje de `report` se compila una sola vez (`IrExpr`, `TimeExpr`, `CompiledChoice`, `ReportMessage`): nada se parsea mientras se simula. Funciones y procedimientos ejecutan su cuerpo, compilado una vez, en una activación nueva por llamada (copia de entrada y salida, formales señal como la señal actual, recursión).
 
 <p align="center"><img src="docs/assets/screenshot.png" alt="" width="90%"></p>
 
