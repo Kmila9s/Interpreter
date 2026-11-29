@@ -1,6 +1,5 @@
 using Interpreter.Ir;
 using Interpreter.Repositories;
-using Parser.Models;
 
 namespace Interpreter.Services.Execution;
 
@@ -40,7 +39,7 @@ internal sealed class ProcessState
     public WaitForStatement? ConditionWait { get; set; }
 
     /// <summary>The signals <see cref="ConditionWait"/> is registered under (a signal formal is its actual signal).</summary>
-    public List<Variable> ConditionKeys { get; set; } = [];
+    public List<IrSignal> ConditionKeys { get; set; } = [];
 
     /// <summary>The instant (fs) of the pending timeout of <c>wait … for</c>.</summary>
     public ulong? TimeoutFs { get; set; }

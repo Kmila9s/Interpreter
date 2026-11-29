@@ -63,8 +63,8 @@ public sealed record IrRange(int Left, int Right, bool Downto);
 /// <summary>
 /// One object of a design (port, generic, signal, constant or process variable) as plain,
 /// language-neutral data: what it is and its shape, never its value. A front-end produces it
-/// (<see cref="Vhdl.VhdlDesignAdapter"/>); the run holds the value elsewhere (until v3.2.3,
-/// in the parsed object <see cref="IrBinding.Cell"/> returns). Compared by reference: two
+/// (<see cref="Vhdl.VhdlDesignAdapter"/>); the run holds the value elsewhere (the engine's
+/// store; until v3.2.5, the parsed object). Compared by reference: two
 /// objects with the same shape are different objects.
 /// </summary>
 public sealed class IrSignal

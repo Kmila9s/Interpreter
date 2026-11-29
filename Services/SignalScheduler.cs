@@ -69,7 +69,8 @@ public class SignalScheduler
     /// <summary>Owner of the stimulus driving an <c>inout</c> port of the top from outside the design.</summary>
     public static readonly object ExternalOwner = new();
 
-    private readonly Dictionary<Variable, SignalDrivers> _signals = [];
+    // By the object that holds the value (one per signal of the run), never by name.
+    private readonly Dictionary<Variable, SignalDrivers> _signals = new(ReferenceEqualityComparer.Instance);
     private readonly List<SignalDrivers> _active = [];
     private readonly HashSet<SignalDrivers> _activeSet = new(ReferenceEqualityComparer.Instance);
     private readonly SortedDictionary<ulong, List<SignalDrivers>> _future = [];
@@ -100,8 +101,8 @@ public class SignalScheduler
         public void Dispose() => scheduler.CurrentOwner = previous;
     }
 
-    private readonly Dictionary<Variable, int> _changedScratch = [];
-    private readonly Dictionary<Variable, object?> _oldValuesScratch = [];
+    private readonly Dictionary<Variable, int> _changedScratch = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Variable, object?> _oldValuesScratch = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
     /// Schedules <paramref name="newValue"/> for the next delta (a zero-delay,

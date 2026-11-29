@@ -82,39 +82,6 @@ public class StimulusEvent
     /// </summary>
     public required string Value { get; init; }
 
-    /// <summary>
-    /// The part of <see cref="Signal"/> driven, as written (<c>p.lo</c>, <c>v(3)</c>; see
-    /// <see cref="Ir.IrDesign.ResolvePort"/>), or null for the whole port.
-    /// </summary>
-    public string? Part { get; init; }
-
-    /// <summary>This stimulus on the objects that hold <paramref name="design"/>'s values during a run.</summary>
-    internal BoundStimulus Bind(Ir.IrDesign design) => new(
-        design.Binding.Cell(Signal),
-        Part is null ? null : design.Binding.ResolvePort(Part)?.Target,
-        Value,
-        Signal.PortMode);
-}
-
-/// <summary>
-/// A <see cref="StimulusEvent"/> resolved to the object that holds its port's value
-/// (transitional, until the engine drives ports by <see cref="Ir.IrSignal"/> in v3.2.3).
-/// </summary>
-internal sealed record BoundStimulus(Variable Cell, AssignmentTarget? Target, string Value, Ir.IrPortMode? Mode)
-{
-    /// <summary>
-    /// Applies the stimulus to its port (or to the selected part of it). An
-    /// <c>inout</c> port is driven through <paramref name="scheduler"/>'s external
-    /// driver, so its value is the resolution with the design's own drivers.
-    /// </summary>
-    public void Apply(Interpreter.Services.SignalScheduler? scheduler = null)
-    {
-        if (scheduler is not null && Mode == Ir.IrPortMode.InOut)
-        {
-            if (Target is { } p) p.DriveExternal(scheduler, Value);
-            else scheduler.DriveExternal(Cell, Value);
-        }
-        else if (Target is { } part) part.WriteNow(Value);
-        else Cell.Value = Value;
-    }
+    /// <summary>The part of <see cref="Signal"/> driven (<c>p.lo</c>, <c>v(3)</c>; see <see cref="Ir.IrDesign.ResolvePort"/>), or null for the whole port.</summary>
+    public Ir.IrPath? Part { get; init; }
 }

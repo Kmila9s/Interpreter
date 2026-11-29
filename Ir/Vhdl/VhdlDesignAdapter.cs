@@ -11,7 +11,7 @@ namespace Interpreter.Ir.Vhdl;
 /// language-neutral <see cref="IrDesign"/>: one <see cref="IrSignal"/> per port, generic,
 /// body object and process variable, and one <see cref="IrProcess"/> per concurrent unit
 /// (generates unrolled), with its sensitivity. The parsed objects stay the run's value cells,
-/// reachable through <see cref="IrDesign.Binding"/> (until v3.2.3).
+/// held by the design's <see cref="SignalStore"/> (until v3.2.5).
 /// </summary>
 public static class VhdlDesignAdapter
 {
@@ -33,15 +33,16 @@ public static class VhdlDesignAdapter
         var generics = entity.Generics.Where(g => g is not null).Select(g => Lower(g, IrObjectKind.Generic)).ToList();
         var signals = arch.Signals.Select(s => Lower(s, s.IsConstant ? IrObjectKind.Constant : IrObjectKind.Signal)).ToList();
 
-        var binding = new IrBinding(cells, ports, ports.Concat(signals));
+        var store = new SignalStore(cells, ports, ports.Concat(signals));
         // Sensitivity lists name objects of the architecture scope (compared by name, as VHDL does).
         var byName = new Dictionary<Variable, IrSignal>();
         foreach (var signal in ports.Concat(signals)) byName.TryAdd(cells[signal], signal);
         List<IrSignal> Named(IEnumerable<Variable> read) =>
             [.. read.Select(v => byName.GetValueOrDefault(v)).OfType<IrSignal>().Distinct()];
 
+        HashSet<Variable> objectCells = [.. store.Objects.Select(store.Cell)];
         var processes = GenerateBlock.Flatten(arch.Tasks)
-            .Select(task => ProcessOf(task, binding.Objects, Named, Lower))
+            .Select(task => ProcessOf(task, objectCells, Named, Lower))
             .ToList();
 
         return new IrDesign
@@ -52,7 +53,7 @@ public static class VhdlDesignAdapter
             Signals = signals,
             Processes = processes,
             LineMap = lineMap,
-            Binding = binding,
+            Store = store,
         };
     }
 

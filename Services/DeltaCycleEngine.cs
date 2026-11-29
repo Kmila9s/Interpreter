@@ -41,16 +41,17 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private readonly SignalHistory _signalHistory = new();
 
-    /// <summary>
-    /// All signals/variables in the design.
-    /// </summary>
-    private HashSet<Variable> _allSignals = new();
+    /// <summary>The objects that hold the design's values (its ports and body objects are the run's signals).</summary>
+    private SignalStore _store = null!;
+
+    /// <summary>The signals written from outside the design at the current instant (<see cref="Deposit"/>) that changed.</summary>
+    private readonly HashSet<IrSignal> _deposited = new();
 
     /// <summary>The sensitivity-driven units, in declaration order (the order they run in a delta).</summary>
     private readonly List<ProcessState> _sensitive = new();
 
     /// <summary>The sensitivity-driven units an event on each signal wakes.</summary>
-    private readonly Dictionary<Variable, List<ProcessState>> _wakeBySignal = new();
+    private readonly Dictionary<IrSignal, List<ProcessState>> _wakeBySignal = new();
 
     /// <summary>Every sensitivity-driven unit runs in the next delta (time 0: initial values propagate).</summary>
     private bool _runAll;
@@ -82,7 +83,7 @@ public class DeltaCycleEngine : IDisposable
     /// process is dequeued and rescheduled for the current instant via
     /// <see cref="ScheduleProcessWake"/>.
     /// </summary>
-    private readonly Dictionary<Variable, List<(ProcessState process, WaitForStatement wait)>> _conditionBlocked = new();
+    private readonly Dictionary<IrSignal, List<(ProcessState process, WaitForStatement wait)>> _conditionBlocked = new();
 
     /// <summary>Tells <see cref="OnConditionEvaluated"/> the line of each <c>if</c>/<c>case</c> branch taken.</summary>
     private readonly Action<int> _conditionTaken;
@@ -126,7 +127,8 @@ public class DeltaCycleEngine : IDisposable
     {
         // The signals themselves: a subprogram's signal formal forwards to its actual.
         process.ConditionKeys.Clear();
-        foreach (var signal in wait.Sensitivity) process.ConditionKeys.Add(signal.Cell);
+        foreach (var signal in wait.Sensitivity)
+            if (_store.SignalOf(signal) is { } key) process.ConditionKeys.Add(key);
         foreach (var sig in process.ConditionKeys)
         {
             if (!_conditionBlocked.TryGetValue(sig, out var list))
@@ -181,7 +183,7 @@ public class DeltaCycleEngine : IDisposable
     /// <see cref="_conditionBlocked"/> and rescheduled at the current instant
     /// via <see cref="ScheduleProcessWake"/>.
     /// </summary>
-    private bool WakeConditionBlockedProcesses(HashSet<Variable> changedSignals)
+    private bool WakeConditionBlockedProcesses(HashSet<IrSignal> changedSignals)
     {
         if (_conditionBlocked.Count == 0 || changedSignals.Count == 0) return false;
 
@@ -236,7 +238,7 @@ public class DeltaCycleEngine : IDisposable
     public int InitialAlwaysRunOpsCount { get; private set; } = 0;
     /// <summary>F-G-08 pass 3 diag: signals that wake a sensitivity-driven unit.</summary>
     public int InitialSignalToOpsKeys { get; private set; } = 0;
-    /// <summary>F-G-08 pass 3 diag: elaboration-time signal count (from <see cref="_allSignals"/>).</summary>
+    /// <summary>F-G-08 pass 3 diag: elaboration-time signal count (the store's objects).</summary>
     public int InitialSignalCount { get; private set; } = 0;
 
     /// <summary>
@@ -347,20 +349,37 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     public int CurrentDelta => _currentDelta;
 
+    /// <summary>The current value of <paramref name="signal"/>.</summary>
+    public object? Read(IrSignal signal) => _store.Cell(signal).Value;
+
+    /// <summary>
+    /// Writes <paramref name="value"/> to <paramref name="signal"/> (or to its <paramref name="part"/>)
+    /// from outside the design — a clock edge, a stimulus, a Visual Run input — at the current
+    /// instant: an <c>inout</c> port through its external driver, anything else at once. The
+    /// write is a sample of the history and, when it changes the value, an event: the
+    /// attributes see it and the processes sensitive to it wake (v3.2.3: explicit, no
+    /// per-instant scan of every signal).
+    /// </summary>
+    public void Deposit(IrSignal signal, string value, IrPath? part = null)
+    {
+        var cell = _store.Cell(signal);
+        var old = cell.Value;
+        _store.Write(signal, value, part, _signalScheduler);
+        var at = new SimTime(_nowFs, 0);
+        _signalHistory.RecordChange(cell, at, cell.Value);
+        if (Equals(old, cell.Value)) return;
+        _deposited.Add(signal);
+        SignalAttributeHandler.Instance.OnDeposit(signal, old, at);
+    }
+
     /// <summary>
     /// Initializes the engine with <paramref name="design"/>: its objects (ports and body
     /// signals) and its concurrent units, in declaration order.
     /// </summary>
     public void Initialize(IrDesign design)
     {
-        _allSignals = design.Binding.Objects;
-
-        // Register all signals with the attribute handler
-        var handler = SignalAttributeHandler.Instance;
-        foreach (var signal in _allSignals)
-        {
-            handler.RegisterSignal(signal);
-        }
+        _store = design.Store;
+        SignalAttributeHandler.Instance.Attach(_store);
 
         // F-G-08 (2026-07-15): opt-out of history recording via env var to
         // dodge lock-per-signal-change overhead on large designs. Behavioural
@@ -381,7 +400,7 @@ public class DeltaCycleEngine : IDisposable
         }
 
         // Register all signals with the history recorder
-        _signalHistory.RegisterSignals(_allSignals, recordInitial: true);
+        _signalHistory.RegisterSignals(_store.Objects.Select(_store.Cell), recordInitial: true);
 
         // A wait-driven process first runs at time 0; a sensitivity-driven unit runs on
         // the events of its sensitivity (all of them at time 0).
@@ -403,9 +422,8 @@ public class DeltaCycleEngine : IDisposable
             _sensitive.Add(state);
             foreach (var signal in unit.Sensitivity)
             {
-                var cell = design.Binding.Cell(signal);
-                if (!_wakeBySignal.TryGetValue(cell, out var list))
-                    _wakeBySignal[cell] = list = new List<ProcessState>();
+                if (!_wakeBySignal.TryGetValue(signal, out var list))
+                    _wakeBySignal[signal] = list = new List<ProcessState>();
                 if (!list.Contains(state)) list.Add(state);
             }
         }
@@ -414,7 +432,7 @@ public class DeltaCycleEngine : IDisposable
         InitialConcurrentTaskCount = design.Processes.Count;
         InitialAlwaysRunOpsCount   = _sensitive.Count(s => s.EveryDelta);
         InitialSignalToOpsKeys     = _wakeBySignal.Count;
-        InitialSignalCount         = _allSignals.Count;
+        InitialSignalCount         = _store.Objects.Count;
 
         _isInitialized = true;
     }
@@ -449,10 +467,12 @@ public class DeltaCycleEngine : IDisposable
 
         // Transactions maturing at this time update their signals before any
         // process resumes (LRM §14.7.5.3): a process woken now reads them. The
-        // changes count as this time's external events below.
+        // changes count as this time's external events below, with the deposits.
+        var changedSignals = new HashSet<IrSignal>(_deposited);
+        _deposited.Clear();
         if (_nowFs > 0 && _signalScheduler.HasPendingUpdates)
         {
-            CommitDelta();
+            changedSignals.UnionWith(CommitDelta());
             _currentDelta++;
         }
 
@@ -466,36 +486,12 @@ public class DeltaCycleEngine : IDisposable
             // Time 0: every sensitivity-driven unit runs once, so initial values propagate.
             _runAll = true;
         }
-        else
+        else if (changedSignals.Count > 0)
         {
-            // v0.17.0: Detect signals that had events from external changes (e.g., clock toggling)
-            // and wake the units sensitive to them.
-            var handler = SignalAttributeHandler.Instance;
-            var changedSignals = new HashSet<Variable>();
-
-            foreach (var signal in _allSignals)
-            {
-                if (handler.GetEvent(signal))
-                {
-                    changedSignals.Add(signal);
-                }
-            }
-
-            if (changedSignals.Count > 0)
-            {
-                Wake(changedSignals);
-                // Tier 4.1 close-out: stamp `_lastChangeMoments` for
-                // stimulus-driven writes so `'stable(T)` reads correctly.
-                // OnDeltaCommit only covers scheduler-driven writes; stimulus
-                // signals (clocks, external ports) bypass that path but flip
-                // `_activeFlags` via OnValueChange. Attribute the change to
-                // the instant just entered (delta 0).
-                handler.StampStimulusChanges(changedSignals, new SimTime(_nowFs, 0));
-
-                // A process blocked in `wait on`/`wait until` on an input also wakes
-                // on an external (stimulus/clock) event, like on a scheduled one.
-                if (WakeConditionBlockedProcesses(changedSignals)) DrainReadyProcessWakes();
-            }
+            // External (clock, stimulus) and matured changes wake the units sensitive to
+            // them; a process blocked in `wait on`/`wait until` on an input also wakes.
+            Wake(changedSignals);
+            if (WakeConditionBlockedProcesses(changedSignals)) DrainReadyProcessWakes();
         }
 
         // Run delta cycles until stable
@@ -532,15 +528,13 @@ public class DeltaCycleEngine : IDisposable
             if (FirstCapHitFs == 0) FirstCapHitFs = _nowFs + 1;
         }
 
-        // Tier 4.1: previous-value / last-change-moment updates moved into
-        // SignalAttributeHandler.OnDeltaCommit (per-delta, in RunDeltaCycleAsync).
-        // The instant boundary still needs to clear _activeFlags so the next
-        // instant's OnValueChange-driven events start from a clean slate.
-        SignalAttributeHandler.Instance.ClearActiveFlagsAtTickBoundary(_allSignals);
+        // `'event` is instant-scoped: the instant boundary clears it, so the next
+        // instant's events start from a clean slate.
+        SignalAttributeHandler.Instance.ClearActiveFlagsAtTickBoundary();
     }
 
     /// <summary>Marks the sensitivity-driven units an event on <paramref name="changedSignals"/> wakes.</summary>
-    private void Wake(HashSet<Variable> changedSignals)
+    private void Wake(HashSet<IrSignal> changedSignals)
     {
         foreach (var signal in changedSignals)
             if (_wakeBySignal.TryGetValue(signal, out var units))
@@ -620,28 +614,31 @@ public class DeltaCycleEngine : IDisposable
     /// resolved value, and the changes are recorded (history with source lines,
     /// signal attributes, frame event). Returns the signals that changed.
     /// </summary>
-    private HashSet<Variable> CommitDelta()
+    private HashSet<IrSignal> CommitDelta()
     {
         // Apply all scheduled updates, each change with the 1-based source line of the
         // operation that drove it (0 = unknown), and the value it had before (Tier 4.1).
         var (changedWithLines, oldValuesThisDelta) =
             _signalScheduler.ApplyCurrentUpdatesWithLinesAndOldValues();
-        var changedSignals = new HashSet<Variable>(changedWithLines.Keys);
         _commits++;
 
         // Record signal changes in history with source-line metadata, at (instant, delta).
         var timeMoment = new SimTime(_nowFs, _currentDelta);
         _signalHistory.RecordChangesWithLines(changedWithLines, timeMoment);
 
-        // Tier 4.1: refresh signal-attribute state at delta granularity.
-        SignalAttributeHandler.Instance.OnDeltaCommit(oldValuesThisDelta, timeMoment);
+        // The run's signals that changed, with their values before (Tier 4.1: attributes at delta granularity).
+        var oldValues = new Dictionary<IrSignal, object?>(oldValuesThisDelta.Count);
+        foreach (var (cell, old) in oldValuesThisDelta)
+            if (_store.SignalOf(cell) is { } signal) oldValues[signal] = old;
+        var changedSignals = new HashSet<IrSignal>(oldValues.Keys);
+        SignalAttributeHandler.Instance.OnDeltaCommit(oldValues, timeMoment);
 
         // Phase B: emit a single per-frame event the UI can subscribe to for
         // live replay. Snapshots the changed-signals collection so the caller
         // can safely retain it; also carries the per-signal source-line map.
         if (OnFrameEmitted != null)
         {
-            var snapshot = new List<Variable>(changedSignals);
+            var snapshot = new List<Variable>(changedWithLines.Keys);
             var linesCopy = new Dictionary<Variable, int>(changedWithLines);
             OnFrameEmitted.Invoke(new FrameEmittedArgs(_nowFs, _currentDelta, snapshot, linesCopy));
         }
@@ -849,6 +846,7 @@ public class DeltaCycleEngine : IDisposable
         _nowFs = 0;
         _currentDelta = 0;
         _deltaWakes.Clear();
+        _deposited.Clear();
         _commits = 0;
         _isRunning = true;
 

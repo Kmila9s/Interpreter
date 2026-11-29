@@ -82,9 +82,9 @@ public class SimulationRunner : IDisposable
     /// spans the whole run even for a stable design. Returns the error of a
     /// <c>severity failure</c> end, else null.
     /// </summary>
-    private static string? SealRun(DeltaCycleEngine engine, IEnumerable<Variable> allSignals, ulong durationFs, ulong? endFs)
+    private static string? SealRun(DeltaCycleEngine engine, Ir.IrDesign design, ulong durationFs, ulong? endFs)
     {
-        engine.History.RecordChanges(allSignals, new SimTime(endFs ?? durationFs, 0));
+        engine.History.RecordChanges(design.Objects.Select(design.Store.Cell), new SimTime(endFs ?? durationFs, 0));
         return engine.EndRequest is { Failed: true } failure ? $"severity failure: {failure.Message}" : null;
     }
 
@@ -112,12 +112,9 @@ public class SimulationRunner : IDisposable
         try
         {
             var design = config.Design;
-            var allSignals = design.Binding.Objects;
-            // The objects that hold the driven ports' values during the run.
-            var clocks = config.Clocks.Select(c => (Cell: design.Binding.Cell(c.Signal), c.HalfPeriodFs)).ToList();
             var stimuliAt = config.Stimuli
                 .GroupBy(s => s.AtFs)
-                .ToDictionary(g => g.Key, g => g.Select(s => s.Bind(design)).ToList());
+                .ToDictionary(g => g.Key, g => g.ToList());
 
             InitialValueSeeder.Prepare(config);
 
@@ -128,17 +125,6 @@ public class SimulationRunner : IDisposable
 
             // The runner's cancel also breaks a long delta-cycle loop inside the engine.
             _cts.Token.Register(() => _engine?.Stop());
-
-            // Clock initial states (observed as a real transition).
-            foreach (var clk in config.Clocks)
-            {
-                design.Binding.Cell(clk.Signal).Value = clk.InitialHigh ? "1" : "0";
-            }
-
-            foreach (var stim in stimuliAt.GetValueOrDefault(0UL) ?? [])
-            {
-                stim.Apply(_engine?.SignalScheduler);
-            }
 
             OnEngineReady?.Invoke(_engine);
 
@@ -154,9 +140,6 @@ public class SimulationRunner : IDisposable
             // settling live there); then the loop jumps from event to event.
             VisitedInstants = 0;
             ulong? endFs = null;
-            // Signals written directly at an instant (clocks, stimuli) bypass the
-            // scheduler, so they are recorded in the history here.
-            var directlyChanged = new HashSet<Variable>();
             for (ulong now = 0; now <= durationFs; )
             {
                 if (_cts.IsCancellationRequested)
@@ -176,36 +159,19 @@ public class SimulationRunner : IDisposable
                     }
                 }
 
-                directlyChanged.Clear();
-
-                foreach (var (cell, halfPeriodFs) in clocks)
-                {
-                    if (now > 0 && halfPeriodFs > 0 && now % halfPeriodFs == 0)
-                    {
-                        cell.Value = cell.Value?.ToString() == "1" ? "0" : "1";
-                        directlyChanged.Add(cell);
-                    }
-                    else if (now == 0)
-                    {
-                        directlyChanged.Add(cell); // its initial level, set before the loop
-                    }
-                }
-
-                if (stimuliAt.TryGetValue(now, out var events))
-                {
-                    foreach (var stim in events)
-                    {
-                        stim.Apply(_engine?.SignalScheduler);
-                        directlyChanged.Add(stim.Cell);
-                    }
-                }
-
-                if (directlyChanged.Count > 0)
-                {
-                    _engine.History.RecordChanges(directlyChanged, new SimTime(now, 0));
-                }
-
+                // Clocks (their initial level at time 0, then an edge every half period)
+                // and stimuli are written from outside the design at this instant.
                 _engine.AdvanceTime(now);
+                foreach (var clk in config.Clocks)
+                {
+                    if (now == 0)
+                        _engine.Deposit(clk.Signal, clk.InitialHigh ? "1" : "0");
+                    else if (clk.HalfPeriodFs > 0 && now % clk.HalfPeriodFs == 0)
+                        _engine.Deposit(clk.Signal, _engine.Read(clk.Signal)?.ToString() == "1" ? "0" : "1");
+                }
+                foreach (var stim in stimuliAt.GetValueOrDefault(now) ?? [])
+                    _engine.Deposit(stim.Signal, stim.Value, stim.Part);
+
                 await _engine.RunTimeStepAsync();
                 if (_engine.EndRequest is not null) { endFs = now; break; }
 
@@ -229,7 +195,7 @@ public class SimulationRunner : IDisposable
                 now = next.Value;
             }
 
-            if (SealRun(_engine, allSignals, durationFs, endFs) is { } failure)
+            if (SealRun(_engine, design, durationFs, endFs) is { } failure)
             {
                 Error = failure;
                 OnError?.Invoke(Error);
