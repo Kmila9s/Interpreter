@@ -111,7 +111,6 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
     {
         if (!_assignments.TryGetValue(branch, out var op))
             _assignments[branch] = op = new Operation(AssignmentText(value), _scope);
-        if (scheduler != null) ScheduledOperation.Run(op, scheduler);
-        else op.Execute();
+        op.Assign(scheduler);
     }
 }

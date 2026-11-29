@@ -1,6 +1,7 @@
+using Interpreter.Ir;
 using Interpreter.Models;
-using Interpreter.Interfaces;
 using Interpreter.Repositories;
+using Interpreter.Services.Execution;
 using Parser.Models;
 
 namespace Interpreter.Services;
@@ -18,6 +19,15 @@ namespace Interpreter.Services;
 /// <item>This continues until no more signals change (simulation stabilizes)</item>
 /// <item>Only then does simulation time advance</item>
 /// </list>
+/// <para>
+/// Every concurrent unit of the design (<see cref="IrProcess"/>) runs its IR statements
+/// through the one <see cref="Executor"/> (v3.2.3), with its run-time state in a
+/// <see cref="ProcessState"/>. A unit is either sensitivity-driven — a process with a
+/// sensitivity list or the equivalent process of a concurrent statement, run in declaration
+/// order on the deltas an event on its sensitivity wakes it (all of them at time 0) — or
+/// wait-driven: a process that suspends on its own <c>wait</c> statements and resumes on a
+/// timeout, a condition or the next delta.
+/// </para>
 /// </remarks>
 public class DeltaCycleEngine : IDisposable
 {
@@ -27,166 +37,122 @@ public class DeltaCycleEngine : IDisposable
     private readonly SignalScheduler _signalScheduler = new();
 
     /// <summary>
-    /// Process management.
-    /// </summary>
-    private readonly ProcessScheduler _processScheduler = new();
-
-    /// <summary>
     /// Signal history for waveform recording.
     /// </summary>
     private readonly SignalHistory _signalHistory = new();
 
-    /// <summary>
-    /// All signals/variables in the design.
-    /// </summary>
-    private HashSet<Variable> _allSignals = new();
+    /// <summary>The objects that hold the design's values (its ports and body objects are the run's signals).</summary>
+    private SignalStore _store = null!;
+
+    /// <summary>The signals written from outside the design at the current instant (<see cref="Deposit"/>) that changed.</summary>
+    private readonly HashSet<IrSignal> _deposited = new();
+
+    /// <summary>The sensitivity-driven units, in declaration order (the order they run in a delta).</summary>
+    private readonly List<ProcessState> _sensitive = new();
+
+    /// <summary>The sensitivity-driven units an event on each signal wakes.</summary>
+    private readonly Dictionary<IrSignal, List<ProcessState>> _wakeBySignal = new();
+
+    /// <summary>Every sensitivity-driven unit runs in the next delta (time 0: initial values propagate).</summary>
+    private bool _runAll;
 
     /// <summary>
-    /// All concurrent tasks (processes, concurrent assignments).
+    /// F-G-13 MVP (2026-07-18): time-scheduled process wakes, keyed by the instant
+    /// (fs). Populated at Initialize (time 0 for every process containing `wait`)
+    /// and each time a WaitForStatement yields (now + its delay).
     /// </summary>
-    private List<object> _concurrentTasks = new();
+    private readonly SortedDictionary<ulong, List<ProcessState>> _pendingProcessWakes = new();
 
     /// <summary>
-    /// v0.17.0: Cache for ScheduledOperation wrappers to avoid repeated allocations.
-    /// Key: Original Operation, Value: ScheduledOperation wrapper
+    /// Processes that suspended on a <c>wait for</c> of zero (or a negative run-time
+    /// delay): they resume in the next delta cycle of this instant (LRM 10.2), so each
+    /// waits for a commit after the one counted when it suspended (G116).
     /// </summary>
-    private readonly Dictionary<Operation, ScheduledOperation> _scheduledOpCache = new();
+    private readonly List<(ProcessState Process, long Commit)> _deltaWakes = new();
 
-    /// <summary>
-    /// Phase H.3: signals that committed new values in the most recent
-    /// delta cycle. Drives the concurrent-task gating: a clean task whose
-    /// inputs aren't in this set is skipped this delta. Reset to "run all"
-    /// at every time-step boundary so external-stimulus changes propagate.
-    /// </summary>
-    private HashSet<Variable>? _lastDeltaChangedSignals = null;
-
-    /// <summary>
-    /// Reverse index from a signal to the concurrent statements (simple,
-    /// conditional and selected assignments) sensitive to it, built once in
-    /// <see cref="Initialize"/> from <see cref="SensitivityOf"/>. Keyed by
-    /// <see cref="Variable"/> name equality (one object per elaborated signal).
-    /// </summary>
-    private readonly Dictionary<Variable, List<object>> _signalToStatements = new();
-
-    /// <summary>
-    /// Concurrent statements whose value can change without an event on a signal
-    /// they name (<c>'stable(T)</c>, <c>'quiet</c>, <c>'delayed</c>, <c>now</c>):
-    /// enqueued on every delta.
-    /// </summary>
-    private readonly List<object> _alwaysRunStatements = new();
-
-    /// <summary>Per-delta scratch set of the sensitive statements to execute (reference identity).</summary>
-    private readonly HashSet<object> _pendingStatementsScratch = new(ReferenceEqualityComparer.Instance);
-
-    /// <summary>
-    /// F-G-13 MVP (2026-07-18): time-scheduled process wakes. Populated at
-    /// Initialize (tick 0 for every process containing `wait`) and each
-    /// time a WaitForStatement yields (current tick + delay ticks).
-    /// Consumed at the start of <see cref="RunTimeStepAsync"/>: any
-    /// processes with keys &lt;= current tick are executed from their PC
-    /// until the next wait or end of body. Legacy sensitivity-driven
-    /// processes (without wait) are unaffected — they stay on
-    /// <see cref="_processScheduler"/>'s queue.
-    /// </summary>
-    private readonly SortedDictionary<ulong, List<Process>> _pendingProcessWakes = new();
+    /// <summary>The commits made so far: what a <see cref="_deltaWakes"/> entry waits to pass.</summary>
+    private long _commits;
 
     /// <summary>
     /// F-G-13b (Session 23, 2026-07-18): condition-blocked processes. When
     /// a <c>wait until &lt;cond&gt;</c> executes, the process is registered
-    /// under each signal in the wait's <see cref="Interpreter.Repositories.WaitForStatement.Sensitivity"/>
+    /// under each signal in the wait's <see cref="WaitForStatement.Sensitivity"/>
     /// set. After every delta-cycle signal-change burst, the engine walks
     /// the intersection of changed signals × this map's keys and
     /// re-evaluates each blocked process's stored condition; on true the
-    /// process is dequeued and rescheduled for the current tick via
+    /// process is dequeued and rescheduled for the current instant via
     /// <see cref="ScheduleProcessWake"/>.
-    ///
-    /// The tuple carries the WaitForStatement so <c>EvaluateCondition</c>
-    /// can be called back to the actual condition, and so removal on wake
-    /// removes only entries for THIS wait (not other waits by the same
-    /// process, which don't co-exist).
     /// </summary>
-    private readonly Dictionary<Variable, List<(Process process, Interpreter.Repositories.WaitForStatement wait)>>
-        _conditionBlocked = new();
+    private readonly Dictionary<IrSignal, List<ProcessState>> _conditionBlocked = new();
+
+    /// <summary>Tells <see cref="OnConditionEvaluated"/> the line of each <c>if</c>/<c>case</c> branch taken.</summary>
+    private readonly Action<int> _conditionTaken;
+
+    /// <summary>Creates an engine; <see cref="Initialize"/> gives it a design.</summary>
+    public DeltaCycleEngine()
+    {
+        _conditionTaken = line => OnConditionEvaluated?.Invoke(line);
+    }
 
     /// <summary>
-    /// F-G-13 MVP: queue a wait-driven process for execution at a specific
-    /// tick. Called from Initialize (tick 0) and from
-    /// <see cref="ExecuteProcessSegmentAsync"/> when a WaitForStatement
-    /// yields.
+    /// F-G-13 MVP: queue a wait-driven process for execution at the instant
+    /// <paramref name="atFs"/>. Called from Initialize (time 0) and when a wait yields.
     /// </summary>
-    private void ScheduleProcessWake(Process process, ulong atTick)
+    private void ScheduleProcessWake(ProcessState process, ulong atFs)
     {
-        if (!_pendingProcessWakes.TryGetValue(atTick, out var list))
+        if (!_pendingProcessWakes.TryGetValue(atFs, out var list))
         {
-            list = new List<Process>();
-            _pendingProcessWakes[atTick] = list;
+            list = new List<ProcessState>();
+            _pendingProcessWakes[atFs] = list;
         }
         list.Add(process);
     }
 
     /// <summary>
-    /// Read-only: the earliest tick at which a wait-driven process is queued to
+    /// Read-only: the earliest instant (fs) at which a wait-driven process is queued to
     /// wake, or <c>null</c> when none are pending. Mirrors
-    /// <see cref="SignalScheduler.NextScheduledTick"/> so an event-driven driver
-    /// (<see cref="SimulationRunner"/>) can jump straight to the next interesting tick
+    /// <see cref="SignalScheduler.NextScheduledFs"/> so an event-driven driver
+    /// (<see cref="SimulationRunner"/>) can jump straight to the next interesting instant
     /// without skipping a <c>wait for</c>. Pure accessor — advances nothing and
     /// changes no simulation state, so engine behaviour/output is unaffected.
     /// </summary>
-    public ulong? NextProcessWakeTick =>
+    public ulong? NextProcessWakeFs =>
         _pendingProcessWakes.Count > 0 ? _pendingProcessWakes.Keys.First() : (ulong?)null;
 
     /// <summary>
-    /// Points the slots of every procedure call <paramref name="process"/> is suspended in at
-    /// that call's cells, outermost first (v3.2.2): another process may have run the same
-    /// procedures while it waited.
+    /// F-G-13b: <paramref name="process"/> blocks on <paramref name="wait"/>: it is registered
+    /// under each signal of the wait's sensitivity set.
     /// </summary>
-    private static void ReinstateActivations(Process process)
+    private void RegisterConditionBlocked(ProcessState process, WaitForStatement wait)
     {
-        if (process.Frames.Count == 0) return;
-        bool inProcedure = false;
-        foreach (var frame in process.Frames) inProcedure |= frame is Interpreter.Models.ProcedureFrame;
-        if (!inProcedure) return;
-        var frames = process.Frames.ToArray(); // innermost first
-        for (int i = frames.Length - 1; i >= 0; i--)
-            if (frames[i] is Interpreter.Models.ProcedureFrame call) call.Activation.Reinstate();
-    }
-
-    /// <summary>
-    /// F-G-13b: register a condition-blocked process under each signal in
-    /// the wait's sensitivity set.
-    /// </summary>
-    private void RegisterConditionBlocked(Process process, Interpreter.Repositories.WaitForStatement wait)
-    {
+        process.ConditionWait = wait;
         // The signals themselves: a subprogram's signal formal forwards to its actual.
         process.ConditionKeys.Clear();
-        foreach (var signal in wait.Sensitivity) process.ConditionKeys.Add(signal.Cell);
+        foreach (var signal in wait.Sensitivity)
+            if (_store.SignalOf(signal) is { } key) process.ConditionKeys.Add(key);
         foreach (var sig in process.ConditionKeys)
         {
             if (!_conditionBlocked.TryGetValue(sig, out var list))
-            {
-                list = new List<(Process, Interpreter.Repositories.WaitForStatement)>();
-                _conditionBlocked[sig] = list;
-            }
-            list.Add((process, wait));
+                _conditionBlocked[sig] = list = [];
+            list.Add(process);
         }
     }
 
     /// <summary>
-    /// F-G-13b: drop all condition-blocked entries for the given (process,
-    /// wait) pair — called on wake so a resumed process isn't re-woken by
-    /// the same signal change on subsequent deltas within the same tick.
+    /// F-G-13b: drops <paramref name="process"/>'s condition-blocked entries — called on wake
+    /// so a resumed process isn't re-woken by the same signal change on later deltas.
     /// </summary>
-    private void UnregisterConditionBlocked(Process process, Interpreter.Repositories.WaitForStatement wait)
+    private void UnregisterConditionBlocked(ProcessState process)
     {
         foreach (var sig in process.ConditionKeys)
         {
             if (_conditionBlocked.TryGetValue(sig, out var list))
             {
-                list.RemoveAll(entry => ReferenceEquals(entry.process, process)
-                                      && ReferenceEquals(entry.wait, wait));
+                list.Remove(process);
                 if (list.Count == 0) _conditionBlocked.Remove(sig);
             }
         }
+        process.ConditionWait = null;
     }
 
     /// <summary>
@@ -194,50 +160,50 @@ public class DeltaCycleEngine : IDisposable
     /// of <c>wait until … for</c> when the timeout fired first, the pending timeout
     /// when the condition did (and the condition of a plain <c>wait on/until</c>).
     /// </summary>
-    private void CancelPendingWait(Process process)
+    private void CancelPendingWait(ProcessState process)
     {
-        if (process.ConditionWait is { } pending) UnregisterConditionBlocked(process, pending);
-        if (process.TimeoutTick is { } timeout && timeout > _currentTick && _pendingProcessWakes.TryGetValue(timeout, out var timed))
+        if (process.ConditionWait != null) UnregisterConditionBlocked(process);
+        if (process.TimeoutFs is { } timeout && timeout > _nowFs && _pendingProcessWakes.TryGetValue(timeout, out var timed))
         {
             timed.Remove(process);
             if (timed.Count == 0) _pendingProcessWakes.Remove(timeout);
         }
-        process.ConditionWait = null;
-        process.TimeoutTick = null;
+        _deltaWakes.RemoveAll(w => ReferenceEquals(w.Process, process));
+        process.TimeoutFs = null;
     }
 
     /// <summary>
     /// F-G-13b: re-evaluate every condition-blocked process whose
     /// sensitivity set intersects <paramref name="changedSignals"/>. Any
     /// process whose condition now holds is dequeued from
-    /// <see cref="_conditionBlocked"/> and rescheduled at the current tick
+    /// <see cref="_conditionBlocked"/> and rescheduled at the current instant
     /// via <see cref="ScheduleProcessWake"/>.
     /// </summary>
-    private bool WakeConditionBlockedProcesses(HashSet<Variable> changedSignals)
+    private bool WakeConditionBlockedProcesses(IReadOnlyCollection<IrSignal> changedSignals)
     {
         if (_conditionBlocked.Count == 0 || changedSignals.Count == 0) return false;
 
-        List<(Process, Interpreter.Repositories.WaitForStatement)>? toWake = null;
+        // In order of discovery (the wake order), each once.
+        List<ProcessState>? toWake = null;
+        HashSet<ProcessState>? seen = null;
         foreach (var sig in changedSignals)
         {
             if (!_conditionBlocked.TryGetValue(sig, out var list)) continue;
-            foreach (var entry in list)
+            foreach (var process in list)
             {
-                if (entry.process.IsTerminated) continue;
+                if (process.IsTerminated || seen?.Contains(process) == true) continue;
                 // A wait inside a procedure reads its formals: its calls' cells first.
-                ReinstateActivations(entry.process);
-                if (!entry.wait.EvaluateCondition()) continue;
-                toWake ??= new List<(Process, Interpreter.Repositories.WaitForStatement)>();
-                if (!toWake.Any(t => ReferenceEquals(t.Item1, entry.process)
-                                  && ReferenceEquals(t.Item2, entry.wait)))
-                    toWake.Add((entry.process, entry.wait));
+                process.Executor.Reinstate();
+                if (!process.ConditionWait!.EvaluateCondition()) continue;
+                (seen ??= []).Add(process);
+                (toWake ??= []).Add(process);
             }
         }
         if (toWake == null) return false;
-        foreach (var (p, w) in toWake)
+        foreach (var p in toWake)
         {
             CancelPendingWait(p);
-            ScheduleProcessWake(p, _currentTick);
+            ScheduleProcessWake(p, _nowFs);
         }
         return true;
     }
@@ -252,23 +218,23 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private bool _truncateOnDeltaCap = false;
 
-    /// <summary>F-G-08 pass 3 diag: total <see cref="RunTimeStepAsync"/> calls (== ticks driven).</summary>
+    /// <summary>F-G-08 pass 3 diag: total <see cref="RunTimeStepAsync"/> calls (== instants driven).</summary>
     public long TotalTimeSteps { get; private set; } = 0;
-    /// <summary>F-G-08 pass 3 diag: cumulative delta cycles across all ticks.</summary>
+    /// <summary>F-G-08 pass 3 diag: cumulative delta cycles across all instants.</summary>
     public long TotalDeltaCycles { get; private set; } = 0;
-    /// <summary>F-G-08 pass 3 diag: ticks that hit <see cref="MAX_DELTA_CYCLES"/> (truncated or threw).</summary>
+    /// <summary>F-G-08 pass 3 diag: instants that hit <see cref="MAX_DELTA_CYCLES"/> (truncated or threw).</summary>
     public long CapHitTicks { get; private set; } = 0;
-    /// <summary>F-G-08 pass 3 diag: high-water mark of deltas observed in a single tick.</summary>
+    /// <summary>F-G-08 pass 3 diag: high-water mark of deltas observed in a single instant.</summary>
     public int MaxDeltasInAnyTick { get; private set; } = 0;
-    /// <summary>F-G-08 pass 3 diag: 1-based tick index of the first cap hit (0 = no cap hit yet).</summary>
-    public ulong FirstCapHitTick { get; private set; } = 0;
-    /// <summary>F-G-08 pass 3 diag: elaboration-time size of <see cref="_concurrentTasks"/>.</summary>
+    /// <summary>F-G-08 pass 3 diag: the instant (fs) of the first cap hit, plus one (0 = no cap hit yet).</summary>
+    public ulong FirstCapHitFs { get; private set; } = 0;
+    /// <summary>F-G-08 pass 3 diag: the design's concurrent units.</summary>
     public int InitialConcurrentTaskCount { get; private set; } = 0;
-    /// <summary>F-G-08 pass 3 diag: elaboration-time size of <see cref="_alwaysRunStatements"/>.</summary>
+    /// <summary>F-G-08 pass 3 diag: the units that run on every delta.</summary>
     public int InitialAlwaysRunOpsCount { get; private set; } = 0;
-    /// <summary>F-G-08 pass 3 diag: elaboration-time count of unique Variable keys in <see cref="_signalToStatements"/>.</summary>
+    /// <summary>F-G-08 pass 3 diag: signals that wake a sensitivity-driven unit.</summary>
     public int InitialSignalToOpsKeys { get; private set; } = 0;
-    /// <summary>F-G-08 pass 3 diag: elaboration-time signal count (from <see cref="_allSignals"/>).</summary>
+    /// <summary>F-G-08 pass 3 diag: elaboration-time signal count (the store's objects).</summary>
     public int InitialSignalCount { get; private set; } = 0;
 
     /// <summary>
@@ -289,19 +255,17 @@ public class DeltaCycleEngine : IDisposable
         double avgDeltas = TotalTimeSteps > 0 ? (double)TotalDeltaCycles / TotalTimeSteps : 0.0;
         return $"ticks={TotalTimeSteps} deltas={TotalDeltaCycles} " +
                $"avgDeltas/tick={avgDeltas:F1} maxDeltas/tick={MaxDeltasInAnyTick} " +
-               $"capHitTicks={CapHitTicks} firstCapHit={FirstCapHitTick} " +
+               $"capHitTicks={CapHitTicks} firstCapHit={FirstCapHitFs} " +
                $"initSignals={InitialSignalCount} initTasks={InitialConcurrentTaskCount} " +
                $"initAlwaysRunOps={InitialAlwaysRunOpsCount} initReverseIdxKeys={InitialSignalToOpsKeys} " +
                $"truncateMode={_truncateOnDeltaCap}";
     }
 
-    /// <summary>
-    /// Current simulation tick.
-    /// </summary>
-    private ulong _currentTick = 0;
+    /// <summary>The current instant, in femtoseconds.</summary>
+    private ulong _nowFs = 0;
 
     /// <summary>
-    /// Current delta cycle within the current tick.
+    /// Current delta cycle within the current instant.
     /// </summary>
     private int _currentDelta = 0;
 
@@ -331,41 +295,16 @@ public class DeltaCycleEngine : IDisposable
     private bool _isInitialized = false;
 
     /// <summary>
-    /// Event fired when a delta cycle completes.
-    /// Parameters: tick, delta.
-    /// </summary>
-    public event Action<ulong, int>? OnDeltaCycleComplete;
-
-    /// <summary>
-    /// Event fired when a signal changes value.
-    /// Parameters: signal, oldValue, newValue.
-    /// </summary>
-    public event Action<Variable, object, object>? OnSignalChange;
-
-    /// <summary>
-    /// Event fired when simulation stabilizes at a time point.
-    /// </summary>
-    public event Action? OnSimulationStable;
-
-    /// <summary>
-    /// Event fired when time advances.
-    /// Parameter: new tick.
-    /// </summary>
-    public event Action<ulong>? OnTimeAdvance;
-
-    /// <summary>
     /// Phase B (2026-05-19): live-replay frame event. Fires once per delta
-    /// cycle with the tick, delta number, and the set of signals whose value
-    /// just settled. Distinct from <see cref="OnDeltaCycleComplete"/> in that
-    /// it carries the changed-signal payload directly — the UI side doesn't
-    /// have to re-query the scheduler. Subscribers should treat the
-    /// collection as immutable and snapshot what they need immediately.
+    /// cycle with the instant, delta number, and the set of signals whose value
+    /// just settled. Subscribers should treat the collection as immutable and
+    /// snapshot what they need immediately.
     /// </summary>
     public event Action<FrameEmittedArgs>? OnFrameEmitted;
 
     /// <summary>
     /// #5 (2026-05-27): fires when a non-sequential branch is taken at
-    /// runtime — an <c>if</c>/<c>elsif</c> condition that evaluated true, or a
+    /// runtime — an <c>if</c>/<c>elsif</c>/<c>else</c> branch, or a
     /// <c>case</c> <c>when</c> arm that matched — carrying the 1-based source
     /// line of that condition/arm. Lets the live-replay layer pause on a
     /// breakpoint set on a condition line, which the signal-transition path
@@ -394,100 +333,52 @@ public class DeltaCycleEngine : IDisposable
     public SignalScheduler SignalScheduler => _signalScheduler;
 
     /// <summary>
-    /// Length of a tick in femtoseconds. Forwarded to `SignalScheduler` so
-    /// `after T` assignments convert to the right future-tick offset.
-    /// Default <see cref="Models.PhysicalTime.DefaultTickFs"/>; the runner sets it from
-    /// <see cref="Models.SimulationConfig.TickFs"/> when it creates the engine.
-    /// </summary>
-    public long TickFs
-    {
-        get => _signalScheduler.TickFs;
-        set
-        {
-            _signalScheduler.TickFs = value;
-            // Keep the attribute handler's copy in step so `'stable(T)` and `now`
-            // scale correctly regardless of when the caller sets the tick.
-            SignalAttributeHandler.Instance.TickFs = value;
-        }
-    }
-
-    /// <summary>
-    /// Gets the process scheduler for external access.
-    /// </summary>
-    public ProcessScheduler ProcessScheduler => _processScheduler;
-
-    /// <summary>
     /// Gets the signal history for waveform analysis.
     /// </summary>
     public SignalHistory History => _signalHistory;
 
-    /// <summary>
-    /// Gets the current simulation tick.
-    /// </summary>
-    public ulong CurrentTick => _currentTick;
+    /// <summary>The current instant, in femtoseconds.</summary>
+    public ulong NowFs => _nowFs;
 
     /// <summary>
     /// Gets the current delta cycle.
     /// </summary>
     public int CurrentDelta => _currentDelta;
 
+    /// <summary>The current value of <paramref name="signal"/>.</summary>
+    public object? Read(IrSignal signal) => _store.Cell(signal).Value;
+
     /// <summary>
-    /// v0.17.0: Gets or creates a cached ScheduledOperation wrapper for an Operation.
-    /// This avoids repeated allocations during delta cycles.
+    /// Writes <paramref name="value"/> to <paramref name="signal"/> (or to its <paramref name="part"/>)
+    /// from outside the design — a clock edge, a stimulus, a Visual Run input — at the current
+    /// instant: an <c>inout</c> port through its external driver, anything else at once. The
+    /// write is a sample of the history and, when it changes the value, an event: the
+    /// attributes see it and the processes sensitive to it wake (v3.2.3: explicit, no
+    /// per-instant scan of every signal).
     /// </summary>
-    private ScheduledOperation GetScheduledOperation(Operation operation)
+    public void Deposit(IrSignal signal, string value, IrPath? part = null)
     {
-        if (!_scheduledOpCache.TryGetValue(operation, out var scheduledOp))
-        {
-            scheduledOp = new ScheduledOperation(operation, _signalScheduler);
-            _scheduledOpCache[operation] = scheduledOp;
-        }
-        return scheduledOp;
+        var cell = _store.Cell(signal);
+        var old = cell.Value;
+        _store.Write(signal, value, part, _signalScheduler);
+        var at = new SimTime(_nowFs, 0);
+        _signalHistory.RecordChange(signal, at, cell.Value);
+        if (Equals(old, cell.Value)) return;
+        _deposited.Add(signal);
+        SignalAttributeHandler.Instance.OnDeposit(signal, old, at);
     }
+
+    /// <summary>A clock edge from outside the design: <paramref name="clock"/> goes to the other level.</summary>
+    public void ToggleClock(IrSignal clock) => Deposit(clock, Read(clock)?.ToString() == "1" ? "0" : "1");
 
     /// <summary>
     /// Initializes the engine with <paramref name="design"/>: its objects (ports and body
     /// signals) and its concurrent units, in declaration order.
     /// </summary>
-    public void Initialize(Ir.IrDesign design)
+    public void Initialize(IrDesign design)
     {
-        // Each concurrent statement runs on the sensitivity the front-end lowered (null: every delta).
-        var sensitivity = new Dictionary<object, HashSet<Variable>?>(ReferenceEqualityComparer.Instance);
-        foreach (var unit in design.Processes.Where(p => p.Body is IConcurrentStatement))
-            sensitivity[unit.Body] = unit.SensitivityKind == Ir.IrSensitivityKind.EveryDelta
-                ? null
-                : [.. unit.Sensitivity.Select(design.Binding.Cell)];
-        Initialize(design.Binding.Objects, [.. design.Processes.Select(p => p.Body)], sensitivity);
-    }
-
-    /// <summary>
-    /// Initializes the engine with signals and concurrent tasks.
-    /// </summary>
-    /// <param name="signals">All signals in the design.</param>
-    /// <param name="tasks">All concurrent tasks (processes, assignments).</param>
-    /// <param name="statementSensitivity">
-    /// The sensitivity of each concurrent statement (null value: every delta), as the IR lowered it;
-    /// null to compute it here from the statements' text (hand-built task lists).
-    /// </param>
-    internal void Initialize(HashSet<Variable> signals, List<object> tasks,
-        IReadOnlyDictionary<object, HashSet<Variable>?>? statementSensitivity = null)
-    {
-        _allSignals = signals;
-        // A generate is elaboration-time structure: its unrolled statements are
-        // ordinary concurrent statements (processes registered with the scheduler,
-        // assignments scheduled like any other). The design's own task list is kept
-        // intact for synthesis.
-        tasks = GenerateBlock.Flatten(tasks);
-        _concurrentTasks = tasks;
-
-        // Register all signals with the attribute handler
-        var handler = SignalAttributeHandler.Instance;
-        // The handler's tick follows the engine's, so `'stable(T)` and `now` scale correctly.
-        handler.TickFs = _signalScheduler.TickFs;
-        foreach (var signal in signals)
-        {
-            handler.RegisterSignal(signal);
-        }
+        _store = design.Store;
+        SignalAttributeHandler.Instance.Attach(_store);
 
         // F-G-08 (2026-07-15): opt-out of history recording via env var to
         // dodge lock-per-signal-change overhead on large designs. Behavioural
@@ -508,66 +399,39 @@ public class DeltaCycleEngine : IDisposable
         }
 
         // Register all signals with the history recorder
-        _signalHistory.RegisterSignals(signals, initialTime: 0, recordInitial: true);
+        foreach (var signal in _store.Objects) _signalHistory.RegisterSignal(signal, _store.Cell(signal).Value);
 
-        // Register processes. F-G-13 MVP (2026-07-18): time-driven
-        // processes (with any `wait` statement) skip the sensitivity-list
-        // scheduler and instead get an initial resume queued for tick 0
-        // via _pendingProcessWakes. Combinational / sensitivity-driven
-        // processes stay on the legacy path via ProcessScheduler.
-        foreach (var task in tasks)
+        // A wait-driven process first runs at time 0; a sensitivity-driven unit runs on
+        // the events of its sensitivity (all of them at time 0).
+        foreach (var unit in design.Processes)
         {
-            if (task is Process process)
+            var state = new ProcessState(unit, _signalScheduler, _conditionTaken);
+            if (state.WaitDriven)
             {
-                if (process.HasWait)
-                {
-                    ScheduleProcessWake(process, atTick: 0);
-                }
-                else if (!process.HasSensitivityList && !process.IsEquivalent)
-                {
-                    // GHDL warns at analysis and then loops for ever at time 0.
-                    throw new SimulationRuntimeException(
-                        "a process without a sensitivity list or a wait statement never suspends (infinite loop at time 0)",
-                        process.SourceLine);
-                }
-                else
-                {
-                    _processScheduler.RegisterProcess(process);
-                }
-            }
-        }
-
-        // F-G-08 pass 2 (2026-07-16): pre-build the reverse signal→ops index
-        // so RunDeltaCycleAsync can walk from the delta's changed set to the
-        // dependent Operations directly, instead of intersecting the changed
-        // set against every task's inputs. Also warms _operationInputs.
-        _signalToStatements.Clear();
-        _alwaysRunStatements.Clear();
-        foreach (var task in tasks)
-        {
-            if (task is not IConcurrentStatement statement) continue;
-            var inputs = statementSensitivity is not null
-                ? statementSensitivity[task]
-                : ImplicitSensitivity.OfStatement(statement, signals);
-            if (inputs == null)
-            {
-                _alwaysRunStatements.Add(task);
+                ScheduleProcessWake(state, atFs: 0);
                 continue;
             }
-            // A statement reading no signal runs only at initialisation (first delta).
-            foreach (var v in inputs)
+            if (unit is { Origin: IrProcessOrigin.Written, SensitivityKind: IrSensitivityKind.Explicit, Sensitivity.Count: 0 })
             {
-                if (!_signalToStatements.TryGetValue(v, out var list))
-                    _signalToStatements[v] = list = new List<object>();
-                list.Add(task);
+                // GHDL warns at analysis and then loops for ever at time 0.
+                throw new SimulationRuntimeException(
+                    "a process without a sensitivity list or a wait statement never suspends (infinite loop at time 0)",
+                    unit.SourceLine);
+            }
+            _sensitive.Add(state);
+            foreach (var signal in unit.Sensitivity)
+            {
+                if (!_wakeBySignal.TryGetValue(signal, out var list))
+                    _wakeBySignal[signal] = list = new List<ProcessState>();
+                if (!list.Contains(state)) list.Add(state);
             }
         }
 
         // F-G-08 pass 3 diag: snapshot elaboration-time stats for the response log.
-        InitialConcurrentTaskCount = tasks.Count;
-        InitialAlwaysRunOpsCount   = _alwaysRunStatements.Count;
-        InitialSignalToOpsKeys     = _signalToStatements.Count;
-        InitialSignalCount         = signals.Count;
+        InitialConcurrentTaskCount = design.Processes.Count;
+        InitialAlwaysRunOpsCount   = _sensitive.Count(s => s.EveryDelta);
+        InitialSignalToOpsKeys     = _wakeBySignal.Count;
+        InitialSignalCount         = _store.Objects.Count;
 
         _isInitialized = true;
     }
@@ -575,9 +439,9 @@ public class DeltaCycleEngine : IDisposable
     /// <summary>
     /// The end of the simulation requested by the design during the last time step
     /// (<c>std.env.stop</c>/<c>finish</c>, <c>severity failure</c>); null while it runs on.
-    /// The runners stop at this tick when it is set.
+    /// The runners stop at this instant when it is set.
     /// </summary>
-    public Interpreter.Models.SimulationEndException? EndRequest { get; private set; }
+    public SimulationEndException? EndRequest { get; private set; }
 
     /// <summary>
     /// Runs simulation for one time step (all delta cycles until stable). A request
@@ -586,7 +450,7 @@ public class DeltaCycleEngine : IDisposable
     public async Task RunTimeStepAsync()
     {
         try { await RunTimeStepCoreAsync(); }
-        catch (Interpreter.Models.SimulationEndException end) { EndRequest = end; }
+        catch (SimulationEndException end) { EndRequest = end; }
     }
 
     /// <summary>One time step: wake-ups, then delta cycles until stable.</summary>
@@ -597,76 +461,37 @@ public class DeltaCycleEngine : IDisposable
             throw new InvalidOperationException("DeltaCycleEngine must be initialized before running");
         }
 
+        await PauseGateAsync();
         _currentDelta = 0;
-        SignalAttributeHandler.Instance.EnterTime(_currentTick);
+        SignalAttributeHandler.Instance.EnterTime(_nowFs);
 
         // Transactions maturing at this time update their signals before any
         // process resumes (LRM §14.7.5.3): a process woken now reads them. The
-        // changes count as this time's external events below.
-        if (_currentTick > 0 && _signalScheduler.HasPendingUpdates)
+        // changes count as this time's external events below, with the deposits.
+        var changedSignals = new HashSet<IrSignal>(_deposited);
+        _deposited.Clear();
+        if (_nowFs > 0 && _signalScheduler.HasPendingUpdates)
         {
-            CommitDelta();
+            changedSignals.UnionWith(CommitDelta());
             _currentDelta++;
         }
 
-        // F-G-13 MVP (2026-07-18): drain any wait-driven processes ready
-        // to wake at this tick. Their signal writes enter SignalScheduler
-        // and propagate through the delta cycles below just like any
-        // other write.
-        await DrainReadyProcessWakesAsync();
+        // F-G-13 MVP (2026-07-18): run the wait-driven processes due now. Their
+        // signal writes enter SignalScheduler and propagate through the delta
+        // cycles below just like any other write.
+        DrainReadyProcessWakes();
 
-        // For the first time step, initialize all processes
-        if (_currentTick == 0 && _currentDelta == 0)
+        if (_nowFs == 0 && _currentDelta == 0)
         {
-            _processScheduler.InitializeAllProcesses();
-            // Phase H.3: clean slate — run every concurrent task on the
-            // first delta so initial values propagate.
-            _lastDeltaChangedSignals = null;
+            // Time 0: every sensitivity-driven unit runs once, so initial values propagate.
+            _runAll = true;
         }
-        else
+        else if (changedSignals.Count > 0)
         {
-            // v0.17.0: Detect signals that had events from external changes (e.g., clock toggling)
-            // and trigger processes sensitive to those signals
-            var handler = SignalAttributeHandler.Instance;
-            var changedSignals = new HashSet<Variable>();
-
-            foreach (var signal in _allSignals)
-            {
-                if (handler.GetEvent(signal))
-                {
-                    changedSignals.Add(signal);
-                }
-            }
-
-            if (changedSignals.Count > 0)
-            {
-                _processScheduler.NotifySignalChanges(changedSignals);
-                // Tier 4.1 close-out: stamp `_lastChangeMoments` for
-                // stimulus-driven writes so `'stable(T)` reads correctly.
-                // OnDeltaCommit only covers scheduler-driven writes; stimulus
-                // signals (clocks, external ports) bypass that path but flip
-                // `_activeFlags` via OnValueChange. Attribute the change to
-                // the tick just entered (delta 0).
-                long stimulusTimeMoment = (long)_currentTick * 1000;
-                handler.StampStimulusChanges(changedSignals, stimulusTimeMoment);
-
-                // A process blocked in `wait on`/`wait until` on an input also wakes
-                // on an external (stimulus/clock) event, like on a scheduled one.
-                if (WakeConditionBlockedProcesses(changedSignals)) await DrainReadyProcessWakesAsync();
-            }
-
-            // Phase H.3: external-stimulus changes count toward the next
-            // delta's gating set so concurrent tasks sensitive to them
-            // fire. Union with whatever was pending from the last tick's
-            // final delta.
-            if (_lastDeltaChangedSignals == null)
-            {
-                _lastDeltaChangedSignals = changedSignals;
-            }
-            else
-            {
-                foreach (var s in changedSignals) _lastDeltaChangedSignals.Add(s);
-            }
+            // External (clock, stimulus) and matured changes wake the units sensitive to
+            // them; a process blocked in `wait on`/`wait until` on an input also wakes.
+            Wake(changedSignals);
+            if (WakeConditionBlockedProcesses(changedSignals)) DrainReadyProcessWakes();
         }
 
         // Run delta cycles until stable
@@ -683,34 +508,37 @@ public class DeltaCycleEngine : IDisposable
                 capHitThisTick = true;
                 if (_truncateOnDeltaCap)
                 {
-                    // F-G-08 pass 3 diag: silently break so subsequent ticks still run.
+                    // F-G-08 pass 3 diag: silently break so subsequent instants still run.
                     break;
                 }
                 throw new InvalidOperationException(
-                    $"Delta cycle limit ({MAX_DELTA_CYCLES}) exceeded at tick {_currentTick}. " +
+                    $"Delta cycle limit ({MAX_DELTA_CYCLES}) exceeded at {_nowFs} fs. " +
                     "Possible combinational loop in design.");
             }
         }
-        while (hasMoreWork && _isRunning && !_cts.IsCancellationRequested);
+        while (hasMoreWork && !_cts.IsCancellationRequested);
 
-        // F-G-08 pass 3 diag (2026-07-16): bump counters after the tick settles.
+        // F-G-08 pass 3 diag (2026-07-16): bump counters after the instant settles.
         TotalTimeSteps++;
         TotalDeltaCycles += _currentDelta;
         if (_currentDelta > MaxDeltasInAnyTick) MaxDeltasInAnyTick = _currentDelta;
         if (capHitThisTick)
         {
             CapHitTicks++;
-            if (FirstCapHitTick == 0) FirstCapHitTick = _currentTick + 1;
+            if (FirstCapHitFs == 0) FirstCapHitFs = _nowFs + 1;
         }
 
-        // Simulation is stable at this time point
-        OnSimulationStable?.Invoke();
+        // `'event` is instant-scoped: the instant boundary clears it, so the next
+        // instant's events start from a clean slate.
+        SignalAttributeHandler.Instance.ClearEventsAtInstantEnd();
+    }
 
-        // Tier 4.1: previous-value / last-change-moment updates moved into
-        // SignalAttributeHandler.OnDeltaCommit (per-delta, in RunDeltaCycleAsync).
-        // The tick boundary still needs to clear _activeFlags so the next
-        // tick's OnValueChange-driven events start from a clean slate.
-        SignalAttributeHandler.Instance.ClearActiveFlagsAtTickBoundary(_allSignals);
+    /// <summary>Marks the sensitivity-driven units an event on <paramref name="changedSignals"/> wakes.</summary>
+    private void Wake(IReadOnlyCollection<IrSignal> changedSignals)
+    {
+        foreach (var signal in changedSignals)
+            if (_wakeBySignal.TryGetValue(signal, out var units))
+                foreach (var unit in units) unit.Triggered = true;
     }
 
     /// <summary>
@@ -720,348 +548,151 @@ public class DeltaCycleEngine : IDisposable
     private async Task<bool> RunDeltaCycleAsync()
     {
         // F-G-08 pass 3 diag (2026-07-16): emit a live-progress line to stderr
-        // every N deltas so a stuck first-tick sim is still observable.
+        // every N deltas so a stuck first-instant sim is still observable.
         if (_progressEveryNDeltas > 0 &&
             (TotalDeltaCycles + _currentDelta) % _progressEveryNDeltas == 0)
         {
             Console.Error.WriteLine(
                 $"[kmila-diag t={_diagStopwatch.ElapsedMilliseconds}ms] " +
-                $"tick={_currentTick} delta={_currentDelta} " +
+                $"fs={_nowFs} delta={_currentDelta} " +
                 $"cumDeltas={TotalDeltaCycles + _currentDelta} " +
                 $"maxDeltas/tick={MaxDeltasInAnyTick} capHits={CapHitTicks}");
         }
 
         // Tier 4.1 close-out: clear per-delta `'event` counters at the top of
         // every delta so `HadEventThisDelta` reads reflect only this delta's
-        // transitions. Tick-scoped `_activeFlags` are untouched — end-of-tick
-        // clear stays in `ClearActiveFlagsAtTickBoundary`.
+        // transitions. Instant-scoped `_activeFlags` are untouched — end-of-instant
+        // clear stays in `ClearEventsAtInstantEnd`.
         SignalAttributeHandler.Instance.BeginDelta();
 
-        // 1. Get pending processes
-        var pendingProcesses = _processScheduler.GetPendingProcesses().ToList();
+        // A pause (a breakpoint hit in the previous delta's frame, or the user) holds the
+        // run here, between deltas: the instant's remaining deltas run after Resume.
+        await PauseGateAsync();
 
-        // 2. Execute all pending processes with scheduled assignments
-        foreach (var process in pendingProcesses)
+        // The sensitivity-driven units an event woke (every one at time 0, and the
+        // ones that read 'stable/now on every delta), in declaration order.
+        bool runAll = _runAll;
+        _runAll = false;
+        foreach (var unit in _sensitive)
         {
-            if (!_isRunning)
-            {
-                await WaitForResumeAsync();
-            }
-
+            if (!runAll && !unit.Triggered && !unit.EveryDelta) continue;
             if (_cts.IsCancellationRequested)
                 break;
 
-            await ExecuteProcessWithSchedulingAsync(process);
+            unit.Triggered = false;
+            RunSensitive(unit);
         }
 
-        // 3. Execute concurrent assignments (non-process tasks).
-        // Phase H.3: gate by sensitivity — skip Operations whose static
-        // input-signal set didn't overlap with the previous delta's
-        // changed-signal set. Reduces per-delta cost on signal-heavy
-        // designs (P3 was ~57s/2µs, P22 was ~130s/3µs). On the first
-        // delta after a time-step boundary _lastDeltaChangedSignals is
-        // null → run everything (initialization / external stimulus
-        // propagation).
-        //
-        // F-G-08 pass 2 (2026-07-16): the gated path now consults the
-        // reverse signal→ops index built in Initialize instead of calling
-        // inputs.Overlaps(changed) per task. Iteration still walks the
-        // original _concurrentTasks list so execution order stays exactly
-        // equal to elaboration order (deterministic waveform/VCD), and so
-        // ISControl entries keep running unconditionally as before.
-        if (_lastDeltaChangedSignals == null)
-        {
-            // runAll: first delta of the time step. Fire everything so
-            // initial values and external-stimulus edges propagate.
-            foreach (var task in _concurrentTasks)
-            {
-                if (!_isRunning)
-                {
-                    await WaitForResumeAsync();
-                }
-
-                if (_cts.IsCancellationRequested)
-                    break;
-
-                using var owner = _signalScheduler.OwnedBy(task);
-                if (task is Operation operation)
-                {
-                    var scheduledOp = GetScheduledOperation(operation);
-                    scheduledOp.Execute();
-                }
-                else if (task is ISControl control && !(task is Process))
-                {
-                    await ExecuteControlWithSchedulingAsync(control);
-                }
-            }
-        }
-        else
-        {
-            // Gated path: build the pending set from the reverse index.
-            _pendingStatementsScratch.Clear();
-            foreach (var v in _lastDeltaChangedSignals)
-            {
-                if (_signalToStatements.TryGetValue(v, out var ops))
-                {
-                    for (int i = 0; i < ops.Count; i++) _pendingStatementsScratch.Add(ops[i]);
-                }
-            }
-            for (int i = 0; i < _alwaysRunStatements.Count; i++) _pendingStatementsScratch.Add(_alwaysRunStatements[i]);
-
-            foreach (var task in _concurrentTasks)
-            {
-                if (!_isRunning)
-                {
-                    await WaitForResumeAsync();
-                }
-
-                if (_cts.IsCancellationRequested)
-                    break;
-
-                if (task is IConcurrentStatement && !_pendingStatementsScratch.Contains(task)) continue;
-                using var owner = _signalScheduler.OwnedBy(task);
-                if (task is Operation operation)
-                {
-                    var scheduledOp = GetScheduledOperation(operation);
-                    scheduledOp.Execute();
-                }
-                else if (task is ISControl control && !(task is Process))
-                {
-                    await ExecuteControlWithSchedulingAsync(control);
-                }
-            }
-        }
-
-        // 4–7. Commit the delta (drivers, resolution, history, attributes, events).
+        // Commit the delta (drivers, resolution, history, attributes, events).
         var changedSignals = CommitDelta();
 
-        // 8. Notify process scheduler of changed signals
+        // Wake the units sensitive to what changed (they run in the next delta).
         if (changedSignals.Count > 0)
         {
-            _processScheduler.NotifySignalChanges(changedSignals);
+            Wake(changedSignals);
         }
 
-        // 8b. F-G-13b (Session 23, 2026-07-18): wake any wait-until process
+        // F-G-13b (Session 23, 2026-07-18): wake any wait-until process
         // whose sensitivity set intersects the changed signals AND whose
         // stored condition now evaluates true. Newly-woken processes are
-        // queued at _currentTick; drain them now so their signal writes
-        // enter SignalScheduler and get applied on the NEXT delta cycle
-        // (same tick). Runs AFTER the sensitivity-driven notify so
-        // combinational fanout is already visible; if the condition holds
-        // the process executes its next segment before the tick advances.
+        // queued at the current instant; drain them now so their signal writes
+        // enter SignalScheduler and get applied on the NEXT delta cycle.
         WakeConditionBlockedProcesses(changedSignals);
-        await DrainReadyProcessWakesAsync();
+        DrainReadyProcessWakes();
 
-        // Phase H.3: snapshot the changed-signal set so the NEXT delta
-        // cycle can gate concurrent tasks on it.
-        _lastDeltaChangedSignals = changedSignals;
-
-        // Return true if there's more work to do.
-        //
-        // Including `changedSignals.Count > 0` is load-bearing: concurrent
-        // signal assignments (the items in `_concurrentTasks`) re-evaluate
-        // unconditionally each delta cycle, but the previous exit condition
-        // only checked pending processes/schedule. That meant `cout <= cnt`
-        // computed against the OLD cnt at delta 0 and never got a chance to
-        // re-fire with the new cnt within the same tick — Kmila ended up
-        // emitting the cout update one whole tick later than GHDL.
-        // Counter case 003 exposed this; MAX_DELTA_CYCLES still caps
-        // combinational-loop runaways.
-        // Bench Phase E bug #7 fix (2026-06-02).
-        return _processScheduler.HasPendingProcesses
+        // More deltas while anything changed, is due, is woken or waits for the next delta.
+        return changedSignals.Count > 0
             || _signalScheduler.HasPendingUpdates
-            || changedSignals.Count > 0;
+            || _deltaWakes.Count > 0
+            || _sensitive.Exists(u => u.Triggered);
     }
 
     /// <summary>
     /// Commits the transactions due now: drivers apply them, signals take their
     /// resolved value, and the changes are recorded (history with source lines,
-    /// signal attributes, change and frame events). Returns the signals that changed.
+    /// signal attributes, frame event). Returns the signals that changed.
     /// </summary>
-    private HashSet<Variable> CommitDelta()
+    private IReadOnlyCollection<IrSignal> CommitDelta()
     {
-        // 4. Apply all scheduled updates. Phase B+ Deep AST: use the
-        //    line-aware variant so each change carries the 1-based source
-        //    line of the operation that drove it (0 = unknown).
-        // Tier 4.1: pull old-values alongside so SignalAttributeHandler can
-        //    populate per-delta `'event` / `'last_value` / `'stable(T)` state.
+        // Apply all scheduled updates, each change with the 1-based source line of the
+        // operation that drove it (0 = unknown), and the value it had before (Tier 4.1).
         var (changedWithLines, oldValuesThisDelta) =
             _signalScheduler.ApplyCurrentUpdatesWithLinesAndOldValues();
-        var changedSignals = new HashSet<Variable>(changedWithLines.Keys);
+        _commits++;
 
-        // 5. Record signal changes in history with source-line metadata.
-        // Time moment = tick * 1000 + delta (allows for up to 1000 delta cycles per tick).
-        //
-        // Both the history AND the attribute path use a `long` timestamp: on
-        // seconds-scale runs `tick*1000` overflows a 32-bit int (~21 ms at
-        // 10 ns/tick). History was widened 2026-09-13; the attribute path is
-        // widened now (2026-09-13 follow-up) so `'stable(T)` / `'last_value` /
-        // `'event` timing stays correct past 21 ms instead of aliasing on the
-        // wrapped int. Runs under 21 ms are unaffected (identical values).
-        long timeMoment = (long)_currentTick * 1000 + _currentDelta;
-        _signalHistory.RecordChangesWithLines(changedWithLines, timeMoment);
-
-        // 5b. Tier 4.1: refresh signal-attribute state at delta granularity.
-        //     Replaces the tick-boundary UpdateAllPreviousValues call (deleted
-        //     from RunTimeStepAsync). 0→1→0-within-a-tick transitions now
-        //     register two distinct `'event` deltas instead of collapsing.
-        SignalAttributeHandler.Instance.OnDeltaCommit(oldValuesThisDelta, timeMoment);
-
-        // 6. Fire signal change events
-        foreach (var signal in changedSignals)
+        // The run's signals that changed: recorded in the history with the source line that
+        // drove each (at (instant, delta)), and their values before for the attributes (Tier 4.1).
+        var timeMoment = new SimTime(_nowFs, _currentDelta);
+        var oldValues = new Dictionary<IrSignal, object?>(oldValuesThisDelta.Count);
+        var lines = new Dictionary<IrSignal, int>(changedWithLines.Count);
+        // Phase B: the new values, for the per-frame event a live replay subscribes to.
+        var values = OnFrameEmitted != null ? new Dictionary<IrSignal, object?>(changedWithLines.Count) : null;
+        foreach (var (cell, line) in changedWithLines)
         {
-            OnSignalChange?.Invoke(signal, SignalAttributeHandler.Instance.GetLastValue(signal), signal.Value);
+            if (_store.SignalOf(cell) is not { } signal) continue;
+            _signalHistory.RecordChange(signal, timeMoment, cell.Value, line);
+            lines[signal] = line;
+            oldValues[signal] = oldValuesThisDelta.GetValueOrDefault(cell);
+            if (values != null) values[signal] = cell.Value;
         }
+        SignalAttributeHandler.Instance.OnDeltaCommit(oldValues, timeMoment);
 
-        // 7. Fire delta cycle complete event
-        OnDeltaCycleComplete?.Invoke(_currentTick, _currentDelta);
+        // The changed signals, the source line of each and their new values (a snapshot
+        // the subscriber can safely retain: nothing here is reused).
+        if (values != null)
+            OnFrameEmitted?.Invoke(new FrameEmittedArgs(_nowFs, _currentDelta, [.. lines.Keys], lines, values));
 
-        // Phase B: emit a single per-frame event the UI can subscribe to for
-        // live replay. Fires after the signal-change burst so subscribers see
-        // the post-delta state. Snapshots the changed-signals collection so
-        // the caller can safely retain it across awaits. Phase B+ Deep AST:
-        // also carries the per-signal source-line map.
-        if (OnFrameEmitted != null)
-        {
-            var snapshot = new List<Variable>(changedSignals);
-            var linesCopy = new Dictionary<Variable, int>(changedWithLines);
-            OnFrameEmitted.Invoke(new FrameEmittedArgs(_currentTick, _currentDelta, snapshot, linesCopy));
-        }
-
-        return changedSignals;
+        return lines.Keys;
     }
 
     /// <summary>
-    /// Executes a process with signal scheduling.
+    /// Runs a sensitivity-driven unit's body to its end: a process with a sensitivity
+    /// list cannot wait (LRM 11.3), so a <c>wait</c> it reaches — in a procedure it calls —
+    /// is an error, as in GHDL.
     /// </summary>
-    private async Task ExecuteProcessWithSchedulingAsync(Process process)
+    private void RunSensitive(ProcessState unit)
     {
-        using var owner = _signalScheduler.OwnedBy(process);
-        // Execute process tasks with scheduling
-        foreach (var task in process.Tasks)
-        {
-            if (task is Operation operation)
-            {
-                // v0.17.0: Use cached scheduled operation
-                var scheduledOp = GetScheduledOperation(operation);
-                scheduledOp.Execute();
-            }
-            else if (task is ISControl control)
-            {
-                await ExecuteControlWithSchedulingAsync(control);
-            }
-        }
+        using var owner = _signalScheduler.OwnedBy(unit);
+        unit.Executor.Start(unit.Unit.Body);
+        if (unit.Executor.Run() == RunOutcome.Suspended)
+            throw new SimulationRuntimeException(
+                "a process with a sensitivity list cannot contain a wait statement", unit.Executor.SuspendedOn!.SourceLine);
     }
 
     /// <summary>
-    /// F-G-13 MVP (2026-07-18): executes ONE segment of a wait-driven
-    /// process — from its current <see cref="Process.Pc"/> up to (and
-    /// yielding at) the next <see cref="Interpreter.Repositories.WaitForStatement"/>
-    /// or the end of the body. If the wait is timed, reschedules the
-    /// process for <c>current_tick + delayTicks</c>. If the wait is
-    /// terminal (bare <c>wait;</c> or unsupported forms) or the body
-    /// ends, the process finishes with no further schedule.
-    ///
-    /// Runs alongside the legacy per-tick concurrent-task + delta-cycle
-    /// loop; time-driven processes' signal writes enter the same
-    /// <see cref="SignalScheduler"/> so downstream deltas propagate them
-    /// correctly.
+    /// Runs a wait-driven process from where it suspended (its body's start the first
+    /// time) to its next <c>wait</c>. Reaching the end of the body starts it again when it
+    /// suspended since it last started (a process is an endless loop), else it ends there.
     /// </summary>
-    private async Task ExecuteProcessSegmentAsync(Process process)
+    private void RunWaitDriven(ProcessState process)
     {
         using var owner = _signalScheduler.OwnedBy(process);
-        // Back inside its procedure calls (another process may have called them meanwhile).
-        ReinstateActivations(process);
-        // F-G-13c (Session 23, 2026-07-18): resume any suspended loop
-        // frames first. If the process paused mid-loop on a wait, the
-        // stack still holds its iteration state; drain it deepest-first
-        // by asking the top frame to continue. Any nested-frame return
-        // that reports "still suspended" bubbles out immediately.
-        while (process.Frames.Count > 0)
-        {
-            var top = process.Frames.Peek();
-            bool stillSuspended;
-            try
-            {
-            stillSuspended = await RunFrameAsync(process, top);
-            }
-            catch (Interpreter.Models.LoopControlException ctl)
-            {
-                // An exit/next raised after a resume targets a loop that is only on
-                // the frame stack (its runner is not on the call stack any more).
-                DeliverToFrames(process, ctl);
-                continue;
-            }
-            if (stillSuspended) return;
-            process.Frames.Pop();
-            if (process.IsTerminated) return;
-        }
-
-        // F-G-13d: outer implicit-loop for VHDL processes without a
-        // trailing wait. When we fall off end below with HasWait &&
-        // YieldedSinceLoopStart, we continue this outer loop so the
-        // body re-enters from Pc=0. If we fall off without yielding,
-        // we terminate — same semantics as before Phase 2.
-        int loopSafetyCounter = 0;
+        if (process.Executor.IsIdle) process.Executor.Start(process.Unit.Body);
         while (true)
         {
-            if (++loopSafetyCounter > 1_000_000)
+            if (process.Executor.Run() == RunOutcome.Suspended)
             {
-                // Runaway detector — a process that spun a million
-                // implicit iterations without yielding is definitely
-                // wrong. Terminate defensively.
+                YieldOnWait(process, process.Executor.SuspendedOn!);
+                return;
+            }
+            if (!process.YieldedSinceStart)
+            {
                 process.IsTerminated = true;
                 return;
             }
-        while (process.Pc < process.Tasks.Count)
-        {
-            var task = process.Tasks[process.Pc];
-
-            if (task is Interpreter.Repositories.WaitForStatement waitStmt)
-            {
-                process.Pc++; // resume past this wait next time
-                YieldOnWait(process, waitStmt);
-                return;
-            }
-
-            // Loops, if/case and procedure calls enter the resumable runners so a
-            // wait inside them can suspend the process. Pc is bumped BEFORE
-            // running so a frame-drain resume lands on the NEXT top-level task.
-            process.Pc++;
-            if (await RunNestedTaskAsync(process, task)) return;
-            if (process.IsTerminated) return;
+            process.YieldedSinceStart = false;
+            process.Executor.Start(process.Unit.Body);
         }
-
-        // F-G-13d (Phase 2, 2026-07-22): implicit VHDL-style loop for
-        // wait-driven processes without an explicit terminal wait.
-        // If the body yielded at least once this pass, time advanced —
-        // re-enter from Pc=0 (per VHDL LRM: process without top-level
-        // `wait` is equivalent to `while true loop <body> end loop`).
-        // If we fell off end WITHOUT yielding, don't loop — that would
-        // be an unbounded zero-time spin.
-        if (process.HasWait && process.YieldedSinceLoopStart)
-        {
-            process.Pc = 0;
-            process.YieldedSinceLoopStart = false;
-            continue; // outer while(true): re-enter body from Pc=0
-        }
-        process.IsTerminated = true;
-        return;
-        } // end outer while(true)
     }
 
     /// <summary>
-    /// F-G-13c: shared wait-yield handling — used by both the top-level
-    /// process segment runner and the resumable loop executors.
-    /// Registers condition-blocked, schedules a timed wake, or marks
-    /// terminal, based on the wait's shape.
+    /// F-G-13c: a process suspended on <paramref name="waitStmt"/>. Registers it
+    /// condition-blocked, schedules a timed wake (the next delta for a zero delay),
+    /// or marks it terminal, based on the wait's shape.
     /// </summary>
-    private void YieldOnWait(Process process, Interpreter.Repositories.WaitForStatement waitStmt)
+    private void YieldOnWait(ProcessState process, WaitForStatement waitStmt)
     {
-        // F-G-13d (Phase 2): mark that this process yielded at least once
-        // since it last started from Pc=0. Consulted by the fall-off path
-        // below to decide whether an implicit VHDL-style loop-back is safe.
-        process.YieldedSinceLoopStart = true;
+        process.YieldedSinceStart = true;
         if (!waitStmt.IsCondition && !waitStmt.IsTimed)
         {
             process.IsTerminated = true;
@@ -1069,680 +700,77 @@ public class DeltaCycleEngine : IDisposable
         }
         // A condition and a timeout (`wait until c for T`) wait for whichever comes
         // first; the other is cancelled on wake (WakeConditionBlockedProcesses,
-        // DrainReadyProcessWakesAsync).
+        // DrainReadyProcessWakes).
         if (waitStmt.IsCondition)
         {
             RegisterConditionBlocked(process, waitStmt);
-            process.ConditionWait = waitStmt;
         }
         if (waitStmt.IsTimed)
         {
-            ulong delayTicks = _signalScheduler.DelayTicks(waitStmt.CurrentDelayFs());
-            ScheduleProcessWake(process, _currentTick + delayTicks);
-            process.TimeoutTick = _currentTick + delayTicks;
-        }
-    }
-
-    /// <summary>
-    /// F-G-13c: iterate a for loop from the state captured in
-    /// <paramref name="frame"/>. Returns true if the process suspended on
-    /// a wait (frame stays on the stack); false when the loop ran to
-    /// completion. Called both on initial entry (frame at RangeStart, PC 0)
-    /// and on resume (frame at saved iteration, PC past the yielding wait).
-    /// Exit/next are handled via the existing exception protocol.
-    /// </summary>
-    private async Task<bool> RunForLoopFromFrameAsync(
-        Process process,
-        Interpreter.Repositories.ForLoopStructure fs,
-        Interpreter.Models.LoopFrame frame)
-    {
-        int end = frame.IterationEnd;
-        bool isDescending = !fs.IsAscending;
-        int step = isDescending ? -1 : 1;
-        var loopVar = fs.LoopVar;
-
-        int i = frame.IterationVal;
-        while (isDescending ? i >= end : i <= end)
-        {
-            frame.IterationVal = i;
-            if (loopVar is not null) loopVar.Value = i.ToString();
-
-            try
+            long delayFs = waitStmt.CurrentDelayFs();
+            if (delayFs <= 0)
             {
-                for (int idx = frame.InnerPc; idx < fs.Tasks.Count; idx++)
-                {
-                    var task = fs.Tasks[idx];
-                    if (task is Interpreter.Repositories.WaitForStatement w)
-                    {
-                        frame.InnerPc = idx + 1;
-                        YieldOnWait(process, w);
-                        return true;
-                    }
-                    if (await RunNestedTaskAsync(process, task)) { frame.InnerPc = idx + 1; return true; }
-                }
-            }
-            catch (Interpreter.Models.ExitException ex) when (ex.Targets(fs.LoopLabel)) { return false; }
-            catch (Interpreter.Models.NextException ex) when (ex.Targets(fs.LoopLabel)) { }
-
-            frame.InnerPc = 0;
-            i += step;
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// F-G-13c: iterate a while loop from the state captured in the frame.
-    /// Re-evaluates the condition each iteration.
-    /// </summary>
-    private async Task<bool> RunWhileLoopFromFrameAsync(
-        Process process,
-        Interpreter.Repositories.WhileLoopStructure ws,
-        Interpreter.Models.LoopFrame frame)
-    {
-        const int MAX_ITERATIONS = 100_000;
-
-        while (frame.IterationVal < MAX_ITERATIONS)
-        {
-            // Skip condition re-check on the first task of a mid-iteration
-            // resume (InnerPc > 0 means we suspended mid-iteration).
-            if (frame.InnerPc == 0)
-            {
-                bool condition = false;
-                if (ws.Condition != null)
-                {
-                    condition = Truth.Of(ws.Condition.Evaluate());
-                }
-                if (!condition) return false;
-            }
-
-            try
-            {
-                for (int idx = frame.InnerPc; idx < ws.Tasks.Count; idx++)
-                {
-                    var task = ws.Tasks[idx];
-                    if (task is Interpreter.Repositories.WaitForStatement w)
-                    {
-                        frame.InnerPc = idx + 1;
-                        YieldOnWait(process, w);
-                        return true;
-                    }
-                    if (await RunNestedTaskAsync(process, task)) { frame.InnerPc = idx + 1; return true; }
-                }
-            }
-            catch (Interpreter.Models.ExitException ex) when (ex.Targets(ws.LoopLabel)) { return false; }
-            catch (Interpreter.Models.NextException ex) when (ex.Targets(ws.LoopLabel)) { }
-
-            frame.InnerPc = 0;
-            frame.IterationVal++;
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// F-G-13c: iterate an unbounded (`loop … end loop`) from the frame.
-    /// Exit statements terminate; without one and without an internal wait,
-    /// the safety cap bails.
-    /// </summary>
-    private async Task<bool> RunSimpleLoopFromFrameAsync(
-        Process process,
-        Interpreter.Repositories.SimpleLoopStructure ss,
-        Interpreter.Models.LoopFrame frame)
-    {
-        const int MAX_ITERATIONS = 100_000;
-
-        while (frame.IterationVal < MAX_ITERATIONS)
-        {
-            try
-            {
-                for (int idx = frame.InnerPc; idx < ss.Tasks.Count; idx++)
-                {
-                    var task = ss.Tasks[idx];
-                    if (task is Interpreter.Repositories.WaitForStatement w)
-                    {
-                        frame.InnerPc = idx + 1;
-                        YieldOnWait(process, w);
-                        return true;
-                    }
-                    if (await RunNestedTaskAsync(process, task)) { frame.InnerPc = idx + 1; return true; }
-                }
-            }
-            catch (Interpreter.Models.ExitException ex) when (ex.Targets(ss.LoopLabel)) { return false; }
-            catch (Interpreter.Models.NextException ex) when (ex.Targets(ss.LoopLabel)) { }
-
-            frame.InnerPc = 0;
-            frame.IterationVal++;
-        }
-        return false;
-    }
-
-    // =========================================================================
-    // F-G-13d (Phase 2, 2026-07-22): process-aware if/case runners.
-    //
-    // These mirror the loop runners' shape:
-    //   * Top-level entry (RunTopIfFromEntryAsync / RunTopCaseFromEntryAsync)
-    //     picks the branch, pushes a BranchFrame, calls the frame runner,
-    //     and pops on completion.
-    //   * Frame runner (RunIfBranchFromFrameAsync / RunCaseBranchFromFrameAsync)
-    //     walks the selected branch's Tasks from frame.InnerPc, yielding
-    //     when a wait is hit. Returns true when still suspended.
-    //
-    // The existing ExecuteIfStructureWithSchedulingAsync /
-    // ExecuteCaseStructureWithSchedulingAsync stay in place for callers
-    // outside process bodies (concurrent-context ISControl dispatch via
-    // ExecuteControlWithSchedulingAsync). Those callers never have a
-    // process to suspend, so the old branchless walk is still correct.
-    // =========================================================================
-
-    /// <summary>
-    /// Runs one task of a process body (top level or nested) through the
-    /// process-aware runners. Returns true when a <c>wait</c> inside it suspended
-    /// the process; the caller then records where to resume. Waits that are the
-    /// task itself are handled by the caller.
-    /// </summary>
-    private async Task<bool> RunNestedTaskAsync(Process process, object task)
-    {
-        switch (task)
-        {
-            case Operation op:
-                GetScheduledOperation(op).Execute();
-                return false;
-            case IfStructure ifs:
-                return await RunTopIfFromEntryAsync(process, ifs);
-            case CaseStructure cs:
-                return await RunTopCaseFromEntryAsync(process, cs);
-            case Interpreter.Repositories.ForLoopStructure or Interpreter.Repositories.WhileLoopStructure
-                or Interpreter.Repositories.SimpleLoopStructure:
-                // A for loop's range is evaluated once, on entry (G113).
-                var (first, last) = task is Interpreter.Repositories.ForLoopStructure f ? f.Bounds() : (0, 0);
-                var frame = new Interpreter.Models.LoopFrame
-                {
-                    LoopRef = task,
-                    IterationVal = first,
-                    IterationEnd = last,
-                    InnerPc = 0,
-                };
-                return await RunFramedAsync(process, frame);
-            case Interpreter.Repositories.ProcedureCallStatement call:
-                return await RunTopProcedureFromEntryAsync(process, call);
-            case ISControl ctrl:
-                await ExecuteControlWithSchedulingAsync(ctrl);
-                return false;
-            default:
-                return false;
-        }
-    }
-
-    /// <summary>
-    /// Continues the construct of a frame from its saved position (initial entry or
-    /// resume after a wait); true when the process suspended again inside it.
-    /// </summary>
-    private Task<bool> RunFrameAsync(Process process, Interpreter.Models.IProcessFrame frame) => frame switch
-    {
-        Interpreter.Models.LoopFrame { LoopRef: Interpreter.Repositories.ForLoopStructure f } lf => RunForLoopFromFrameAsync(process, f, lf),
-        Interpreter.Models.LoopFrame { LoopRef: Interpreter.Repositories.WhileLoopStructure w } lf => RunWhileLoopFromFrameAsync(process, w, lf),
-        Interpreter.Models.LoopFrame { LoopRef: Interpreter.Repositories.SimpleLoopStructure sl } lf => RunSimpleLoopFromFrameAsync(process, sl, lf),
-        Interpreter.Models.BranchFrame { StructureRef: IfStructure ifs } bf => RunIfBranchFromFrameAsync(process, ifs, bf),
-        Interpreter.Models.BranchFrame { StructureRef: CaseStructure cs } bf => RunCaseBranchFromFrameAsync(process, cs, bf),
-        Interpreter.Models.ProcedureFrame pf => RunProcedureFromFrameAsync(process, pf),
-        _ => Task.FromResult(false), // unknown frame type — drop it.
-    };
-
-    /// <summary>
-    /// Pushes <paramref name="frame"/>, runs it (<see cref="RunFrameAsync"/>) and pops the
-    /// frame unless the process suspended inside it. The frame is also popped when
-    /// an <c>exit</c>/<c>next</c>/<c>return</c> (or an error) leaves it early, so the
-    /// stack never keeps the frame of a construct that is no longer executing.
-    /// </summary>
-    private async Task<bool> RunFramedAsync(Process process, Interpreter.Models.IProcessFrame frame)
-    {
-        process.Frames.Push(frame);
-        bool suspended;
-        try { suspended = await RunFrameAsync(process, frame); }
-        catch { process.Frames.Pop(); throw; }
-        if (!suspended) process.Frames.Pop();
-        return suspended;
-    }
-
-    /// <summary>
-    /// Delivers an <c>exit</c>/<c>next</c> raised by a resumed frame: pops frames up
-    /// to the targeted loop; <c>exit</c> pops that loop too, <c>next</c> moves it past
-    /// the end of its body so its runner starts the next iteration.
-    /// </summary>
-    private static void DeliverToFrames(Process process, Interpreter.Models.LoopControlException ctl)
-    {
-        process.Frames.Pop(); // the frame that raised it has finished
-        while (process.Frames.Count > 0)
-        {
-            if (process.Frames.Peek() is Interpreter.Models.LoopFrame lf && ctl.Targets((lf.LoopRef as Interpreter.Interfaces.ILoopStructure)?.LoopLabel))
-            {
-                if (ctl is Interpreter.Models.ExitException) process.Frames.Pop();
-                else lf.InnerPc = int.MaxValue;
+                // Zero: the next delta cycle of this instant, not a later instant (G116).
+                _deltaWakes.Add((process, _commits));
+                process.TimeoutFs = _nowFs;
                 return;
             }
-            process.Frames.Pop();
+            ScheduleProcessWake(process, _nowFs + (ulong)delayFs);
+            process.TimeoutFs = _nowFs + (ulong)delayFs;
         }
-        throw ctl; // unreachable for analysed code: exit/next always sit inside a loop
-    }
-
-    private async Task<bool> RunTopIfFromEntryAsync(Process process, IfStructure ifStruct)
-    {
-        // Pick the matching branch. Same rules as the legacy
-        // ExecuteIfStructureWithSchedulingAsync above but capture the index
-        // instead of walking the tasks inline.
-        int matchIdx = -1;
-        for (int i = 0; i < ifStruct.Branches.Count; i++)
-        {
-            var b = ifStruct.Branches[i];
-            if (b.IsElse) { matchIdx = i; break; } // else is last per parse
-            if (b.Condition != null)
-            {
-                if (Truth.Of(b.Condition.Evaluate()))
-                {
-                    matchIdx = i;
-                    break;
-                }
-            }
-        }
-        if (matchIdx < 0) return false; // no branch fired
-
-        var pickedBranch = ifStruct.Branches[matchIdx];
-        OnConditionEvaluated?.Invoke(pickedBranch.ConditionLine);
-
-        var frame = new Interpreter.Models.BranchFrame
-        {
-            StructureRef = ifStruct,
-            BranchIdx = matchIdx,
-            InnerPc = 0,
-        };
-        return await RunFramedAsync(process, frame);
-    }
-
-    private async Task<bool> RunIfBranchFromFrameAsync(
-        Process process,
-        IfStructure ifStruct,
-        Interpreter.Models.BranchFrame frame)
-    {
-        if (frame.BranchIdx < 0 || frame.BranchIdx >= ifStruct.Branches.Count) return false;
-        var branch = ifStruct.Branches[frame.BranchIdx];
-        for (int idx = frame.InnerPc; idx < branch.Tasks.Count; idx++)
-        {
-            var task = branch.Tasks[idx];
-            if (task is Interpreter.Repositories.WaitForStatement w)
-            {
-                frame.InnerPc = idx + 1;
-                YieldOnWait(process, w);
-                return true;
-            }
-            if (await RunNestedTaskAsync(process, task)) { frame.InnerPc = idx + 1; return true; }
-        }
-        return false;
-    }
-
-    private async Task<bool> RunTopCaseFromEntryAsync(Process process, CaseStructure caseStruct)
-    {
-        if (caseStruct.SelectorValue() is not { } selectorValue) return false;
-        int matchIdx = caseStruct.SelectBranch(selectorValue);
-        if (matchIdx < 0) return false;
-
-        var pickedBranch = caseStruct.Branches[matchIdx];
-        OnConditionEvaluated?.Invoke(pickedBranch.ConditionLine);
-
-        var frame = new Interpreter.Models.BranchFrame
-        {
-            StructureRef = caseStruct,
-            BranchIdx = matchIdx,
-            InnerPc = 0,
-        };
-        return await RunFramedAsync(process, frame);
-    }
-
-    private async Task<bool> RunCaseBranchFromFrameAsync(
-        Process process,
-        CaseStructure caseStruct,
-        Interpreter.Models.BranchFrame frame)
-    {
-        if (frame.BranchIdx < 0 || frame.BranchIdx >= caseStruct.Branches.Count) return false;
-        var branch = caseStruct.Branches[frame.BranchIdx];
-        for (int idx = frame.InnerPc; idx < branch.Tasks.Count; idx++)
-        {
-            var task = branch.Tasks[idx];
-            if (task is Interpreter.Repositories.WaitForStatement w)
-            {
-                frame.InnerPc = idx + 1;
-                YieldOnWait(process, w);
-                return true;
-            }
-            if (await RunNestedTaskAsync(process, task)) { frame.InnerPc = idx + 1; return true; }
-        }
-        return false;
-    }
-
-    // =========================================================================
-    // Process-aware procedure runners (v3.2.2): RunTopProcedureFromEntryAsync
-    // starts a call (a fresh Activation of the procedure's compiled body),
-    // pushes a ProcedureFrame and delegates to RunProcedureFromFrameAsync. The
-    // frame-drain switch in ExecuteProcessSegmentAsync reinstates the call and
-    // resumes the same runner when the process wakes from a wait inside it.
-    // =========================================================================
-
-    private async Task<bool> RunTopProcedureFromEntryAsync(
-        Process process,
-        Interpreter.Repositories.ProcedureCallStatement call)
-    {
-        // A procedure without a body (a package procedure known only by its signature) does nothing.
-        if (call.Activate() is not { } activation) return false;
-        if (process.Frames.Count(f => f is Interpreter.Models.ProcedureFrame) >= Interpreter.Models.Activation.MaxDepth)
-            throw new SimulationRuntimeException(
-                $"procedure calls nested deeper than {Interpreter.Models.Activation.MaxDepth} (\"{call.ProcedureName}\")", call.SourceLine);
-        activation.Enter();
-        var frame = new Interpreter.Models.ProcedureFrame
-        {
-            Activation = activation,
-            InnerPc = 0,
-            CallRef = call,
-        };
-        return await RunFramedAsync(process, frame);
-    }
-
-    private async Task<bool> RunProcedureFromFrameAsync(
-        Process process,
-        Interpreter.Models.ProcedureFrame frame)
-    {
-        var tasks = frame.Activation.Body.Tasks;
-        bool suspended = false;
-        try
-        {
-            for (int idx = frame.InnerPc; idx < tasks.Count; idx++)
-            {
-                var task = tasks[idx];
-                if (task is Interpreter.Repositories.WaitForStatement w)
-                {
-                    frame.InnerPc = idx + 1;
-                    YieldOnWait(process, w);
-                    return suspended = true;
-                }
-                if (await RunNestedTaskAsync(process, task)) { frame.InnerPc = idx + 1; return suspended = true; }
-            }
-        }
-        catch (Interpreter.Models.ReturnException)
-        {
-            // Early `return;` inside the procedure — treat as normal
-            // completion so the frame pops.
-        }
-        finally
-        {
-            // The call ends (completed, returned or failed): back to the caller's cells, copy-out.
-            if (!suspended) frame.Activation.Leave(frame.CallRef.SourceLine);
-        }
-
-        return false;
     }
 
     /// <summary>
-    /// F-G-13 MVP (2026-07-18): pop and run all wait-driven processes
-    /// scheduled to wake at ticks &lt;= <see cref="_currentTick"/>. Called
-    /// at the top of each time step, BEFORE the sensitivity-driven
-    /// process pass and the concurrent-task pass, so any signal writes
-    /// from the newly-executed segments propagate through the same
-    /// delta-cycle loop as everything else.
+    /// F-G-13 MVP (2026-07-18): runs every wait-driven process scheduled to wake at or
+    /// before <see cref="_nowFs"/>, and those resuming from a zero wait after a commit
+    /// since they suspended (<see cref="_deltaWakes"/>). Called at the top of each time
+    /// step and after each delta's commit, so the signal writes of the resumed processes
+    /// propagate through the same delta-cycle loop as everything else.
     /// </summary>
-    private async Task DrainReadyProcessWakesAsync()
+    private void DrainReadyProcessWakes()
     {
         while (true)
         {
-            ulong? readyTick = null;
+            ulong? readyFs = null;
             foreach (var kv in _pendingProcessWakes)
             {
-                if (kv.Key <= _currentTick) { readyTick = kv.Key; break; }
-                else break; // SortedDictionary — no later key would qualify.
+                if (kv.Key <= _nowFs) readyFs = kv.Key;
+                break; // SortedDictionary — no later key would qualify.
             }
-            if (readyTick == null) return;
-
-            var list = _pendingProcessWakes[readyTick.Value];
-            _pendingProcessWakes.Remove(readyTick.Value);
+            List<ProcessState> list;
+            if (readyFs != null)
+            {
+                _pendingProcessWakes.Remove(readyFs.Value, out list!);
+            }
+            else
+            {
+                if (_deltaWakes.Count == 0) return;
+                list = [.. _deltaWakes.Where(w => w.Commit < _commits).Select(w => w.Process)];
+                if (list.Count == 0) return;
+                _deltaWakes.RemoveAll(w => w.Commit < _commits);
+            }
             foreach (var process in list)
             {
                 if (process.IsTerminated) continue;
                 CancelPendingWait(process);
-                await ExecuteProcessSegmentAsync(process);
+                RunWaitDriven(process);
             }
         }
     }
 
     /// <summary>
-    /// Executes a control structure with signal scheduling.
+    /// The pause gate, at the start of every instant and every delta: while paused, waits
+    /// for <see cref="Resume"/> (or <see cref="Stop"/>). Every kind of process runs after
+    /// it, so a pause holds a design of wait-driven processes as well.
     /// </summary>
-    private async Task ExecuteControlWithSchedulingAsync(ISControl control)
+    private async Task PauseGateAsync()
     {
-        // For control structures, we need to execute them with scheduling
-        // This is a recursive operation for nested structures
-        if (control is IfStructure ifStruct)
-        {
-            await ExecuteIfStructureWithSchedulingAsync(ifStruct);
-        }
-        else if (control is CaseStructure caseStruct)
-        {
-            await ExecuteCaseStructureWithSchedulingAsync(caseStruct);
-        }
-        else if (control is ForLoopStructure forLoop)
-        {
-            await ExecuteForLoopWithSchedulingAsync(forLoop);
-        }
-        else if (control is WhileLoopStructure whileLoop)
-        {
-            await ExecuteWhileLoopWithSchedulingAsync(whileLoop);
-        }
-        else if (control is SimpleLoopStructure simpleLoop)
-        {
-            await ExecuteSimpleLoopWithSchedulingAsync(simpleLoop);
-        }
-        else if (control is Interpreter.Repositories.SelectedAssignment selAssign)
-        {
-            // `with…select` writes to its target through the scheduler so
-            // the change lands in SignalHistory and respects delta cycles.
-            // Bench Phase E bug #4 fix.
-            await selAssign.ExecuteAsync(_signalScheduler);
-        }
-        else if (control is Interpreter.Repositories.ConditionalAssignment condAssign)
-        {
-            // `value when cond else …` routes through the scheduler too.
-            // Bench Phase E bug #10 fix.
-            await condAssign.ExecuteAsync(_signalScheduler);
-        }
-        else if (control is Interpreter.Repositories.ProcedureCallStatement procCall)
-        {
-            // A call in a process with a sensitivity list (or a concurrent call): the
-            // procedure's compiled body, scheduled like the process's own statements, in a
-            // fresh activation (G108: the whole body — variables, if/case, loops — runs).
-            if (procCall.Activate() is { } call)
-                await call.RunAsync(async () =>
-                {
-                    foreach (var task in call.Body.Tasks)
-                    {
-                        if (task is Operation op) GetScheduledOperation(op).Execute();
-                        else if (task is ISControl ctrl) await ExecuteControlWithSchedulingAsync(ctrl);
-                    }
-                }, procCall.SourceLine);
-        }
-        else
-        {
-            // Fallback: execute normally (may not have proper scheduling)
-            await control.ExecuteAsync();
-        }
-    }
-
-    /// <summary>
-    /// Executes an if structure with signal scheduling.
-    /// </summary>
-    private async Task ExecuteIfStructureWithSchedulingAsync(IfStructure ifStruct)
-    {
-        // Iterate through branches and execute the first one whose condition is true
-        foreach (var branch in ifStruct.Branches)
-        {
-            // Else branch - always execute if we reach it
-            if (branch.IsElse)
-            {
-                foreach (var task in branch.Tasks)
-                {
-                    if (task is Operation op)
-                    {
-                        var scheduledOp = GetScheduledOperation(op);
-                        scheduledOp.Execute();
-                    }
-                    else if (task is ISControl ctrl)
-                    {
-                        await ExecuteControlWithSchedulingAsync(ctrl);
-                    }
-                }
-                return;
-            }
-
-            // Evaluate condition
-            if (branch.Condition != null)
-            {
-                if (Truth.Of(branch.Condition.Evaluate()))
-                {
-                    // #5: branch taken — let breakpoint consumers pause on the
-                    // condition's source line.
-                    OnConditionEvaluated?.Invoke(branch.ConditionLine);
-                    foreach (var task in branch.Tasks)
-                    {
-                        if (task is Operation op)
-                        {
-                            var scheduledOp = GetScheduledOperation(op);
-                            scheduledOp.Execute();
-                        }
-                        else if (task is ISControl ctrl)
-                        {
-                            await ExecuteControlWithSchedulingAsync(ctrl);
-                        }
-                    }
-                    return;
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// Executes a case structure with signal scheduling.
-    /// </summary>
-    private async Task ExecuteCaseStructureWithSchedulingAsync(CaseStructure caseStruct)
-    {
-        if (caseStruct.SelectorValue() is not { } selectorValue) return;
-        int picked = caseStruct.SelectBranch(selectorValue);
-        CaseWhenBranch? matchingBranch = picked >= 0 ? caseStruct.Branches[picked] : null;
-
-        if (matchingBranch != null)
-        {
-            // #5: arm selected — let breakpoint consumers pause on the
-            // when-arm's source line.
-            OnConditionEvaluated?.Invoke(matchingBranch.ConditionLine);
-            foreach (var task in matchingBranch.Tasks)
-            {
-                if (task is Operation op)
-                {
-                    var scheduledOp = GetScheduledOperation(op);
-                    scheduledOp.Execute();
-                }
-                else if (task is ISControl ctrl)
-                {
-                    await ExecuteControlWithSchedulingAsync(ctrl);
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// Executes a for loop with signal scheduling.
-    /// </summary>
-    private async Task ExecuteForLoopWithSchedulingAsync(ForLoopStructure forLoop)
-    {
-        var (start, end) = forLoop.Bounds(); // evaluated once, on entry (G113)
-        bool isDescending = !forLoop.IsAscending;
-        int step = isDescending ? -1 : 1;
-
-        // Bug #14: reuse the synth-time loop Variable instance (the same
-        // one DynamicIndex captured as IndexSource). A fresh copy here
-        // would leave body operations reading a stale "0" while we update
-        // a different Variable.
-        Variable loopVar = forLoop.LoopVar ??
-            new Variable(forLoop.LoopVariableName, start.ToString(), Parser.Models.Constants.DATATYPES.INTEGER);
-
-        for (int i = start; isDescending ? i >= end : i <= end; i += step)
-        {
-            // Update loop variable
-            loopVar.Value = i.ToString();
-            if (!await RunLoopBodyPassAsync(forLoop.Tasks, forLoop.LoopLabel)) break;
-        }
-    }
-
-    /// <summary>
-    /// Runs one pass of a loop body on the sensitivity path (no wait can occur).
-    /// Returns false when an <c>exit</c> for this loop ended it; a <c>next</c> for
-    /// this loop ends the pass early; exit/next for an outer loop propagate.
-    /// </summary>
-    private async Task<bool> RunLoopBodyPassAsync(List<object> tasks, string? label)
-    {
+        // The token first: a Resume after this line cancels it, one before it set the flag.
+        var resumed = _pauseCts.Token;
+        if (_isRunning || _cts.IsCancellationRequested) return;
         try
         {
-            foreach (var task in tasks)
-            {
-                if (task is Operation op) GetScheduledOperation(op).Execute();
-                else if (task is ISControl ctrl) await ExecuteControlWithSchedulingAsync(ctrl);
-            }
-        }
-        catch (Interpreter.Models.ExitException ex) when (ex.Targets(label)) { return false; }
-        catch (Interpreter.Models.NextException ex) when (ex.Targets(label)) { }
-        return true;
-    }
-
-    /// <summary>
-    /// Executes a while loop with signal scheduling.
-    /// </summary>
-    private async Task ExecuteWhileLoopWithSchedulingAsync(WhileLoopStructure whileLoop)
-    {
-        const int MAX_ITERATIONS = 10000;
-        int iterations = 0;
-
-        while (iterations < MAX_ITERATIONS)
-        {
-            // Evaluate condition
-            bool condition = false;
-            if (whileLoop.Condition != null)
-            {
-                condition = Truth.Of(whileLoop.Condition.Evaluate());
-            }
-
-            if (!condition)
-                break;
-            if (!await RunLoopBodyPassAsync(whileLoop.Tasks, whileLoop.LoopLabel)) break;
-            iterations++;
-        }
-    }
-
-    /// <summary>
-    /// Executes a simple loop with signal scheduling.
-    /// </summary>
-    private async Task ExecuteSimpleLoopWithSchedulingAsync(SimpleLoopStructure simpleLoop)
-    {
-        const int MAX_ITERATIONS = 10000;
-        int iterations = 0;
-
-        while (iterations < MAX_ITERATIONS)
-        {
-            if (!await RunLoopBodyPassAsync(simpleLoop.Tasks, simpleLoop.LoopLabel)) break;
-            iterations++;
-        }
-    }
-
-    /// <summary>
-    /// Waits for simulation to resume after pause.
-    /// </summary>
-    private async Task WaitForResumeAsync()
-    {
-        try
-        {
-            await Task.Delay(Timeout.Infinite, _pauseCts.Token);
+            await Task.Delay(Timeout.Infinite, resumed);
         }
         catch (TaskCanceledException)
         {
@@ -1753,32 +781,11 @@ public class DeltaCycleEngine : IDisposable
     /// <summary>
     /// Advances simulation time.
     /// </summary>
-    /// <param name="newTick">The new tick value.</param>
-    public void AdvanceTime(ulong newTick)
+    /// <param name="nowFs">The new instant, in femtoseconds.</param>
+    public void AdvanceTime(ulong nowFs)
     {
-        _currentTick = newTick;
-        _signalScheduler.AdvanceTime(newTick);
-        OnTimeAdvance?.Invoke(newTick);
-    }
-
-    /// <summary>
-    /// Runs the full simulation loop, driven by TimeMachine ticks.
-    /// </summary>
-    public async Task RunSimulationAsync()
-    {
-        while (!_cts.IsCancellationRequested)
-        {
-            if (_isRunning)
-            {
-                await RunTimeStepAsync();
-                // Wait for next tick (handled by caller)
-                await Task.Yield();
-            }
-            else
-            {
-                await WaitForResumeAsync();
-            }
-        }
+        _nowFs = nowFs;
+        _signalScheduler.AdvanceTime(nowFs);
     }
 
     /// <summary>
@@ -1791,17 +798,15 @@ public class DeltaCycleEngine : IDisposable
     }
 
     /// <summary>
-    /// Phase B (2026-05-19): cooperative pause. Blocks the engine before its
-    /// next process / scheduled-op execution until <see cref="Resume"/> is
-    /// called. Independent of the TimeMachine wiring (still honoured) so
-    /// non-timer consumers can drive pause directly — used by the Editor's
-    /// live-replay tab so the user can scrub mid-run.
+    /// Phase B (2026-05-19): cooperative pause. Blocks the engine at its next
+    /// delta (or instant) until <see cref="Resume"/> is called — used by the
+    /// Editor's live-replay tab so the user can scrub mid-run.
     /// </summary>
     public void Pause() => _isRunning = false;
 
     /// <summary>
     /// Phase B (2026-05-19): cooperative resume — cancels the inner pause
-    /// gate so any <see cref="WaitForResumeAsync"/> in flight returns and
+    /// gate so any <see cref="PauseGateAsync"/> in flight returns and
     /// the engine continues from the next process step.
     /// </summary>
     public void Resume()
@@ -1841,24 +846,34 @@ public class DeltaCycleEngine : IDisposable
 
         _cts = new CancellationTokenSource();
         _pauseCts = new CancellationTokenSource();
-        _currentTick = 0;
+        _nowFs = 0;
         _currentDelta = 0;
+        _deltaWakes.Clear();
+        _deposited.Clear();
+        _commits = 0;
         _isRunning = true;
 
         _signalScheduler.Clear();
-        _processScheduler.Clear();
         _signalHistory.Clear();
-        _scheduledOpCache.Clear();  // v0.17.0: Clear operation cache
+        _sensitive.Clear();
+        _wakeBySignal.Clear();
+        _pendingProcessWakes.Clear();
+        _conditionBlocked.Clear();
         SignalAttributeHandler.Instance.Reset();
 
         _isInitialized = false;
     }
 
+    private bool _disposed;
+
     /// <summary>
-    /// Disposes of resources.
+    /// Disposes of resources. Safe to call more than once: a Visual Run keeps its
+    /// engine readable after the run ends and disposes it again with the coordinator.
     /// </summary>
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         Stop();
 
         _cts.Dispose();
@@ -1874,12 +889,15 @@ public class DeltaCycleEngine : IDisposable
 /// </summary>
 public sealed class FrameEmittedArgs
 {
-    /// <summary>Simulation tick this frame was emitted at.</summary>
-    public ulong Tick { get; }
-    /// <summary>Delta-cycle index within the tick.</summary>
+    /// <summary>The instant this frame was emitted at, in femtoseconds.</summary>
+    public ulong Fs { get; }
+    /// <summary>Delta-cycle index within the instant.</summary>
     public int Delta { get; }
     /// <summary>Signals that changed during this delta cycle (defensive copy).</summary>
-    public IReadOnlyList<Variable> ChangedSignals { get; }
+    public IReadOnlyList<IrSignal> ChangedSignals { get; }
+
+    /// <summary>The value each of <see cref="ChangedSignals"/> took (snapshot).</summary>
+    public IReadOnlyDictionary<IrSignal, object?> Values { get; }
 
     /// <summary>
     /// Phase B+ Deep AST (2026-05-19): per-signal 1-based source line of the
@@ -1889,21 +907,23 @@ public sealed class FrameEmittedArgs
     /// construction paths). Subscribers can use this to highlight only the
     /// firing branch instead of every assignment statement.
     /// </summary>
-    public IReadOnlyDictionary<Variable, int> SourceLines { get; }
+    public IReadOnlyDictionary<IrSignal, int> SourceLines { get; }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FrameEmittedArgs"/> class.
     /// </summary>
-    /// <param name="tick">Simulation tick this frame was emitted at.</param>
-    /// <param name="delta">Delta-cycle index within the tick.</param>
+    /// <param name="fs">The instant this frame was emitted at, in femtoseconds.</param>
+    /// <param name="delta">Delta-cycle index within the instant.</param>
     /// <param name="changed">Signals that changed during this delta cycle.</param>
-    /// <param name="sourceLines">Optional per-signal source lines; empty when omitted.</param>
-    public FrameEmittedArgs(ulong tick, int delta, IReadOnlyList<Variable> changed,
-        IReadOnlyDictionary<Variable, int>? sourceLines = null)
+    /// <param name="sourceLines">Per-signal source lines.</param>
+    /// <param name="values">The value each changed signal took.</param>
+    public FrameEmittedArgs(ulong fs, int delta, IReadOnlyList<IrSignal> changed,
+        IReadOnlyDictionary<IrSignal, int> sourceLines, IReadOnlyDictionary<IrSignal, object?> values)
     {
-        Tick = tick;
+        Fs = fs;
         Delta = delta;
         ChangedSignals = changed;
-        SourceLines = sourceLines ?? new Dictionary<Variable, int>();
+        SourceLines = sourceLines;
+        Values = values;
     }
 }

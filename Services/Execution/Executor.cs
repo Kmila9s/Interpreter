@@ -1,0 +1,205 @@
+using Interpreter.Ir;
+using Interpreter.Models;
+using Interpreter.Repositories;
+
+namespace Interpreter.Services.Execution;
+
+/// <summary>How a run of the executor ended.</summary>
+internal enum RunOutcome
+{
+    /// <summary>The frames ran to the end (a process body, or a function that returned).</summary>
+    Completed,
+    /// <summary>A <c>wait</c> suspended it (<see cref="Executor.SuspendedOn"/>); its frames stay for the resume.</summary>
+    Suspended,
+}
+
+/// <summary>
+/// The one executor of IR statements (v3.2.3): processes with a sensitivity list, the
+/// equivalent processes of concurrent statements, processes that wait and subprogram bodies
+/// all run here. It walks an explicit stack of frames — a body, the chosen branch of an
+/// <c>if</c>/<c>case</c>, a loop, a call — so a process suspends and resumes anywhere, and
+/// <c>exit</c>/<c>next</c>/<c>return</c> are values (<see cref="Flow"/>) that unwind the stack.
+/// Synchronous: the engine only pauses between processes.
+/// </summary>
+internal sealed class Executor
+{
+    // Subprogram calls nested on this thread (the executor never yields while running):
+    // one depth for procedures (frames) and functions (nested runs) alike.
+    [ThreadStatic] private static int t_depth;
+
+    // Its frames: where it is, kept while a process waits.
+    private readonly Stack<Frame> _frames = new();
+    private readonly Action<int>? _conditionTaken;
+
+    /// <summary>Creates an executor with an empty frame stack.</summary>
+    /// <param name="scheduler">Where signal assignments go; null in a function body (every write immediate).</param>
+    /// <param name="conditionTaken">Told the source line of each <c>if</c>/<c>case</c> branch taken (breakpoints).</param>
+    public Executor(SignalScheduler? scheduler, Action<int>? conditionTaken)
+    {
+        Scheduler = scheduler;
+        _conditionTaken = conditionTaken;
+    }
+
+    /// <summary>Where signal assignments go; null in a function body.</summary>
+    public SignalScheduler? Scheduler { get; }
+
+    /// <summary>True when no frame is left: a process body ended (or never started).</summary>
+    public bool IsIdle => _frames.Count == 0;
+
+    /// <summary>The <c>wait</c> the last <see cref="Run"/> suspended on.</summary>
+    public WaitForStatement? SuspendedOn { get; private set; }
+
+    /// <summary>The result of the function the last run returned from.</summary>
+    private object? _returned;
+
+    /// <summary>Starts <paramref name="body"/> (a process body) on an empty stack.</summary>
+    public void Start(IReadOnlyList<IrStatement> body) => _frames.Push(new BlockFrame { Body = body });
+
+    /// <summary>Runs <paramref name="body"/> next, when it has statements (a taken branch).</summary>
+    public void PushBlock(IReadOnlyList<IrStatement> body)
+    {
+        if (body.Count > 0) _frames.Push(new BlockFrame { Body = body });
+    }
+
+    /// <summary>Runs <paramref name="frame"/> next (a loop).</summary>
+    public void Push(Frame frame) => _frames.Push(frame);
+
+    /// <summary>Enters <paramref name="activation"/> and runs its body next (a procedure call).</summary>
+    public void PushCall(Activation activation, int line)
+    {
+        if (t_depth >= Activation.MaxDepth)
+            throw new SimulationRuntimeException(
+                $"subprogram calls nested deeper than {Activation.MaxDepth} (\"{activation.Body.Definition.Name}\")", line);
+        t_depth++;
+        activation.Enter();
+        _frames.Push(new CallFrame { Body = activation.Body.Statements, Activation = activation, Line = line });
+    }
+
+    /// <summary>A branch of an <c>if</c>/<c>case</c> at <paramref name="line"/> was taken.</summary>
+    public void ConditionTaken(int line) => _conditionTaken?.Invoke(line);
+
+    /// <summary>
+    /// Points every suspended call on the stack at its activation's cells again, outermost
+    /// first: another process may have run the same subprograms while this one waited.
+    /// </summary>
+    public void Reinstate()
+    {
+        bool anyCall = false;
+        foreach (var frame in _frames) anyCall |= frame is CallFrame;
+        if (!anyCall) return;
+        var frames = _frames.ToArray(); // top first
+        for (int i = frames.Length - 1; i >= 0; i--)
+            if (frames[i] is CallFrame call) call.Activation.Reinstate();
+    }
+
+    /// <summary>
+    /// Runs a process from where it is — the top of its stack — until a <c>wait</c> suspends
+    /// it or its body ends. On a resume the suspended calls take their cells back first.
+    /// </summary>
+    public RunOutcome Run()
+    {
+        int saved = t_depth;
+        foreach (var frame in _frames)
+        {
+            if (frame is CallFrame) t_depth++;
+            else if (frame is LoopFrame loop) loop.Spins = 0; // it suspended: not a runaway
+        }
+        if (t_depth > saved) Reinstate();
+        try { return Loop(); }
+        catch { Unwind(); throw; }
+        finally { t_depth = saved; }
+    }
+
+    /// <summary>
+    /// Runs a function call in <paramref name="activation"/> to its <c>return</c>, on its own
+    /// stack, and returns the value (null when the body ends without one). A <c>wait</c> in it
+    /// (or in a procedure it calls) is an error, as in VHDL.
+    /// </summary>
+    public static object? RunFunction(Activation activation, int line)
+    {
+        var x = new Executor(scheduler: null, conditionTaken: null);
+        int saved = t_depth;
+        try
+        {
+            x.PushCall(activation, line);
+            if (x.Loop() == RunOutcome.Suspended)
+                throw new SimulationRuntimeException(
+                    $"a function cannot wait (\"{activation.Body.Definition.Name}\")", x.SuspendedOn!.SourceLine);
+            return x._returned;
+        }
+        catch { x.Unwind(); throw; }
+        finally { t_depth = saved; }
+    }
+
+    private RunOutcome Loop()
+    {
+        _returned = null;
+        while (_frames.Count > 0)
+        {
+            var frame = _frames.Peek();
+            if (frame.Pc >= frame.Body.Count)
+            {
+                if (!frame.Again()) Pop();
+                continue;
+            }
+            var flow = frame.Body[frame.Pc++].Execute(this);
+            switch (flow.Kind)
+            {
+                case FlowKind.Suspend:
+                    SuspendedOn = flow.Wait;
+                    return RunOutcome.Suspended;
+                case FlowKind.Exit:
+                    Targeted(flow.Label);
+                    _frames.Pop(); // the loop itself
+                    break;
+                case FlowKind.NextIteration:
+                    var loop = Targeted(flow.Label);
+                    loop.Pc = loop.Body.Count; // its end: the next iteration
+                    break;
+                case FlowKind.Return:
+                    if (ReturnFromCall()) { _returned = flow.Value; return RunOutcome.Completed; }
+                    break;
+            }
+        }
+        return RunOutcome.Completed;
+    }
+
+    /// <summary>Pops the frames above the loop <paramref name="label"/> names (the innermost one when null) and returns it.</summary>
+    private LoopFrame Targeted(string? label)
+    {
+        while (_frames.Count > 0 && _frames.Peek() is not CallFrame)
+        {
+            if (_frames.Peek() is LoopFrame loop && (string.IsNullOrEmpty(label) || string.Equals(label, loop.Loop.Label, StringComparison.OrdinalIgnoreCase)))
+                return loop;
+            _frames.Pop();
+        }
+        throw new InvalidOperationException($"exit/next outside its loop \"{label}\""); // the parser checks the enclosing loop
+    }
+
+    /// <summary>Ends the innermost call (popping what is above it); true when it was the run's first frame (a function's result).</summary>
+    private bool ReturnFromCall()
+    {
+        while (_frames.Count > 0)
+            if (Pop() is CallFrame) return _frames.Count == 0;
+        return true;
+    }
+
+    private Frame Pop()
+    {
+        var frame = _frames.Pop();
+        if (frame is CallFrame call)
+        {
+            t_depth--;
+            call.Activation.Leave(call.Line); // back to the caller's cells, copy-out
+        }
+        return frame;
+    }
+
+    /// <summary>An error left the run: every call on the stack goes back to its caller's cells.</summary>
+    private void Unwind()
+    {
+        while (_frames.Count > 0)
+            if (_frames.Pop() is CallFrame call)
+                call.Activation.Unbind();
+    }
+}

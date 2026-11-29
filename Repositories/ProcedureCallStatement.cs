@@ -21,8 +21,8 @@ namespace Interpreter.Repositories;
 /// <see cref="SubprogramBody"/> — compiled once per shape — with a fresh
 /// <see cref="Activation"/> (v3.2.2): no text is substituted or re-parsed, a signal formal is
 /// its actual signal, a variable formal a copy (copied back for <c>out</c>/<c>inout</c>).
-/// The engine runs the body (resumable after a <c>wait</c>, or scheduled in a process with a
-/// sensitivity list); <see cref="ExecuteAsync"/> runs it immediately (from a function body).
+/// <see cref="Activate"/> binds a call; the executor runs the body (<see cref="Ir.IrCall"/>),
+/// resumable after a <c>wait</c>.
 /// </summary>
 public class ProcedureCallStatement : ISControl
 {
@@ -66,16 +66,6 @@ public class ProcedureCallStatement : ISControl
     {
         _variables = variables;
         _streamer = streamer;
-    }
-
-    /// <summary>
-    /// Runs the procedure now, writing immediately (a call in a function body). A procedure
-    /// without a body does nothing.
-    /// </summary>
-    public Task ExecuteAsync()
-    {
-        if (Activate() is { } call) call.Run(call.Body.RunSync, _line);
-        return Task.CompletedTask;
     }
 
     /// <summary>1-based source line of the call (0 = unknown).</summary>

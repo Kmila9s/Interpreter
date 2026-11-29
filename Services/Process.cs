@@ -45,76 +45,24 @@ public partial class Process : ISControl
     public string? Label { get; init; }
 
     /// <summary>
-    /// F-G-13 MVP (2026-07-18): program counter for the wait-scheduled
-    /// process runner. Points to the next <see cref="Tasks"/> index to
-    /// execute when the process resumes. 0 before the first run, advanced
-    /// past each <c>WaitForStatement</c> when it yields.
-    /// </summary>
-    public int Pc { get; set; } = 0;
-
-    /// <summary>
     /// F-G-13 MVP: true when this process's body contains any
     /// <see cref="Interpreter.Repositories.WaitForStatement"/>. Set during
-    /// <see cref="SyntetizeBehaviour(CancellationToken)"/>. The engine uses this to decide
-    /// whether the process is time-driven (F-G-13 path) or
-    /// sensitivity-driven (legacy path via
-    /// <see cref="ProcessScheduler"/>).
+    /// <see cref="SyntetizeBehaviour(CancellationToken)"/>. Its IR form is then wait-driven
+    /// (<see cref="Ir.IrSensitivityKind.Wait"/>) instead of sensitivity-driven.
     /// </summary>
     public bool HasWait { get; private set; } = false;
-
-    /// <summary>The <c>wait on/until</c> the process is blocked on (cancelled when its timeout fires first).</summary>
-    internal Interpreter.Repositories.WaitForStatement? ConditionWait { get; set; }
-
-    /// <summary>
-    /// The signals <see cref="ConditionWait"/> is registered under, unwrapped when it was
-    /// registered (a signal formal of a subprogram is its actual signal, v3.2.2).
-    /// </summary>
-    internal List<Variable> ConditionKeys { get; set; } = [];
-
-    /// <summary>The tick of the pending timeout of <c>wait … for</c> (cancelled when the condition fires first).</summary>
-    internal ulong? TimeoutTick { get; set; }
 
     /// <summary>1-based source line of the <c>process</c> keyword (0 for an equivalent process).</summary>
     public int SourceLine { get; private set; }
 
-    /// <summary>True when the process was written with a sensitivity list (<c>process (…)</c>, also <c>process (all)</c>).</summary>
-    public bool HasSensitivityList { get; private set; }
+    /// <summary>Written with a sensitivity list (<c>process (…)</c>, also <c>process (all)</c>).</summary>
+    private bool _hasSensitivityList;
 
     /// <summary>True for the equivalent process of a concurrent statement (assertion, procedure call).</summary>
     public bool IsEquivalent { get; private set; }
 
     /// <summary>True for VHDL-2008 <c>process (all)</c>: sensitive to every signal its statement part reads (<see cref="SensitiveList"/> is filled from it).</summary>
     internal bool SensitiveToAll { get; private set; }
-
-    /// <summary>
-    /// F-G-13d (Phase 2, 2026-07-22): tracks whether the process has
-    /// yielded (via any wait) since the last time it started iterating
-    /// from <c>Pc = 0</c>. Used by
-    /// <c>DeltaCycleEngine.ExecuteProcessSegmentAsync</c> to decide whether
-    /// an implicit loop-back is safe: <c>HasWait &amp;&amp; YieldedSinceLoopStart</c>
-    /// means the last body pass advanced time, so we can re-enter safely.
-    /// If the pass fell off end without yielding, we terminate to prevent
-    /// a spin-loop.
-    /// </summary>
-    public bool YieldedSinceLoopStart { get; set; } = false;
-
-    /// <summary>
-    /// F-G-13 MVP: true when the process has hit a terminal wait (bare
-    /// <c>wait;</c> or unsupported <c>wait on</c>) — the engine should
-    /// NOT schedule any further resumes.
-    /// </summary>
-    public bool IsTerminated { get; set; } = false;
-
-    /// <summary>
-    /// F-G-13c (Session 23, 2026-07-18): stack of loop-iteration frames
-    /// captured when a <c>wait</c> fires inside a for/while/simple loop
-    /// body. On resume, the engine's segment runner pops these frames
-    /// (deepest first) via the resumable loop executors so iteration
-    /// continues from the statement after the wait.
-    /// Empty stack means "not currently paused inside a loop" — resume
-    /// falls through to the normal top-level <see cref="Pc"/> walk.
-    /// </summary>
-    public Stack<Interpreter.Models.IProcessFrame> Frames { get; } = new();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="Process"/> class.
@@ -148,52 +96,6 @@ public partial class Process : ISControl
         process.SensitiveList.UnionWith(ImplicitSensitivity.SignalsIn(reads, scope));
         process.IsEquivalent = true;
         return process;
-    }
-
-    /// <summary>
-    /// Executes the process asynchronously.
-    /// </summary>
-    /// <returns>A task representing the asynchronous operation.</returns>
-    public async Task ExecuteAsync()
-    {
-        Executer executer = new(Tasks);
-        await executer.ExecuteAsync();
-    }
-
-    /// <summary>
-    /// Executes the process with signal scheduling for delta cycle semantics.
-    /// Signal assignments are scheduled instead of applied immediately.
-    /// </summary>
-    /// <param name="scheduler">The signal scheduler to use for updates.</param>
-    /// <returns>A task representing the asynchronous operation.</returns>
-    public async Task ExecuteWithSchedulerAsync(SignalScheduler scheduler)
-    {
-        // Create scheduled versions of operations
-        var scheduledTasks = new List<object>();
-        foreach (var task in Tasks)
-        {
-            if (task is Operation op)
-            {
-                scheduledTasks.Add(new ScheduledOperation(op, scheduler));
-            }
-            else
-            {
-                scheduledTasks.Add(task);
-            }
-        }
-
-        Executer executer = new(scheduledTasks);
-        await executer.ExecuteAsync();
-    }
-
-    /// <summary>
-    /// Checks if this process is sensitive to any of the changed signals.
-    /// </summary>
-    /// <param name="changedSignals">The set of signals that changed.</param>
-    /// <returns>True if the process should be re-executed.</returns>
-    public bool IsSensitiveTo(HashSet<Variable> changedSignals)
-    {
-        return SensitiveList.Overlaps(changedSignals);
     }
 
     /// <summary>
@@ -242,6 +144,10 @@ public partial class Process : ISControl
         // its full body once at t=0 with the waits behaving as zero-delay
         // yields — no time actually advanced.
         HasWait = ContainsNestedWait(Tasks);
+        // A process with a sensitivity list cannot wait, nor call a procedure that does
+        // (LRM 11.3; GHDL: "process must not contain wait statement") — G118.
+        if (HasWait && _hasSensitivityList)
+            throw new ParserException("a process with a sensitivity list cannot contain a wait statement (nor call a procedure that waits)", SourceLine, 0);
         progress.ReportPhase(1f, $"Process complete ({Tasks.Count} tasks)", ProcessingPhase.ParsingProcess);
     }
 
@@ -341,7 +247,7 @@ public partial class Process : ISControl
         if (_streamer.Current?.Value == "(")
         {
             _streamer.Expect(PARENTHESIS);
-            HasSensitivityList = true;
+            _hasSensitivityList = true;
             if (string.Equals(_streamer.Current?.Value, "all", StringComparison.OrdinalIgnoreCase))
             {
                 SensitiveToAll = true;   // VHDL-2008: filled from the statement part

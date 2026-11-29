@@ -8,7 +8,7 @@ namespace Interpreter.Repositories;
 /// successfully at the current time.
 /// </summary>
 /// <param name="procedure"><c>stop</c> or <c>finish</c> (for the end message).</param>
-public sealed class EndSimulationStatement(string procedure) : ISControl
+public sealed class EndSimulationStatement(string procedure) : ISControl, ISimpleStatement
 {
     /// <summary>The called procedure (<c>stop</c> or <c>finish</c>).</summary>
     public string Procedure { get; } = procedure;
@@ -17,6 +17,6 @@ public sealed class EndSimulationStatement(string procedure) : ISControl
     public void Syntetize() { }
 
     /// <inheritdoc/>
-    public Task ExecuteAsync() =>
+    public void Run() =>
         throw new SimulationEndException(false, Procedure == "stop" ? "simulation stopped" : "simulation finished");
 }

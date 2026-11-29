@@ -14,6 +14,8 @@ The simulation core of Kmila: a delta-cycle engine with signal drivers and IEEE 
 
 The engine runs a language-neutral design (`Interpreter.Ir`: `IrDesign`, `IrSignal`, `IrProcess`) that each HDL front-end lowers its parse tree to; `Ir.Vhdl.VhdlDesignAdapter` is the VHDL one. Every expression, time expression, case choice and report message is compiled once (`IrExpr`, `TimeExpr`, `CompiledChoice`, `ReportMessage`): nothing is parsed while simulating. Functions and procedures run their body, compiled once, in a fresh activation per call (copy-in/out, signal formals as the actual signal, recursion).
 
+Every process, concurrent statement and subprogram body is a list of IR statements (`IrStatement`) run by one executor (`Services.Execution.Executor`) over a frame stack: a `wait` suspends it and the process resumes where it was, with control flow (`exit`, `next`, `return`) as values rather than exceptions. Time is exact in femtoseconds, keyed by `SimTime` (instant, delta); there is no simulation tick. The engine's tables (drivers, history, attributes, wake-ups) are keyed by `IrSignal`, and writes from outside the design (clocks, stimuli, interactive inputs) go through `DeltaCycleEngine.Deposit`.
+
 <p align="center"><img src="docs/assets/screenshot.png" alt="" width="90%"></p>
 
 ## Quick start
@@ -45,7 +47,6 @@ flowchart LR
   kmila-->librarycompiler
   debugger-->interpreter
   interpreter-->parser
-  interpreter-->timemachine
   interpreter-->librarycompiler
   librarycompiler-->parser
   practicevalidator-->kmila

@@ -30,8 +30,10 @@ public enum IrProcessOrigin
 /// <summary>
 /// One concurrent unit of a design — a written process or the equivalent process of a
 /// concurrent statement — in the order the design declares it, with any generate already
-/// unrolled. Its statements are not part of the IR yet (v3.2.2/v3.2.3): until then
-/// <see cref="Body"/> is the parsed statement the engine runs.
+/// unrolled, with its statements in the IR (v3.2.3): the engine runs <see cref="Body"/>
+/// through its one executor. A process with a sensitivity list — and the equivalent process
+/// of a concurrent statement — is its body followed by an implicit <c>wait on</c> its
+/// <see cref="Sensitivity"/> (LRM 11.3): the engine runs it whenever an event wakes it.
 /// </summary>
 public sealed class IrProcess
 {
@@ -56,6 +58,6 @@ public sealed class IrProcess
     /// <summary>Its local variables (and constants).</summary>
     public IReadOnlyList<IrSignal> Variables { get; init; } = [];
 
-    /// <summary>The parsed statement the engine runs (transitional: replaced by IR statements in v3.2.2/v3.2.3).</summary>
-    internal object Body { get; init; } = null!;
+    /// <summary>Its statements.</summary>
+    public required IReadOnlyList<IrStatement> Body { get; init; }
 }

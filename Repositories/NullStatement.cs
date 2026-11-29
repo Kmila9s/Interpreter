@@ -23,7 +23,7 @@ namespace Interpreter.Repositories;
 /// Does nothing. Returns immediately with no side effects.
 /// </para>
 /// </remarks>
-public class NullStatement : ISControl
+public class NullStatement : ISControl, ISimpleStatement
 {
     /// <summary>The token stream used for parsing the null statement, or null if constructed without one.</summary>
     private readonly TokenStream? _streamer;
@@ -45,15 +45,8 @@ public class NullStatement : ISControl
         _streamer = streamer;
     }
 
-    /// <summary>
-    /// Executes the null statement asynchronously.
-    /// </summary>
-    /// <returns>A completed task (no-op).</returns>
-    public Task ExecuteAsync()
-    {
-        // No operation - intentionally empty
-        return Task.CompletedTask;
-    }
+    /// <summary>Does nothing (the statement exists to fill a branch).</summary>
+    public void Run() { }
 
     /// <summary>
     /// Synthesizes the null statement from the token stream.

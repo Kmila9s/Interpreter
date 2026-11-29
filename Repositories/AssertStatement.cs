@@ -32,7 +32,7 @@ namespace Interpreter.Repositories;
 /// Its message is a <see cref="ReportMessage"/>, compiled once like a
 /// <c>report</c>'s (<c>to_string(sig(slice))</c>, <c>'image</c>, identifiers).
 /// </summary>
-public sealed class AssertStatement : ISControl
+public sealed class AssertStatement : ISControl, ISimpleStatement
 {
     private readonly HashSet<Variable> _variables;
     /// <summary>1-based source line of the statement (errors in its condition report it).</summary>
@@ -115,8 +115,7 @@ public sealed class AssertStatement : ISControl
     }
 
     /// <summary>Evaluates the condition and emits an assertion violation report when it does not hold.</summary>
-    /// <returns>A completed task.</returns>
-    public Task ExecuteAsync()
+    public void Run()
     {
         bool conditionHolds;
         try
@@ -134,13 +133,12 @@ public sealed class AssertStatement : ISControl
             conditionHolds = false;
         }
 
-        if (conditionHolds) return Task.CompletedTask;
+        if (conditionHolds) return;
 
         var msg = _message?.Render() ?? "Assertion violation";
         ReportBus.Instance.Emit($"[assert-{Severity}] {msg}");
         // `severity failure` ends the simulation with an error (GHDL: "simulation failed").
         if (Severity == "failure") throw new SimulationEndException(true, msg);
-        return Task.CompletedTask;
     }
 
 

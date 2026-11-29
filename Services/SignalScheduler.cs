@@ -33,7 +33,8 @@ public class SignalScheduler
     /// <summary>A pending transaction of one driver.</summary>
     private sealed class Transaction
     {
-        public ulong Tick;
+        /// <summary>The instant it matures at, in femtoseconds.</summary>
+        public ulong AtFs;
         /// <summary>True when due in the next delta (zero delay, or matured).</summary>
         public bool Now;
         public (int Start, int Width)? Span;
@@ -68,15 +69,15 @@ public class SignalScheduler
     /// <summary>Owner of the stimulus driving an <c>inout</c> port of the top from outside the design.</summary>
     public static readonly object ExternalOwner = new();
 
-    private readonly Dictionary<Variable, SignalDrivers> _signals = [];
+    // By the object that holds the value (one per signal of the run), never by name.
+    private readonly Dictionary<Variable, SignalDrivers> _signals = new(ReferenceEqualityComparer.Instance);
     private readonly List<SignalDrivers> _active = [];
     private readonly HashSet<SignalDrivers> _activeSet = new(ReferenceEqualityComparer.Instance);
     private readonly SortedDictionary<ulong, List<SignalDrivers>> _future = [];
     private readonly object _lock = new();
     private long _seq;
     private int _pendingNow;
-    private ulong _currentTick;
-    private long _tickFs = PhysicalTime.DefaultTickFs;
+    private ulong _nowFs;
 
     /// <summary>
     /// The process or concurrent statement whose assignments are being executed:
@@ -100,18 +101,8 @@ public class SignalScheduler
         public void Dispose() => scheduler.CurrentOwner = previous;
     }
 
-    /// <summary>
-    /// Length of a tick in femtoseconds, used to convert delays into future ticks
-    /// (minimum 1 fs).
-    /// </summary>
-    public long TickFs
-    {
-        get { lock (_lock) return _tickFs; }
-        set { lock (_lock) _tickFs = Math.Max(1, value); }
-    }
-
-    private readonly Dictionary<Variable, int> _changedScratch = [];
-    private readonly Dictionary<Variable, object?> _oldValuesScratch = [];
+    private readonly Dictionary<Variable, int> _changedScratch = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Variable, object?> _oldValuesScratch = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
     /// Schedules <paramref name="newValue"/> for the next delta (a zero-delay,
@@ -147,7 +138,7 @@ public class SignalScheduler
                 var t = new Transaction
                 {
                     Now = e.AfterFs <= 0,
-                    Tick = e.AfterFs <= 0 ? _currentTick : _currentTick + DelayTicks(e.AfterFs),
+                    AtFs = e.AfterFs <= 0 ? _nowFs : _nowFs + (ulong)e.AfterFs,
                     Span = span,
                     Value = e.Value,
                     Line = sourceLine,
@@ -162,7 +153,7 @@ public class SignalScheduler
                 }
                 else
                 {
-                    if (!_future.TryGetValue(t.Tick, out var list)) _future[t.Tick] = list = [];
+                    if (!_future.TryGetValue(t.AtFs, out var list)) _future[t.AtFs] = list = [];
                     list.Add(signal);
                 }
             }
@@ -187,10 +178,6 @@ public class SignalScheduler
             target.Value = Resolved(signal);
         }
     }
-
-    /// <summary>Delay in ticks of <paramref name="delayFs"/>, rounded up and at least <paramref name="min"/> (the one fs → tick conversion of delays).</summary>
-    internal ulong DelayTicks(long delayFs, long min = 1) =>
-        (ulong)Math.Max(min, (delayFs + _tickFs - 1) / _tickFs);
 
     private SignalDrivers SignalOf(Variable target)
     {
@@ -251,12 +238,12 @@ public class SignalScheduler
             w.RemoveAt(i);
         }
         if (mechanism != DelayMechanism.Inertial || t.Now) return;
-        ulong windowStart = rejectFs <= 0 ? t.Tick : t.Tick - Math.Min(t.Tick, DelayTicks(rejectFs, min: 0));
+        ulong windowStart = rejectFs <= 0 ? t.AtFs : t.AtFs - Math.Min(t.AtFs, (ulong)rejectFs);
         bool keep = true;
         for (int i = w.Count - 1; i >= 0; i--)
         {
             var o = w[i];
-            if (o.Now || o.Tick < windowStart || !Within(o.Span, t.Span)) continue;
+            if (o.Now || o.AtFs < windowStart || !Within(o.Span, t.Span)) continue;
             if (keep && Equals(o.Value, t.Value)) continue;
             keep = false;
             w.RemoveAt(i);
@@ -265,7 +252,7 @@ public class SignalScheduler
 
     /// <summary>True when <paramref name="o"/> happens strictly before <paramref name="t"/>.</summary>
     private static bool Before(Transaction o, Transaction t) =>
-        !t.Now && (o.Now || o.Tick < t.Tick);
+        !t.Now && (o.Now || o.AtFs < t.AtFs);
 
     /// <summary>True when part <paramref name="inner"/> lies inside part <paramref name="outer"/> (null = whole).</summary>
     private static bool Within((int Start, int Width)? inner, (int Start, int Width)? outer) =>
@@ -375,25 +362,25 @@ public class SignalScheduler
     }
 
     /// <summary>
-    /// Enters tick <paramref name="newTick"/>: the transactions due at or before
+    /// Enters the instant <paramref name="nowFs"/>: the transactions due at or before
     /// it mature and are committed by the next <see cref="ApplyCurrentUpdatesWithLinesAndOldValues"/>
     /// — before any process resumes at this time, so a process woken now reads them.
     /// </summary>
-    public void AdvanceTime(ulong newTick)
+    public void AdvanceTime(ulong nowFs)
     {
         lock (_lock)
         {
-            _currentTick = newTick;
+            _nowFs = nowFs;
             while (_future.Count > 0)
             {
                 var first = _future.First();
-                if (first.Key > newTick) break;
+                if (first.Key > nowFs) break;
                 foreach (var signal in first.Value)
                 {
                     bool any = false;
                     foreach (var driver in signal.Drivers)
                         foreach (var t in driver.Waveform)
-                            if (!t.Now && t.Tick <= newTick) { t.Now = true; _pendingNow++; any = true; }
+                            if (!t.Now && t.AtFs <= nowFs) { t.Now = true; _pendingNow++; any = true; }
                     if (any) Activate(signal);
                 }
                 _future.Remove(first.Key);
@@ -419,8 +406,8 @@ public class SignalScheduler
         get { lock (_lock) return _pendingNow; }
     }
 
-    /// <summary>The next tick at which a transaction is scheduled, or null.</summary>
-    public ulong? NextScheduledTick
+    /// <summary>The next instant (fs) at which a transaction is scheduled, or null.</summary>
+    public ulong? NextScheduledFs
     {
         get { lock (_lock) return _future.Count > 0 ? _future.Keys.First() : null; }
     }

@@ -14,6 +14,8 @@ El núcleo de simulación de Kmila: un motor por ciclos delta con drivers y reso
 
 El motor ejecuta un diseño neutral respecto al lenguaje (`Interpreter.Ir`: `IrDesign`, `IrSignal`, `IrProcess`) al que cada front-end de HDL baja su árbol de análisis; `Ir.Vhdl.VhdlDesignAdapter` es el de VHDL. Cada expresión, expresión de tiempo, elección de `case` y mensaje de `report` se compila una sola vez (`IrExpr`, `TimeExpr`, `CompiledChoice`, `ReportMessage`): nada se parsea mientras se simula. Funciones y procedimientos ejecutan su cuerpo, compilado una vez, en una activación nueva por llamada (copia de entrada y salida, formales señal como la señal actual, recursión).
 
+Cada proceso, sentencia concurrente y cuerpo de subprograma es una lista de sentencias del IR (`IrStatement`) que ejecuta un solo ejecutor (`Services.Execution.Executor`) sobre una pila de marcos: un `wait` lo suspende y el proceso sigue donde estaba, y el control de flujo (`exit`, `next`, `return`) son valores, no excepciones. El tiempo es exacto en femtosegundos, con la clave `SimTime` (instante, delta); no hay tick de simulación. Las tablas del motor (drivers, historia, atributos, despertares) van por `IrSignal`, y las escrituras desde fuera del diseño (relojes, estímulos, entradas interactivas) pasan por `DeltaCycleEngine.Deposit`.
+
 <p align="center"><img src="docs/assets/screenshot.png" alt="" width="90%"></p>
 
 ## Inicio rápido
@@ -45,7 +47,6 @@ flowchart LR
   kmila-->librarycompiler
   debugger-->interpreter
   interpreter-->parser
-  interpreter-->timemachine
   interpreter-->librarycompiler
   librarycompiler-->parser
   practicevalidator-->kmila

@@ -191,16 +191,6 @@ public class CaseStructure : ISControl
     }
 
     /// <summary>
-    /// Executes the case structure asynchronously.
-    /// </summary>
-    public async Task ExecuteAsync()
-    {
-        if (SelectorValue() is not { } selectorValue) return;
-        int picked = SelectBranch(selectorValue);
-        if (picked >= 0) await new Executer(Branches[picked].Tasks).ExecuteAsync();
-    }
-
-    /// <summary>
     /// The selector's value now, without quotes: an expression selector evaluated, a sliced
     /// selector's slice (range-aware); null when the case has no selector it can read.
     /// </summary>
@@ -240,7 +230,7 @@ public class CaseStructure : ISControl
         // `case?` into two tokens (`case` + `?`) because `?` is a special
         // char. Consume the optional `?` here, again after `is`, and again
         // after the closing `end case`. IsMatching gates the wildcard
-        // semantics in ExecuteAsync.
+        // semantics in the selection.
         if (_streamer.Current?.Value == "?")
         {
             IsMatching = true;

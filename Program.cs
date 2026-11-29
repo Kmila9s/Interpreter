@@ -321,13 +321,12 @@ class Program
 
             // The design in its neutral form; its objects are what the run settles and traces.
             var design = Interpreter.Ir.Vhdl.VhdlDesignAdapter.From(entity);
-            var allSignals = design.Binding.Objects;
 
             // This developer runner has no stimulus: inputs start at 0 (didactic policy).
-            InitialValueSeeder.Apply(InitialValuePolicy.Didactic, InitialValueSeeder.ObjectsOf(design), new HashSet<Variable>());
+            InitialValueSeeder.Seed(design, InitialValuePolicy.Didactic, [], []);
             Console.WriteLine("Setting up input signals:");
             foreach (var input in design.Ports.Where(p => p.PortMode == Interpreter.Ir.IrPortMode.In))
-                Console.WriteLine($"  {input.Name} = {design.Binding.Cell(input).Value}");
+                Console.WriteLine($"  {input.Name} = {design.Store.Cell(input).Value}");
             Console.WriteLine();
 
             // Create delta cycle engine
@@ -337,31 +336,29 @@ class Program
             Console.WriteLine("Running simulation...");
 
             // Find clock signal
-            var clk = allSignals.FirstOrDefault(s =>
+            var clk = design.Objects.FirstOrDefault(s =>
                 s.Name.Equals("clk", StringComparison.OrdinalIgnoreCase) ||
                 s.Name.Equals("clock", StringComparison.OrdinalIgnoreCase));
 
-            // Run simulation for specified cycles. NOTE: use `is not null`
-            // (pattern match) — Variable's overloaded `operator !=(Variable, string)`
-            // wrongly returns true when both operands are null because of an
-            // implicit string-conversion path picked up by overload resolution.
+            // Each half cycle lasts 10 ns.
+            const ulong StepFs = 10 * (ulong)Interpreter.Models.PhysicalTime.FsPerNs;
             for (int cycle = 0; cycle < cycles; cycle++)
             {
                 if (clk is not null)
                 {
                     // Rising edge
-                    clk.Value = "1";
-                    engine.AdvanceTime((ulong)(cycle * 2));
+                    engine.AdvanceTime((ulong)(cycle * 2) * StepFs);
+                    engine.Deposit(clk, "1");
                     await engine.RunTimeStepAsync();
 
                     // Falling edge
-                    clk.Value = "0";
-                    engine.AdvanceTime((ulong)(cycle * 2 + 1));
+                    engine.AdvanceTime((ulong)(cycle * 2 + 1) * StepFs);
+                    engine.Deposit(clk, "0");
                     await engine.RunTimeStepAsync();
                 }
                 else
                 {
-                    engine.AdvanceTime((ulong)cycle);
+                    engine.AdvanceTime((ulong)cycle * StepFs);
                     await engine.RunTimeStepAsync();
                 }
 
@@ -375,7 +372,7 @@ class Program
 
             // Export to VCD
             Console.WriteLine($"\nExporting waveform to: {vcdOutput}");
-            engine.History.SaveToVcd(vcdOutput, entity.Name, engine.TickFs);
+            engine.History.SaveToVcd(vcdOutput, entity.Name);
 
             Console.WriteLine("Simulation complete!");
             Console.WriteLine($"\nTo view waveforms:");
@@ -383,9 +380,9 @@ class Program
 
             // Print summary of final signal values
             Console.WriteLine("\n=== Final Signal Values ===");
-            foreach (var signal in allSignals.OrderBy(s => s.Name))
+            foreach (var signal in design.Objects.OrderBy(s => s.Name))
             {
-                Console.WriteLine($"  {signal.Name} = {signal.Value}");
+                Console.WriteLine($"  {signal.Name} = {engine.Read(signal)}");
             }
 
             engine.Dispose();

@@ -228,7 +228,7 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
         // operands together: `'0' & unsigned(a)` widens an N-bit vector
         // by 1 bit, `r(6 downto 0) & din` shifts a register left, etc.
         // The result is always a STD_LOGIC_VECTOR-shaped bit string;
-        // the wrapping caller (Operation.Execute / ScheduledOperation.Execute)
+        // the wrapping caller (Operation.Execute / Operation.Assign)
         // is responsible for retagging the resulting Variable's Type to
         // STD_LOGIC_VECTOR — see the OperatorName == "&" branch there.
         if (string.Equals(OperatorName, "&", StringComparison.Ordinal))

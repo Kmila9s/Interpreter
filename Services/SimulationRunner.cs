@@ -4,19 +4,18 @@ using Parser.Models;
 namespace Interpreter.Services;
 
 /// <summary>
-/// Drives <see cref="DeltaCycleEngine"/> through a run, event by event: instead of
-/// visiting every tick <c>0..TotalTicks</c> it jumps straight to the next tick where
+/// Drives <see cref="DeltaCycleEngine"/> through a run, event by event: time is an exact
+/// number of femtoseconds, and the run jumps straight to the next instant where
 /// something can happen — the next clock edge, the next stimulus, the next scheduled
-/// signal update (<see cref="SignalScheduler.NextScheduledTick"/>) or the next timed
-/// process wake (<see cref="DeltaCycleEngine.NextProcessWakeTick"/>).
+/// signal update (<see cref="SignalScheduler.NextScheduledFs"/>) or the next timed
+/// process wake (<see cref="DeltaCycleEngine.NextProcessWakeFs"/>).
 ///
-/// <para>Skipping an idle tick changes nothing observable: both engine queues drain
-/// everything due at <c>&lt;= currentTick</c> (<see cref="SignalScheduler.AdvanceTime"/>
-/// and the process-wake drain), an idle tick produces no delta, no history entry and
+/// <para>Skipping an idle instant changes nothing observable: both engine queues drain
+/// everything due at or before the current instant (<see cref="SignalScheduler.AdvanceTime"/>
+/// and the process-wake drain), an idle instant produces no delta, no history entry and
 /// no signal change, and the attribute state (<c>'stable(T)</c>, <c>'last_value</c>,
 /// <c>'event</c>) is timestamp-based, not visit-count based. So the run costs the
-/// number of events, not the length of the window — which also lets the tick (a whole
-/// number of femtoseconds) be as fine as the design's delays need (G103).</para>
+/// number of events, not the length of the window (v3.2.3: no tick to round to).</para>
 /// </summary>
 public class SimulationRunner : IDisposable
 {
@@ -35,11 +34,8 @@ public class SimulationRunner : IDisposable
     /// <summary>Whether the simulation is currently paused.</summary>
     public bool IsPaused => _isPaused;
 
-    /// <summary>
-    /// Diagnostic: how many ticks were actually visited in the last run. Compared
-    /// against <c>config.TotalTicks</c> it shows how much idle time was skipped.
-    /// </summary>
-    public int VisitedTicks { get; private set; }
+    /// <summary>Diagnostic: how many instants were actually visited in the last run.</summary>
+    public int VisitedInstants { get; private set; }
 
     /// <summary>Fired when progress changes (0.0 to 100.0).</summary>
     public event Action<double>? OnProgressChanged;
@@ -79,16 +75,17 @@ public class SimulationRunner : IDisposable
     }
 
     /// <summary>
-    /// Seals the trace at the last simulated tick — the end of the window
-    /// (<paramref name="totalTicks"/>, simulated: the window is <c>0..totalTicks</c>
-    /// inclusive, as GHDL's <c>--stop-time</c>), or the tick where the design ended the
+    /// Seals the trace at the last simulated instant — the end of the window
+    /// (<paramref name="durationFs"/>, simulated: the window is <c>0..durationFs</c>
+    /// inclusive, as GHDL's <c>--stop-time</c>), or the instant where the design ended the
     /// run (<c>std.env.stop</c>/<c>finish</c>, <c>severity failure</c>) — so the trace
     /// spans the whole run even for a stable design. Returns the error of a
     /// <c>severity failure</c> end, else null.
     /// </summary>
-    private static string? SealRun(DeltaCycleEngine engine, IEnumerable<Variable> allSignals, ulong totalTicks, ulong? endTick)
+    private static string? SealRun(DeltaCycleEngine engine, Ir.IrDesign design, ulong durationFs, ulong? endFs)
     {
-        engine.History.RecordChanges(allSignals, (long)(endTick ?? totalTicks) * 1000);
+        var at = new SimTime(endFs ?? durationFs, 0);
+        foreach (var signal in design.Objects) engine.History.RecordChange(signal, at, engine.Read(signal)!);
         return engine.EndRequest is { Failed: true } failure ? $"severity failure: {failure.Message}" : null;
     }
 
@@ -116,52 +113,35 @@ public class SimulationRunner : IDisposable
         try
         {
             var design = config.Design;
-            var allSignals = design.Binding.Objects;
-            // The objects that hold the driven ports' values during the run.
-            var clocks = config.Clocks.Select(c => (Cell: design.Binding.Cell(c.Signal), c.HalfPeriodTicks)).ToList();
-            var stimuliByTick = config.Stimuli
-                .GroupBy(s => s.Tick)
-                .ToDictionary(g => g.Key, g => g.Select(s => s.Bind(design)).ToList());
+            var stimuliAt = config.Stimuli
+                .GroupBy(s => s.AtFs)
+                .ToDictionary(g => g.Key, g => g.ToList());
 
             InitialValueSeeder.Prepare(config);
 
-            // Register signals before applying clock initial states / tick-0 stimuli, so
-            // the U→initial transition is seen (rising_edge(clk) at tick 0, bug #15).
-            _engine = new DeltaCycleEngine { TickFs = config.TickFs };
+            // Register signals before applying clock initial states / time-0 stimuli, so
+            // the U→initial transition is seen (rising_edge(clk) at time 0, bug #15).
+            _engine = new DeltaCycleEngine();
             _engine.Initialize(design);
 
             // The runner's cancel also breaks a long delta-cycle loop inside the engine.
             _cts.Token.Register(() => _engine?.Stop());
 
-            // Clock initial states (observed as a real transition).
-            foreach (var clk in config.Clocks)
-            {
-                design.Binding.Cell(clk.Signal).Value = clk.InitialHigh ? "1" : "0";
-            }
-
-            foreach (var stim in stimuliByTick.GetValueOrDefault(0UL) ?? [])
-            {
-                stim.Apply(_engine?.SignalScheduler);
-            }
-
             OnEngineReady?.Invoke(_engine);
 
-            var totalTicks = config.TotalTicks;
+            var durationFs = config.DurationFs;
             double lastReportedPercent = -1;
 
-            // Distinct stimulus ticks in ascending order, walked by a forward pointer
-            // since the visited tick only ever increases.
-            var stimTicks = stimuliByTick.Keys.OrderBy(t => t).ToList();
+            // Distinct stimulus instants in ascending order, walked by a forward pointer
+            // since the visited instant only ever increases.
+            var stimInstants = stimuliAt.Keys.OrderBy(t => t).ToList();
             int stimIdx = 0;
 
-            // Tick 0 is always visited (initial process wakes and combinational
+            // Instant 0 is always visited (initial process wakes and combinational
             // settling live there); then the loop jumps from event to event.
-            VisitedTicks = 0;
-            ulong? endTick = null;
-            // Signals written directly in a tick (clocks, stimuli) bypass the
-            // scheduler, so they are recorded in the history here.
-            var directlyChanged = new HashSet<Variable>();
-            for (ulong tick = 0; tick <= totalTicks; )
+            VisitedInstants = 0;
+            ulong? endFs = null;
+            for (ulong now = 0; now <= durationFs; )
             {
                 if (_cts.IsCancellationRequested)
                 {
@@ -180,41 +160,24 @@ public class SimulationRunner : IDisposable
                     }
                 }
 
-                directlyChanged.Clear();
-
-                foreach (var (cell, halfPeriodTicks) in clocks)
+                // Clocks (their initial level at time 0, then an edge every half period)
+                // and stimuli are written from outside the design at this instant.
+                _engine.AdvanceTime(now);
+                foreach (var clk in config.Clocks)
                 {
-                    if (tick > 0 && halfPeriodTicks > 0 && tick % halfPeriodTicks == 0)
-                    {
-                        cell.Value = cell.Value?.ToString() == "1" ? "0" : "1";
-                        directlyChanged.Add(cell);
-                    }
-                    else if (tick == 0)
-                    {
-                        directlyChanged.Add(cell); // its initial level, set before the loop
-                    }
+                    if (now == 0)
+                        _engine.Deposit(clk.Signal, clk.InitialHigh ? "1" : "0");
+                    else if (clk.HalfPeriodFs > 0 && now % clk.HalfPeriodFs == 0)
+                        _engine.ToggleClock(clk.Signal);
                 }
+                foreach (var stim in stimuliAt.GetValueOrDefault(now) ?? [])
+                    _engine.Deposit(stim.Signal, stim.Value, stim.Part);
 
-                if (stimuliByTick.TryGetValue(tick, out var events))
-                {
-                    foreach (var stim in events)
-                    {
-                        stim.Apply(_engine?.SignalScheduler);
-                        directlyChanged.Add(stim.Cell);
-                    }
-                }
-
-                if (directlyChanged.Count > 0)
-                {
-                    _engine.History.RecordChanges(directlyChanged, (long)tick * 1000);
-                }
-
-                _engine.AdvanceTime(tick);
                 await _engine.RunTimeStepAsync();
-                if (_engine.EndRequest is not null) { endTick = tick; break; }
+                if (_engine.EndRequest is not null) { endFs = now; break; }
 
                 // Progress by simulated-time position (it advances in jumps).
-                double percent = (double)(tick + 1) / (totalTicks + 1) * 100.0;
+                double percent = (double)now / Math.Max(1UL, durationFs) * 100.0;
                 double rounded = Math.Floor(percent);
                 if (rounded > lastReportedPercent)
                 {
@@ -222,18 +185,18 @@ public class SimulationRunner : IDisposable
                     OnProgressChanged?.Invoke(percent);
                 }
 
-                if (++VisitedTicks % 100 == 0)
+                if (++VisitedInstants % 100 == 0)
                 {
                     await Task.Yield();
                 }
 
-                ulong? next = NextEventTick(tick, config, stimTicks, ref stimIdx);
-                if (next is null || next.Value > totalTicks)
+                ulong? next = NextEventFs(now, config, stimInstants, ref stimIdx);
+                if (next is null || next.Value > durationFs)
                     break;
-                tick = next.Value;
+                now = next.Value;
             }
 
-            if (SealRun(_engine, allSignals, totalTicks, endTick) is { } failure)
+            if (SealRun(_engine, design, durationFs, endFs) is { } failure)
             {
                 Error = failure;
                 OnError?.Invoke(Error);
@@ -259,14 +222,13 @@ public class SimulationRunner : IDisposable
     }
 
     /// <summary>
-    /// The smallest tick strictly greater than <paramref name="current"/> at which
-    /// anything can happen: the next edge of any clock, the next stimulus tick, the
+    /// The smallest instant (fs) strictly after <paramref name="current"/> at which
+    /// anything can happen: the next edge of any clock, the next stimulus, the
     /// next scheduled signal update, or the next timed process wake; null when no
-    /// future event exists. An engine-queued tick <c>&lt;= current</c> (a same-tick
-    /// deferral) is clamped to <c>current + 1</c>, so the run always progresses and
-    /// never jumps past a pending wake.
+    /// future event exists. An engine-queued instant <c>&lt;= current</c> is clamped to
+    /// <c>current + 1</c>, so the run always progresses and never jumps past a pending wake.
     /// </summary>
-    private ulong? NextEventTick(ulong current, SimulationConfig config, List<ulong> stimTicks, ref int stimIdx)
+    private ulong? NextEventFs(ulong current, SimulationConfig config, List<ulong> stimInstants, ref int stimIdx)
     {
         ulong? best = null;
         void Consider(ulong candidate)
@@ -277,16 +239,16 @@ public class SimulationRunner : IDisposable
 
         foreach (var clk in config.Clocks)
         {
-            ulong half = clk.HalfPeriodTicks;
+            ulong half = clk.HalfPeriodFs;
             if (half == 0) continue;
             Consider(((current / half) + 1) * half);
         }
 
-        while (stimIdx < stimTicks.Count && stimTicks[stimIdx] <= current) stimIdx++;
-        if (stimIdx < stimTicks.Count) Consider(stimTicks[stimIdx]);
+        while (stimIdx < stimInstants.Count && stimInstants[stimIdx] <= current) stimIdx++;
+        if (stimIdx < stimInstants.Count) Consider(stimInstants[stimIdx]);
 
-        if (_engine?.SignalScheduler?.NextScheduledTick is { } sched) Consider(sched);
-        if (_engine?.NextProcessWakeTick is { } wake) Consider(wake);
+        if (_engine?.SignalScheduler?.NextScheduledFs is { } sched) Consider(sched);
+        if (_engine?.NextProcessWakeFs is { } wake) Consider(wake);
 
         return best;
     }

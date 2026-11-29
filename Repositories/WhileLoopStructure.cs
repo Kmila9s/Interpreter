@@ -8,8 +8,6 @@ using static Parser.Models.Constants.TYPE;
 
 namespace Interpreter.Repositories;
 
-// Note: This file uses ExitException and NextException from ControlExceptions.cs
-
 /// <summary>
 /// Represents and manages the logic for a VHDL 'while' loop statement.
 /// Parses and executes while loops with condition-based iteration.
@@ -39,7 +37,6 @@ namespace Interpreter.Repositories;
 /// <item>Support for boolean, std_logic ('1'/'0'), and string conditions</item>
 /// <item>Nested control structures (if, case, loops) within body</item>
 /// <item>Exit statement support with optional 'when' condition</item>
-/// <item>Maximum iteration limit (10,000) to prevent infinite loops</item>
 /// </list>
 /// <para><strong>Condition Evaluation:</strong></para>
 /// <para>
@@ -52,11 +49,6 @@ namespace Interpreter.Repositories;
 /// <item><c>char</c> - '1' is true, anything else is false</item>
 /// <item><c>string</c> - "1" or "true" (case-insensitive) is true</item>
 /// </list>
-/// <para><strong>Safety:</strong></para>
-/// <para>
-/// A maximum iteration count (MaxIterations = 10,000) prevents runaway loops
-/// during simulation. A warning is issued if this limit is reached.
-/// </para>
 /// </remarks>
 public class WhileLoopStructure : ILoopStructure
 {
@@ -84,11 +76,6 @@ public class WhileLoopStructure : ILoopStructure
     public string? LoopLabel { get; set; }
 
     /// <summary>
-    /// Maximum iterations to prevent infinite loops during simulation.
-    /// </summary>
-    private const int MaxIterations = 10000;
-
-    /// <summary>
     /// Initializes a new instance of the <see cref="WhileLoopStructure"/> class.
     /// </summary>
     /// <param name="Variables">The set of variables available in the current scope.</param>
@@ -103,30 +90,6 @@ public class WhileLoopStructure : ILoopStructure
     public WhileLoopStructure(SequentialStatementReader reader) : this(reader.Scope, reader.Stream)
     {
         _reader = reader;
-    }
-
-    /// <summary>
-    /// Executes the while loop asynchronously.
-    /// </summary>
-    public async Task ExecuteAsync()
-    {
-        if (Condition == null) return;
-
-        int iterations = 0;
-
-        while (iterations < MaxIterations)
-        {
-            // Re-evaluate the condition each iteration (compiled once).
-            if (!Truth.Of(Condition.Evaluate())) break;
-
-            if (!await LoopPass.RunAsync(Tasks, LoopLabel)) break;
-            iterations++;
-        }
-
-        if (iterations >= MaxIterations)
-        {
-            Console.WriteLine($"Warning: While loop exceeded maximum iterations ({MaxIterations})");
-        }
     }
 
     /// <summary>

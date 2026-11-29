@@ -4,8 +4,8 @@ namespace Interpreter.Ir;
 
 /// <summary>A port, or a part of one (<c>v(3)</c>, <c>p.lo</c>), that a run drives from outside.</summary>
 /// <param name="Port">The port.</param>
-/// <param name="Part">The selected part as written (<c>p.lo</c>), or null for the whole port.</param>
-public sealed record IrPortRef(IrSignal Port, string? Part);
+/// <param name="Part">The selected part, or null for the whole port.</param>
+public sealed record IrPortRef(IrSignal Port, IrPath? Part);
 
 /// <summary>
 /// A design ready to simulate, in the language-neutral form every front-end produces: its
@@ -33,8 +33,8 @@ public sealed class IrDesign
     /// <summary>Where the lines of an elaborated design come from (G82); null for a design as written.</summary>
     public ElaborationLineMap? LineMap { get; init; }
 
-    /// <summary>The transitional link to the objects that hold the run's values (until v3.2.3).</summary>
-    public required IrBinding Binding { get; init; }
+    /// <summary>The objects that hold the run's values (the engine's store).</summary>
+    internal SignalStore Store { get; init; } = null!;
 
     /// <summary>The ports and the body objects: what a run registers, settles and traces.</summary>
     public IEnumerable<IrSignal> Objects => Ports.Concat(Signals);
@@ -45,5 +45,5 @@ public sealed class IrDesign
     /// do not apply to it.
     /// </summary>
     public IrPortRef? ResolvePort(string path) =>
-        Binding.ResolvePort(path) is var (port, target) ? new IrPortRef(port, target.IsPartial ? path : null) : null;
+        Store.ResolvePort(path) is var (port, target) ? new IrPortRef(port, target.IsPartial ? new IrPath(path, target) : null) : null;
 }

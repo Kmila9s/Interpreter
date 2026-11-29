@@ -16,7 +16,7 @@ namespace Interpreter.Repositories;
 /// <item><description><c>wait for X fs|ps|ns|us|ms|sec;</c> — F-G-13. Set
 /// <see cref="DelayFs"/> from the source, <see cref="IsTimed"/> = true,
 /// <see cref="IsTerminal"/> = false. Engine reschedules the process at
-/// <c>current_tick + DelayTicks</c>.</description></item>
+/// <c>now + delay</c> (a zero delay: the next delta cycle).</description></item>
 /// <item><description>bare <c>wait;</c> — <see cref="IsTerminal"/> = true,
 /// process yields and never resumes (used by testbench-end idiom).</description></item>
 /// <item><description><c>wait until &lt;cond&gt;;</c> — F-G-13b (Session 23,
@@ -30,11 +30,8 @@ namespace Interpreter.Repositories;
 /// listed signals as <see cref="Sensitivity"/> and no condition: any event wakes it.</description></item>
 /// </list>
 ///
-/// The execute path is a no-op — the delta engine special-cases
-/// <see cref="WaitForStatement"/> in its process runner (checks the type
-/// via <c>is WaitForStatement</c>) rather than dispatching through
-/// <see cref="ExecuteAsync"/>, because the engine needs to control the
-/// yield / schedule-resume flow.
+/// In the IR it is an <see cref="Ir.IrWait"/>: the executor suspends the process on it
+/// and the engine decides when it resumes.
 /// </summary>
 public sealed class WaitForStatement : ISControl
 {
@@ -43,19 +40,19 @@ public sealed class WaitForStatement : ISControl
     /// <summary>1-based source line of the statement (errors in its condition/selector report it).</summary>
     private int _line;
 
+    /// <summary>1-based source line of the statement.</summary>
+    public int SourceLine => _line;
+
 
     /// <summary>
     /// Delay in femtoseconds when it is known before the run (over literals and constants);
-    /// 0 for a bare wait or a delay read when the wait runs (<see cref="IsStaticDelay"/>).
+    /// 0 for a bare wait or a delay read when the wait runs.
     /// </summary>
     public long DelayFs { get; private set; } = 0;
 
     // The compiled delay of `wait for`, read each time the wait runs when it reads a
     // signal or a variable (G112); null otherwise.
     private Interpreter.Models.TimeExpr? _delay;
-
-    /// <summary>True when the delay is fixed before the run (<see cref="DelayFs"/>).</summary>
-    public bool IsStaticDelay => _delay is null;
 
     /// <summary>The delay of this execution, in femtoseconds.</summary>
     public long CurrentDelayFs() =>
@@ -176,8 +173,9 @@ public sealed class WaitForStatement : ISControl
         if (delay is null || !delay.TryEvaluateFs(out long fs))
             throw new ParserException($"time expression '{text}' is not supported in a wait statement yet", tokens[0]);
         DelayFs = fs;
-        IsTimed = DelayFs > 0;
-        IsTerminal = !IsTimed;
+        // `wait for 0 ns` resumes in the next delta cycle (G116): timed, never terminal.
+        IsTimed = true;
+        IsTerminal = false;
     }
 
     /// <summary><c>wait on … [until …];</c> / <c>wait until …;</c>.</summary>
@@ -215,9 +213,5 @@ public sealed class WaitForStatement : ISControl
         if (Condition == null) return IsCondition;
         return Truth.Of(Condition.Evaluate());
     }
-
-    /// <summary>No-op; wait timing is handled specially by the engine.</summary>
-    /// <returns>A completed task.</returns>
-    public Task ExecuteAsync() => Task.CompletedTask; // Handled by the engine specially.
 
 }

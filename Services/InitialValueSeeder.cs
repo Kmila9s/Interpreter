@@ -16,7 +16,7 @@ public static class InitialValueSeeder
     /// Seeds <paramref name="objects"/> under <paramref name="policy"/>; objects in
     /// <paramref name="driven"/> (clocks, stimulated ports) are left to their driver.
     /// </summary>
-    public static void Apply(InitialValuePolicy policy, IEnumerable<Variable> objects, IReadOnlySet<Variable> driven)
+    private static void Apply(InitialValuePolicy policy, IEnumerable<Variable> objects, IReadOnlySet<Variable> driven)
     {
         if (policy == InitialValuePolicy.Lrm) return;
         foreach (var v in objects)
@@ -30,17 +30,26 @@ public static class InitialValueSeeder
     /// Before a run: applies <paramref name="config"/>'s policy to its design (clocks and stimulated
     /// ports are left to their driver), then sets the port initial values.
     /// </summary>
-    public static void Prepare(SimulationConfig config)
+    public static void Prepare(SimulationConfig config) =>
+        Seed(config.Design, config.InitialValues,
+            config.Clocks.Select(c => c.Signal).Concat(config.Stimuli.Select(s => s.Signal)),
+            config.PortInitials.Select(i => (i.Signal, i.Value, i.Part)));
+
+    /// <summary>
+    /// Before a run: applies <paramref name="policy"/> to <paramref name="design"/>'s objects
+    /// (<paramref name="driven"/> ones are left to their driver), then sets
+    /// <paramref name="initials"/> — values from before time 0, so no event.
+    /// </summary>
+    public static void Seed(Ir.IrDesign design, InitialValuePolicy policy, IEnumerable<Ir.IrSignal> driven,
+        IEnumerable<(Ir.IrSignal Signal, string Value, Ir.IrPath? Part)> initials)
     {
-        var design = config.Design;
-        var driven = new HashSet<Variable>(config.Clocks.Select(c => c.Signal).Concat(config.Stimuli.Select(s => s.Signal)).Select(design.Binding.Cell));
-        Apply(config.InitialValues, ObjectsOf(design), driven);
-        foreach (var initial in config.PortInitials) initial.Bind(design).Apply();
+        Apply(policy, ObjectsOf(design), new HashSet<Variable>(driven.Select(design.Store.Cell)));
+        foreach (var (signal, value, part) in initials) design.Store.Write(signal, value, part, scheduler: null);
     }
 
     /// <summary>The objects of <paramref name="design"/> a policy seeds: ports, body objects and process variables.</summary>
-    public static IEnumerable<Variable> ObjectsOf(Ir.IrDesign design) =>
-        design.Objects.Concat(design.Processes.SelectMany(p => p.Variables)).Select(design.Binding.Cell);
+    private static IEnumerable<Variable> ObjectsOf(Ir.IrDesign design) =>
+        design.Objects.Concat(design.Processes.SelectMany(p => p.Variables)).Select(design.Store.Cell);
 
     /// <summary>The didactic start value of <paramref name="v"/>, or null to keep its declared one.</summary>
     private static object? DidacticValue(Variable v)

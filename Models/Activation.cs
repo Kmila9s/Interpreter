@@ -12,12 +12,6 @@ namespace Interpreter.Models;
 /// </summary>
 public sealed class Activation
 {
-    /// <summary>
-    /// Calls nested now in this flow of execution (functions, and procedures run from a function
-    /// or a process with a sensitivity list): per run, not shared by simulations side by side.
-    /// </summary>
-    private static readonly AsyncLocal<int> s_depth = new();
-
     /// <summary>Nesting limit of calls (a runaway recursion is an error, not a crash).</summary>
     internal const int MaxDepth = 1000;
 
@@ -83,47 +77,17 @@ public sealed class Activation
     /// </summary>
     public void Leave(int line)
     {
-        for (int i = 0; i < _slots.Length; i++) _slots[i].BindCell(_previous[i]);
+        Unbind();
         foreach (var (formal, target) in _copyOut)
             target.Assign(null, _cells[formal].Value, line, immediate: true);
     }
 
     /// <summary>
-    /// Runs the asynchronous <paramref name="body"/> inside this call (a procedure scheduled by
-    /// the engine in a process with a sensitivity list); a <c>return</c> ends it.
+    /// The call ends because of an error: the slots point at the caller's cells again,
+    /// with no copy-out (the error ends the statement that made the call).
     /// </summary>
-    internal async Task RunAsync(Func<Task> body, int line)
+    public void Unbind()
     {
-        EnterNested(line);
-        try { await body(); }
-        catch (ReturnException) { /* `return;` ends the procedure */ }
-        finally { LeaveNested(line); }
-    }
-
-    private void EnterNested(int line)
-    {
-        if (++s_depth.Value > MaxDepth)
-        {
-            s_depth.Value--;
-            throw new SimulationRuntimeException($"subprogram calls nested deeper than {MaxDepth} (\"{Body.Definition.Name}\")", line);
-        }
-        Enter();
-    }
-
-    private void LeaveNested(int line)
-    {
-        Leave(line);
-        s_depth.Value--;
-    }
-
-    /// <summary>
-    /// Runs <paramref name="body"/> inside this call (entered, then left even when it throws),
-    /// counting the synchronous nesting depth.
-    /// </summary>
-    internal T Run<T>(Func<T> body, int line)
-    {
-        EnterNested(line);
-        try { return body(); }
-        finally { LeaveNested(line); }
+        for (int i = 0; i < _slots.Length; i++) _slots[i].BindCell(_previous[i]);
     }
 }
