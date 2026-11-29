@@ -136,12 +136,31 @@ public class DeltaCycleEngine : IDisposable
         _pendingProcessWakes.Count > 0 ? _pendingProcessWakes.Keys.First() : (ulong?)null;
 
     /// <summary>
+    /// Points the slots of every procedure call <paramref name="process"/> is suspended in at
+    /// that call's cells, outermost first (v3.2.2): another process may have run the same
+    /// procedures while it waited.
+    /// </summary>
+    private static void ReinstateActivations(Process process)
+    {
+        if (process.Frames.Count == 0) return;
+        bool inProcedure = false;
+        foreach (var frame in process.Frames) inProcedure |= frame is Interpreter.Models.ProcedureFrame;
+        if (!inProcedure) return;
+        var frames = process.Frames.ToArray(); // innermost first
+        for (int i = frames.Length - 1; i >= 0; i--)
+            if (frames[i] is Interpreter.Models.ProcedureFrame call) call.Activation.Reinstate();
+    }
+
+    /// <summary>
     /// F-G-13b: register a condition-blocked process under each signal in
     /// the wait's sensitivity set.
     /// </summary>
     private void RegisterConditionBlocked(Process process, Interpreter.Repositories.WaitForStatement wait)
     {
-        foreach (var sig in wait.Sensitivity)
+        // The signals themselves: a subprogram's signal formal forwards to its actual.
+        process.ConditionKeys.Clear();
+        foreach (var signal in wait.Sensitivity) process.ConditionKeys.Add(signal.Cell);
+        foreach (var sig in process.ConditionKeys)
         {
             if (!_conditionBlocked.TryGetValue(sig, out var list))
             {
@@ -159,7 +178,7 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private void UnregisterConditionBlocked(Process process, Interpreter.Repositories.WaitForStatement wait)
     {
-        foreach (var sig in wait.Sensitivity)
+        foreach (var sig in process.ConditionKeys)
         {
             if (_conditionBlocked.TryGetValue(sig, out var list))
             {
@@ -205,6 +224,8 @@ public class DeltaCycleEngine : IDisposable
             foreach (var entry in list)
             {
                 if (entry.process.IsTerminated) continue;
+                // A wait inside a procedure reads its formals: its calls' cells first.
+                ReinstateActivations(entry.process);
                 if (!entry.wait.EvaluateCondition()) continue;
                 toWake ??= new List<(Process, Interpreter.Repositories.WaitForStatement)>();
                 if (!toWake.Any(t => ReferenceEquals(t.Item1, entry.process)
@@ -949,6 +970,8 @@ public class DeltaCycleEngine : IDisposable
     private async Task ExecuteProcessSegmentAsync(Process process)
     {
         using var owner = _signalScheduler.OwnedBy(process);
+        // Back inside its procedure calls (another process may have called them meanwhile).
+        ReinstateActivations(process);
         // F-G-13c (Session 23, 2026-07-18): resume any suspended loop
         // frames first. If the process paused mid-loop on a wait, the
         // stack still holds its iteration state; drain it deepest-first
@@ -1054,7 +1077,7 @@ public class DeltaCycleEngine : IDisposable
         }
         if (waitStmt.IsTimed)
         {
-            ulong delayTicks = _signalScheduler.DelayTicks(waitStmt.DelayFs);
+            ulong delayTicks = _signalScheduler.DelayTicks(waitStmt.CurrentDelayFs());
             ScheduleProcessWake(process, _currentTick + delayTicks);
             process.TimeoutTick = _currentTick + delayTicks;
         }
@@ -1073,7 +1096,7 @@ public class DeltaCycleEngine : IDisposable
         Interpreter.Repositories.ForLoopStructure fs,
         Interpreter.Models.LoopFrame frame)
     {
-        int end = fs.RangeEnd;
+        int end = frame.IterationEnd;
         bool isDescending = !fs.IsAscending;
         int step = isDescending ? -1 : 1;
         var loopVar = fs.LoopVar;
@@ -1127,8 +1150,7 @@ public class DeltaCycleEngine : IDisposable
                 bool condition = false;
                 if (ws.Condition != null)
                 {
-                    var result = ws.Condition.Execute();
-                    condition = Truth.Of(result);
+                    condition = Truth.Of(ws.Condition.Evaluate());
                 }
                 if (!condition) return false;
             }
@@ -1230,10 +1252,13 @@ public class DeltaCycleEngine : IDisposable
                 return await RunTopCaseFromEntryAsync(process, cs);
             case Interpreter.Repositories.ForLoopStructure or Interpreter.Repositories.WhileLoopStructure
                 or Interpreter.Repositories.SimpleLoopStructure:
+                // A for loop's range is evaluated once, on entry (G113).
+                var (first, last) = task is Interpreter.Repositories.ForLoopStructure f ? f.Bounds() : (0, 0);
                 var frame = new Interpreter.Models.LoopFrame
                 {
                     LoopRef = task,
-                    IterationVal = task is Interpreter.Repositories.ForLoopStructure f ? f.RangeStart : 0,
+                    IterationVal = first,
+                    IterationEnd = last,
                     InnerPc = 0,
                 };
                 return await RunFramedAsync(process, frame);
@@ -1311,8 +1336,7 @@ public class DeltaCycleEngine : IDisposable
             if (b.IsElse) { matchIdx = i; break; } // else is last per parse
             if (b.Condition != null)
             {
-                var result = b.Condition.Execute();
-                if (Truth.Of(result))
+                if (Truth.Of(b.Condition.Evaluate()))
                 {
                     matchIdx = i;
                     break;
@@ -1356,56 +1380,8 @@ public class DeltaCycleEngine : IDisposable
 
     private async Task<bool> RunTopCaseFromEntryAsync(Process process, CaseStructure caseStruct)
     {
-        // Expression selector (e.g. `case to_integer(cnt_q) is`): no single
-        // signal resolves, so evaluate the expression at run time — mirrors the
-        // concurrent `with <expr> select` path. Plain/sliced-signal selectors
-        // keep their existing behaviour.
-        bool exprSelector = caseStruct.HasExpressionSelector;
-        if (!exprSelector && caseStruct.Selector is null) return false;
-
-        // Mirror the selector-slice + choice-resolution logic from
-        // ExecuteCaseStructureWithSchedulingAsync so behaviour is
-        // identical on the non-wait path.
-        string selectorValue;
-        if (exprSelector)
-        {
-            selectorValue = caseStruct.EvaluateSelectorExpression();
-        }
-        else
-        {
-            selectorValue = caseStruct.Selector!.Value?.ToString()?.Replace("\"", "").Replace("'", "").Trim() ?? "";
-            if (caseStruct.HasSelectorSlice && selectorValue.Length > 0)
-            {
-                int hi = caseStruct.SelectorSliceHigh;
-                int lo = caseStruct.SelectorSliceLow;
-                // Range-aware selector slice: honour the selector's declared range.
-                var (startPos, width) = caseStruct.Selector.SliceToSpan(hi, lo, selectorValue.Length);
-                if (startPos >= 0 && width > 0 && startPos + width <= selectorValue.Length)
-                {
-                    selectorValue = selectorValue.Substring(startPos, width);
-                }
-            }
-        }
-
-        int matchIdx = -1;
-        int fallbackOthersIdx = -1;
-        for (int i = 0; i < caseStruct.Branches.Count; i++)
-        {
-            var b = caseStruct.Branches[i];
-            if (b.IsOthers) { if (fallbackOthersIdx < 0) fallbackOthersIdx = i; continue; }
-            foreach (var choice in b.Choices)
-            {
-                string cleanChoice = ResolveChoiceForCase(choice);
-                bool hit = CaseChoice.Matches(cleanChoice, selectorValue, caseStruct.IsMatching, exprSelector);
-                if (hit)
-                {
-                    matchIdx = i;
-                    break;
-                }
-            }
-            if (matchIdx == i) break;
-        }
-        if (matchIdx < 0) matchIdx = fallbackOthersIdx;
+        if (caseStruct.SelectorValue() is not { } selectorValue) return false;
+        int matchIdx = caseStruct.SelectBranch(selectorValue);
         if (matchIdx < 0) return false;
 
         var pickedBranch = caseStruct.Branches[matchIdx];
@@ -1442,40 +1418,28 @@ public class DeltaCycleEngine : IDisposable
     }
 
     // =========================================================================
-    // Phase 3 (Session 26, 2026-07-22): process-aware procedure runners.
-    //
-    // Entry: RunTopProcedureFromEntryAsync resolves the per-call bound body
-    // via ProcedureCallStatement.ResolveBoundBody, pushes a ProcedureFrame,
-    // and delegates to RunProcedureFromFrameAsync. The frame-drain switch
-    // in ExecuteProcessSegmentAsync resumes the same runner when the
-    // process wakes from a wait fired inside the procedure body.
-    //
-    // Empty-body path (procedure not in FunctionRegistry, e.g.
-    // PackageRegistry-only ProcedureDefinition): falls back to the legacy
-    // ProcedureCallStatement.ExecuteAsync — preserves F-G-12 report + F-G-14
-    // signal-assign semantics for procedures that predate Phase 3's synth.
+    // Process-aware procedure runners (v3.2.2): RunTopProcedureFromEntryAsync
+    // starts a call (a fresh Activation of the procedure's compiled body),
+    // pushes a ProcedureFrame and delegates to RunProcedureFromFrameAsync. The
+    // frame-drain switch in ExecuteProcessSegmentAsync reinstates the call and
+    // resumes the same runner when the process wakes from a wait inside it.
     // =========================================================================
 
     private async Task<bool> RunTopProcedureFromEntryAsync(
         Process process,
         Interpreter.Repositories.ProcedureCallStatement call)
     {
-        var tasks = call.ResolveBoundBody(_signalScheduler, out var boundScope);
-        if (tasks.Count == 0)
-        {
-            // Legacy fallback — procedure isn't registered in FunctionRegistry
-            // (only in PackageRegistry) OR has an empty BodyRaw. The
-            // pre-Phase-3 walker handles report + signal-assign textually.
-            await call.ExecuteAsync(_signalScheduler);
-            return false;
-        }
-
+        // A procedure without a body (a package procedure known only by its signature) does nothing.
+        if (call.Activate() is not { } activation) return false;
+        if (process.Frames.Count(f => f is Interpreter.Models.ProcedureFrame) >= Interpreter.Models.Activation.MaxDepth)
+            throw new SimulationRuntimeException(
+                $"procedure calls nested deeper than {Interpreter.Models.Activation.MaxDepth} (\"{call.ProcedureName}\")", call.SourceLine);
+        activation.Enter();
         var frame = new Interpreter.Models.ProcedureFrame
         {
-            Tasks = tasks,
+            Activation = activation,
             InnerPc = 0,
             CallRef = call,
-            BoundScope = boundScope,
         };
         return await RunFramedAsync(process, frame);
     }
@@ -1484,24 +1448,31 @@ public class DeltaCycleEngine : IDisposable
         Process process,
         Interpreter.Models.ProcedureFrame frame)
     {
+        var tasks = frame.Activation.Body.Tasks;
+        bool suspended = false;
         try
         {
-            for (int idx = frame.InnerPc; idx < frame.Tasks.Count; idx++)
+            for (int idx = frame.InnerPc; idx < tasks.Count; idx++)
             {
-                var task = frame.Tasks[idx];
+                var task = tasks[idx];
                 if (task is Interpreter.Repositories.WaitForStatement w)
                 {
                     frame.InnerPc = idx + 1;
                     YieldOnWait(process, w);
-                    return true;
+                    return suspended = true;
                 }
-                if (await RunNestedTaskAsync(process, task)) { frame.InnerPc = idx + 1; return true; }
+                if (await RunNestedTaskAsync(process, task)) { frame.InnerPc = idx + 1; return suspended = true; }
             }
         }
         catch (Interpreter.Models.ReturnException)
         {
             // Early `return;` inside the procedure — treat as normal
             // completion so the frame pops.
+        }
+        finally
+        {
+            // The call ends (completed, returned or failed): back to the caller's cells, copy-out.
+            if (!suspended) frame.Activation.Leave(frame.CallRef.SourceLine);
         }
 
         return false;
@@ -1580,12 +1551,18 @@ public class DeltaCycleEngine : IDisposable
         }
         else if (control is Interpreter.Repositories.ProcedureCallStatement procCall)
         {
-            // F-G-14 (Session 23, 2026-07-18): procedure body may contain
-            // `S <= …` on signal-class formals — route through the
-            // scheduler-aware overload so writes enter the delta cycle
-            // rather than a local shadow Variable. Reports still emit
-            // via ReportBus per F-G-12/12a/15.
-            await procCall.ExecuteAsync(_signalScheduler);
+            // A call in a process with a sensitivity list (or a concurrent call): the
+            // procedure's compiled body, scheduled like the process's own statements, in a
+            // fresh activation (G108: the whole body — variables, if/case, loops — runs).
+            if (procCall.Activate() is { } call)
+                await call.RunAsync(async () =>
+                {
+                    foreach (var task in call.Body.Tasks)
+                    {
+                        if (task is Operation op) GetScheduledOperation(op).Execute();
+                        else if (task is ISControl ctrl) await ExecuteControlWithSchedulingAsync(ctrl);
+                    }
+                }, procCall.SourceLine);
         }
         else
         {
@@ -1623,8 +1600,7 @@ public class DeltaCycleEngine : IDisposable
             // Evaluate condition
             if (branch.Condition != null)
             {
-                var result = branch.Condition.Execute();
-                if (Truth.Of(result))
+                if (Truth.Of(branch.Condition.Evaluate()))
                 {
                     // #5: branch taken — let breakpoint consumers pause on the
                     // condition's source line.
@@ -1652,72 +1628,9 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private async Task ExecuteCaseStructureWithSchedulingAsync(CaseStructure caseStruct)
     {
-        // Expression selector (e.g. `case to_integer(cnt_q) is`): evaluate at run
-        // time, mirroring the concurrent `with <expr> select` path. Plain/sliced
-        // signal selectors keep their existing behaviour.
-        bool exprSelector = caseStruct.HasExpressionSelector;
-        if (!exprSelector && caseStruct.Selector is null) return;
-
-        string selectorValue = exprSelector
-            ? caseStruct.EvaluateSelectorExpression()
-            : (caseStruct.Selector!.Value?.ToString()?.Replace("\"", "").Replace("'", "").Trim() ?? "");
-
-        // Bench bug #19 follow-up (P2A CPU dispatch): when the selector is
-        // written as a slice (`case word(23 downto 16) is`), the engine was
-        // reading the whole vector. Extract the slice bits so the choice
-        // comparison sees the right value. Storage convention: MSB-first
-        // (vector position 0 holds the high bit).
-        if (!exprSelector && caseStruct.HasSelectorSlice && selectorValue.Length > 0)
-        {
-            int hi = caseStruct.SelectorSliceHigh;
-            int lo = caseStruct.SelectorSliceLow;
-            // Range-aware selector slice: honour the selector's declared range.
-            var (startPos, width) = caseStruct.Selector!.SliceToSpan(hi, lo, selectorValue.Length);
-            if (startPos >= 0 && width > 0 && startPos + width <= selectorValue.Length)
-            {
-                selectorValue = selectorValue.Substring(startPos, width);
-            }
-        }
-
-        CaseWhenBranch? matchingBranch = null;
-
-        // Find matching branch
-        foreach (var branch in caseStruct.Branches)
-        {
-            if (branch.IsOthers)
-            {
-                // Save others as fallback
-                if (matchingBranch == null)
-                {
-                    matchingBranch = branch;
-                }
-                continue;
-            }
-
-            // Check if any choice matches the selector.
-            //
-            // Bench bug #19 follow-up (P2A FSM): choices captured during
-            // synthesis are raw tokens — string literals (`"00"`), hex
-            // literals (`x"0B"`), integer literals (`5`), AND identifier
-            // references to constants (`OP_LOAD`). The legacy code only
-            // string-compared the raw token to the selector's binary value,
-            // so identifier choices never matched. ResolveChoiceForCase
-            // walks the resolution rules so a case `when OP_LOAD =>` fires
-            // when the selector slice equals the constant's binary value.
-            foreach (var choice in branch.Choices)
-            {
-                string cleanChoice = ResolveChoiceForCase(choice);
-                bool hit = CaseChoice.Matches(cleanChoice, selectorValue, caseStruct.IsMatching, exprSelector);
-                if (hit)
-                {
-                    matchingBranch = branch;
-                    break;
-                }
-            }
-
-            if (matchingBranch == branch)
-                break;
-        }
+        if (caseStruct.SelectorValue() is not { } selectorValue) return;
+        int picked = caseStruct.SelectBranch(selectorValue);
+        CaseWhenBranch? matchingBranch = picked >= 0 ? caseStruct.Branches[picked] : null;
 
         if (matchingBranch != null)
         {
@@ -1740,79 +1653,11 @@ public class DeltaCycleEngine : IDisposable
     }
 
     /// <summary>
-    /// Normalises a raw case-choice token into the same shape as the
-    /// selector's runtime value so the equality test can fire when the
-    /// choice was written as a constant identifier, hex literal, integer
-    /// literal, or quoted bit string. Returns the original (cleaned) text
-    /// when the token doesn't resolve to anything recognisable so the
-    /// legacy string match still has a chance.
-    /// </summary>
-    private string ResolveChoiceForCase(string choice)
-    {
-        string clean = choice?.Trim() ?? string.Empty;
-        if (clean.Length == 0) return clean;
-
-        // `x"NN"`, `"0101"`, `'1'` → their bits.
-        if (Models.HdlLiteral.TryBits(clean, out string literalBits))
-            return literalBits;
-
-        // Identifier reference to a known signal/constant in scope: use the
-        // current value of that signal. Constants don't change so this is
-        // safe; for non-constant signals we capture whatever the latest
-        // value happens to be (an unlikely case-arm pattern, but accepted).
-        try
-        {
-            var match = _allSignals?.FirstOrDefault(v =>
-                v is not null && !string.IsNullOrEmpty(v.Name) &&
-                v.Name.Equals(clean, StringComparison.OrdinalIgnoreCase));
-            if (match is not null)
-            {
-                object? matchValue = match.Value;
-                string v = matchValue?.ToString() ?? string.Empty;
-                // The Variable's Value already has quotes stripped, so it
-                // should be a clean bit string when type is STD_LOGIC_VECTOR.
-                return v.Replace("\"", "").Replace("'", "").Trim();
-            }
-        }
-        catch
-        {
-            // F-G-04 follow-up (2026-07-09): a subtype-typed signal whose
-            // Value hasn't been fully initialised can throw NRE from its
-            // wrapper's ToString. Falling through to the raw-string
-            // fallback below still lets literal-string case arms match,
-            // and package-constant case arms fall through to `when others`
-            // — matches pre-scanner behaviour for those patterns.
-        }
-
-        // Constants from the PackageRegistry (loaded by PackageSubtypeScanner
-        // at project scan time). Package constants aren't part of the arch
-        // signal set but are visible to case-arm matchers via `use
-        // work.<pkg>.all;`.
-        try
-        {
-            var pkgConst = PackageRegistry.Instance.GetConstant(clean);
-            if (pkgConst?.Value != null)
-            {
-                string cv = pkgConst.Value.ToString() ?? string.Empty;
-                return cv.Replace("\"", "").Replace("'", "").Trim();
-            }
-        }
-        catch { /* fall through */ }
-
-        // Plain integer literal — last-resort fallback if the selector
-        // happens to be decimal-shaped too. Not converted to binary here
-        // because the selector's width is unknown at this layer; falling
-        // back to a string match preserves the legacy behaviour.
-        return clean.Replace("\"", string.Empty).Replace("'", string.Empty);
-    }
-
-    /// <summary>
     /// Executes a for loop with signal scheduling.
     /// </summary>
     private async Task ExecuteForLoopWithSchedulingAsync(ForLoopStructure forLoop)
     {
-        int start = forLoop.RangeStart;
-        int end = forLoop.RangeEnd;
+        var (start, end) = forLoop.Bounds(); // evaluated once, on entry (G113)
         bool isDescending = !forLoop.IsAscending;
         int step = isDescending ? -1 : 1;
 
@@ -1865,8 +1710,7 @@ public class DeltaCycleEngine : IDisposable
             bool condition = false;
             if (whileLoop.Condition != null)
             {
-                var result = whileLoop.Condition.Execute();
-                condition = Truth.Of(result);
+                condition = Truth.Of(whileLoop.Condition.Evaluate());
             }
 
             if (!condition)

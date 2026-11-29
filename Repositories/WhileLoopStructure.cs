@@ -70,15 +70,8 @@ public class WhileLoopStructure : ILoopStructure
     /// <summary>Reader of the loop body (null until <see cref="Syntetize"/> for a stand-alone loop).</summary>
     private SequentialStatementReader? _reader;
 
-    /// <summary>
-    /// Gets the condition operation for the while loop.
-    /// </summary>
-    public Operation? Condition { get; private set; }
-
-    /// <summary>
-    /// Gets the raw condition string.
-    /// </summary>
-    public string ConditionString { get; private set; } = string.Empty;
+    /// <summary>The compiled loop condition.</summary>
+    public Ir.IrExpr? Condition { get; private set; }
 
     /// <summary>
     /// Gets the list of tasks to execute in the loop body.
@@ -123,11 +116,8 @@ public class WhileLoopStructure : ILoopStructure
 
         while (iterations < MaxIterations)
         {
-            // Re-evaluate condition each iteration
-            Operation conditionOp = new(ConditionString, _variables);
-            var result = conditionOp.Execute();
-
-            if (!Truth.Of(result)) break;
+            // Re-evaluate the condition each iteration (compiled once).
+            if (!Truth.Of(Condition.Evaluate())) break;
 
             if (!await LoopPass.RunAsync(Tasks, LoopLabel)) break;
             iterations++;
@@ -158,8 +148,7 @@ public class WhileLoopStructure : ILoopStructure
             _streamer.MoveNext();
         }
 
-        ConditionString = conditionBuilder.ToString().Trim();
-        Condition = new Operation(ConditionString, _variables, _line);
+        Condition = ExpressionCompiler.Compile(conditionBuilder.ToString().Trim(), _variables, _line);
 
         // Consume 'loop'
         if (_streamer.Current?.Value.ToLower() == "loop")

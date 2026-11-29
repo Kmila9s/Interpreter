@@ -20,12 +20,19 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
     /// Gets the precedence of the operator.
     /// </summary>
     public object Precedence { get; private set; } = new();
-    private readonly Regex _assignationRegex, _arithRegex, _logicRegex, _comparationRegex;
+    // The operator classes, shared by every operator: built once, not per instance (v3.2.2).
+    private static readonly Regex AssignationRegex = new(ASSIGNATION_OPERATORS, RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex ArithRegex = new(ARITH_OPERATORS, RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex ComparationRegex = new(COMPARATION_OPERATORS, RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex LogicRegex = new(LOGIC_OPERATORS, RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
     /// Gets the name of the operator.
     /// </summary>
     public string OperatorName { get; private set; } = string.Empty;
+
+    // The name in lower case, resolved once: evaluation dispatches on it (v3.2.2).
+    private readonly string _op;
 
     private Func<char, char, char>? _logicFunction;
     private bool _logicResolved;
@@ -57,11 +64,7 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
     /// <param name="Operator">The name of the operator.</param>
     public Operator(string Operator){
         this.OperatorName = Operator;
-        RegexOptions options = RegexOptions.Compiled | RegexOptions.IgnoreCase;
-        _assignationRegex = new(ASSIGNATION_OPERATORS, options);
-        _arithRegex = new(ARITH_OPERATORS, options);
-        _comparationRegex = new(COMPARATION_OPERATORS, options);
-        _logicRegex = new(LOGIC_OPERATORS, options);
+        _op = Operator.ToLower();
         this.OperatorType = DefineOperatorType(Operator);
         DefinePrecedence(Operator);
     }
@@ -177,14 +180,14 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
     /// </summary>
     /// <param name="Operator">The name of the operator.</param>
     /// <returns>The type of the operator.</returns>
-    private OperatorType DefineOperatorType(string Operator) =>
-        _comparationRegex.IsMatch(Operator) ?
+    private static OperatorType DefineOperatorType(string Operator) =>
+        ComparationRegex.IsMatch(Operator) ?
             OperatorType.COMPARATION :
-        _assignationRegex.IsMatch(Operator) ?
+        AssignationRegex.IsMatch(Operator) ?
             OperatorType.ASSIGNATION :
-        _arithRegex.IsMatch(Operator) ?
+        ArithRegex.IsMatch(Operator) ?
             OperatorType.ARITH_OPERATION :
-        _logicRegex.IsMatch(Operator) ?
+        LogicRegex.IsMatch(Operator) ?
             OperatorType.LOGIC_OPERATION :
         
             OperatorType.UNKNOWN;
@@ -307,7 +310,7 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
         switch (var1.Type)
         {
             case DATATYPES.BOOLEAN:
-                switch (OperatorName.ToLower())
+                switch (_op)
                 {
                     case "=":
                     {
@@ -353,7 +356,7 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
                 bool ok2 = TryInteger(var2, out var i2);
                 if (!ok1 && !ok2)
                 {
-                    string op = OperatorName.ToLower();
+                    string op = _op;
                     if (op == "=")  return s1.Equals(s2, StringComparison.Ordinal);
                     if (op == "!=" || op == "/=") return !s1.Equals(s2, StringComparison.Ordinal);
                     // Order operators on two non-numeric enum values are
@@ -479,7 +482,7 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
     }
 
     /// <summary>The relational operator applied to a comparison result (<paramref name="c"/> &lt; 0, 0 or &gt; 0).</summary>
-    private bool Relational(int c) => OperatorName.ToLower() switch
+    private bool Relational(int c) => _op switch
     {
         "=" => c == 0,
         "!=" or "/=" => c != 0,
@@ -574,7 +577,7 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
     {
         bool b1 = Truth.Of(var1.Value);
         bool b2 = Truth.Of(var2.Value);
-        return OperatorName.ToLower() switch
+        return _op switch
         {
             "and"  => b1 && b2,
             "or"   => b1 || b2,
@@ -601,7 +604,7 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
     /// <returns>The result of the arithmetic operation.</returns>
     public object SolveArithOperation(Variable leftVariable, Variable rightVariable)
     {
-        string op = OperatorName.ToLowerInvariant();
+        string op = _op;
         bool leftVec = leftVariable.Type == DATATYPES.STD_LOGIC_VECTOR;
         bool rightVec = rightVariable.Type == DATATYPES.STD_LOGIC_VECTOR;
 
@@ -678,7 +681,7 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
         if (string.Equals(s, "False", StringComparison.OrdinalIgnoreCase)) return true;
         if (IsReduction)
         {
-            var (baseOp, invert) = OperatorName.ToLowerInvariant() switch
+            var (baseOp, invert) = _op switch
             {
                 "nand" => ("and", true), "nor" => ("or", true), "xnor" => ("xor", true), var n => (n, false),
             };
@@ -711,7 +714,7 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
     private object SolveVectorLogicOperation(Variable v1, Variable v2)
     {
         // Check for shift/rotate operations (v2 is shift amount, not a vector)
-        string opLower = OperatorName.ToLower();
+        string opLower = _op;
         if (opLower == "sll" || opLower == "srl" || opLower == "sla" || opLower == "sra" ||
             opLower == "rol" || opLower == "ror")
         {

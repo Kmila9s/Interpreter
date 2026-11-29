@@ -52,4 +52,10 @@ public sealed class LoopFrame : IProcessFrame
     /// the statement AFTER the wait.
     /// </summary>
     public int InnerPc { get; set; }
+
+    /// <summary>
+    /// The last value of a <c>for</c> loop's parameter, fixed when the loop is entered
+    /// (LRM: the range is evaluated once, G113); unused by other loops.
+    /// </summary>
+    public int IterationEnd { get; init; }
 }

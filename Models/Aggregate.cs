@@ -27,7 +27,7 @@ public sealed class Aggregate : IDeferredOperand
         public string? Literal { get; init; }
         /// <summary>Inner text when the value is itself an aggregate (<c>(others =&gt; '0')</c>), else null.</summary>
         public string? NestedInner { get; init; }
-        public Operation? Value { get; set; }
+        public Ir.IrExpr? Value { get; set; }
         public Dictionary<Variable, Aggregate> Nested { get; } = new(ReferenceEqualityComparer.Instance);
     }
 
@@ -43,6 +43,9 @@ public sealed class Aggregate : IDeferredOperand
         _shape = shape;
         _elements = elements;
         _scope = scope;
+        // Every element value is compiled once, here (v3.2.2); evaluation re-reads live values.
+        foreach (var e in elements)
+            if (e.Literal is null && e.NestedInner is null) e.Value = Services.ExpressionCompiler.Compile(e.Text, scope);
     }
 
     /// <summary>True when the text inside a pair of parentheses is an aggregate (a top-level <c>,</c> or <c>=&gt;</c>).</summary>
@@ -185,8 +188,7 @@ public sealed class Aggregate : IDeferredOperand
     private object? ValueOf(Element e)
     {
         if (e.Literal is not null) return e.Literal;
-        e.Value ??= new Operation(e.Text, _scope);
-        return e.Value.Evaluate() switch
+        return e.Value!.Evaluate() switch
         {
             Variable v => v.Value,
             var other => other,

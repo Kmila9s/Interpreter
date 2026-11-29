@@ -43,8 +43,6 @@ public class PackageRegistry
     private readonly Dictionary<string, PackageDefinition> _packages = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Variable> _globalConstants = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FunctionDefinition> _globalFunctions = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, ProcedureDefinition> _globalProcedures = new(StringComparer.OrdinalIgnoreCase);
-
     /// <summary>
     /// v1.17.0 (P3): every identifier that appears in a declaration position in
     /// the source under analysis (signals, constants, variables, ports, generics,
@@ -148,11 +146,6 @@ public class PackageRegistry
     public IReadOnlyDictionary<string, FunctionDefinition> GlobalFunctions => _globalFunctions;
 
     /// <summary>
-    /// Gets all global procedures from all packages.
-    /// </summary>
-    public IReadOnlyDictionary<string, ProcedureDefinition> GlobalProcedures => _globalProcedures;
-
-    /// <summary>
     /// Registers a new package.
     /// </summary>
     /// <param name="package">The package definition to register.</param>
@@ -227,27 +220,6 @@ public class PackageRegistry
     }
 
     /// <summary>
-    /// Registers a procedure globally.
-    /// </summary>
-    /// <param name="procedure">The procedure definition to register.</param>
-    /// <param name="packageName">Optional package name to associate with.</param>
-    public void RegisterProcedure(ProcedureDefinition procedure, string packageName = "global")
-    {
-        _globalProcedures[procedure.Name] = procedure;
-        procedure.PackageName = packageName;
-
-        if (!_packages.ContainsKey(packageName))
-        {
-            _packages[packageName] = new PackageDefinition { Name = packageName };
-        }
-        _packages[packageName].RegisterProcedure(procedure);
-
-#if DEBUG
-        Console.WriteLine($"[PackageRegistry] Registered procedure: {procedure.Name} in package {packageName}");
-#endif
-    }
-
-    /// <summary>
     /// Checks if a function exists.
     /// </summary>
     /// <param name="functionName">The function name to check.</param>
@@ -273,34 +245,6 @@ public class PackageRegistry
     public bool TryGetFunction(string functionName, out FunctionDefinition? function)
     {
         return _globalFunctions.TryGetValue(functionName, out function);
-    }
-
-    /// <summary>
-    /// Checks if a procedure exists.
-    /// </summary>
-    /// <param name="procedureName">The procedure name to check.</param>
-    /// <returns>True if the procedure is registered.</returns>
-    public bool ContainsProcedure(string procedureName) => _globalProcedures.ContainsKey(procedureName);
-
-    /// <summary>
-    /// Gets a procedure by name.
-    /// </summary>
-    /// <param name="procedureName">The procedure name to look up.</param>
-    /// <returns>The procedure definition, or null if not found.</returns>
-    public ProcedureDefinition? GetProcedure(string procedureName)
-    {
-        return _globalProcedures.TryGetValue(procedureName, out var proc) ? proc : null;
-    }
-
-    /// <summary>
-    /// Attempts to get a procedure by name.
-    /// </summary>
-    /// <param name="procedureName">The procedure name to look up.</param>
-    /// <param name="procedure">The procedure definition if found.</param>
-    /// <returns>True if the procedure was found.</returns>
-    public bool TryGetProcedure(string procedureName, out ProcedureDefinition? procedure)
-    {
-        return _globalProcedures.TryGetValue(procedureName, out procedure);
     }
 
     /// <summary>
@@ -374,7 +318,6 @@ public class PackageRegistry
         _packages.Clear();
         _globalConstants.Clear();
         _globalFunctions.Clear();
-        _globalProcedures.Clear();
         _declaredNames.Clear();
         VectorArithmetic = Signedness.Unsigned;
         _unitArithmetic.Clear();
@@ -392,7 +335,6 @@ public class PackageRegistry
         StandardFunctions.IsStandardFunction(name)
         || FunctionRegistry.Instance.IsKnown(name)
         || Instance.ContainsFunction(name)
-        || Instance.ContainsProcedure(name)
         || Instance.ContainsConstant(name)
         || Instance.IsDeclaredName(name);
 
@@ -520,11 +462,6 @@ public class PackageDefinition
     public Dictionary<string, FunctionDefinition> Functions { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Gets the procedure definitions in this package.
-    /// </summary>
-    public Dictionary<string, ProcedureDefinition> Procedures { get; } = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>
     /// Registers a function definition.
     /// </summary>
     /// <param name="function">The function definition to register.</param>
@@ -539,16 +476,6 @@ public class PackageDefinition
     }
 
     /// <summary>
-    /// Registers a procedure definition.
-    /// </summary>
-    /// <param name="procedure">The procedure definition to register.</param>
-    public void RegisterProcedure(ProcedureDefinition procedure)
-    {
-        procedure.PackageName = Name;
-        Procedures[procedure.Name] = procedure;
-    }
-
-    /// <summary>
     /// Gets a function by name.
     /// </summary>
     /// <param name="name">The function name.</param>
@@ -559,17 +486,7 @@ public class PackageDefinition
     }
 
     /// <summary>
-    /// Gets a procedure by name.
-    /// </summary>
-    /// <param name="name">The procedure name.</param>
-    /// <returns>The procedure definition or null if not found.</returns>
-    public ProcedureDefinition? GetProcedure(string name)
-    {
-        return Procedures.TryGetValue(name, out var proc) ? proc : null;
-    }
-
-    /// <summary>
     /// Returns a string representation of the package.
     /// </summary>
-    public override string ToString() => $"Package '{Name}': {Constants.Count} constants, {Functions.Count} functions, {Procedures.Count} procedures, {Types.Count} types";
+    public override string ToString() => $"Package '{Name}': {Constants.Count} constants, {Functions.Count} functions, {Types.Count} types";
 }

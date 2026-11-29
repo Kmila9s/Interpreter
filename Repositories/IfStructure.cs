@@ -14,9 +14,9 @@ namespace Interpreter.Repositories;
 public class IfBranch
 {
     /// <summary>
-    /// Gets or sets the condition operation for this branch. Null for else branches.
+    /// Gets or sets the compiled condition of this branch. Null for else branches.
     /// </summary>
-    public Operation? Condition { get; set; }
+    public Ir.IrExpr? Condition { get; set; }
 
     /// <summary>
     /// Gets or sets the list of tasks to execute when this branch is taken.
@@ -121,8 +121,7 @@ public class IfStructure : ISControl
             // Evaluate condition
             if (branch.Condition != null)
             {
-                var result = branch.Condition.Execute();
-                if (Truth.Of(result))
+                if (Truth.Of(branch.Condition.Evaluate()))
                 {
                     Executer executer = new(branch.Tasks);
                     await executer.ExecuteAsync();
@@ -193,7 +192,7 @@ public class IfStructure : ISControl
         }
         _streamer.MoveNext(); // consume 'then'
 
-        branch.Condition = new Operation(rawDataBuilder.ToString().Trim(), _variables, branch.ConditionLine);
+        branch.Condition = ExpressionCompiler.Compile(rawDataBuilder.ToString().Trim(), _variables, branch.ConditionLine);
         SyntetizeBranchBody(branch);
         Branches.Add(branch);
     }

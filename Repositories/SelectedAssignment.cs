@@ -27,6 +27,9 @@ public class SelectionChoice
     /// Gets or sets whether this is the 'others' (default) branch.
     /// </summary>
     public bool IsOthers { get; set; } = false;
+
+    /// <summary>The choices resolved once (v3.2.2): what matching reads.</summary>
+    internal IReadOnlyList<CompiledChoice> Compiled { get; set; } = [];
 }
 
 /// <summary>
@@ -51,8 +54,9 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
 {
     /// <summary>The variables in scope during selector and value evaluation.</summary>
     private readonly HashSet<Variable> _variables;
-    /// <summary>The objects in scope (what its delays may read: generics and constants among them).</summary>
-    internal HashSet<Variable> Scope => _variables;
+
+    /// <summary>Each choice's compiled assignment (what <see cref="StaticDelays"/> reads its delays from).</summary>
+    internal IEnumerable<Operation> Assignments => _target.Assignments;
     /// <summary>1-based source line of the statement (errors in its condition/selector report it).</summary>
     private int _line;
 
@@ -60,8 +64,8 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
     private readonly TokenStream? _streamer;
     /// <summary>The target and each choice's assignment.</summary>
     private readonly BranchTarget<SelectionChoice> _target;
-    /// <summary>The selector, parsed on first use and re-evaluated against live values.</summary>
-    private Operation? _selector;
+    /// <summary>The selector, compiled once (v3.2.2) and re-evaluated against live values.</summary>
+    private Ir.IrExpr? _selector;
 
     /// <summary>
     /// Gets the selector expression.
@@ -118,6 +122,7 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
         SelectorExpression = selectorExpression;
         _target = new BranchTarget<SelectionChoice>(variables);
         _target.Set(targetName);
+        CompileSelector();
     }
 
     /// <summary>
@@ -137,11 +142,7 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
         if (!_target.IsDeclared || string.IsNullOrEmpty(SelectorExpression) || Choices.Count == 0)
             return Task.CompletedTask;
 
-        _selector ??= new Operation(SelectorExpression, _variables, _line);
-        string selectorValue = ExtractValue(_selector.Evaluate());
-
-        SelectionChoice? matched = null;
-        SelectionChoice? defaultChoice = null;
+        string selectorValue = ExtractValue(_selector!.Evaluate());
 
         // 2026-07-05 (STATUS §1): compare via numeric-value normalisation
         // when both sides parse as integers. Previously a vector selector
@@ -150,22 +151,9 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
         // first normalises both sides to integers via BinaryOrDecimalToInt
         // and falls back to string equality only when either side isn't
         // numeric. Also handles bit-string chars ('0', '1').
-        foreach (var choice in Choices)
-        {
-            if (choice.IsOthers) { defaultChoice = choice; continue; }
-            foreach (var choiceVal in choice.Choices)
-            {
-                if (CaseChoice.Matches(choiceVal, selectorValue, numeric: true))
-                {
-                    matched = choice;
-                    break;
-                }
-            }
-            if (matched != null) break;
-        }
-
-        var chosen = matched ?? defaultChoice;
-        if (chosen != null) _target.Assign(chosen, chosen.ValueExpression, scheduler);
+        if (!_choicesCompiled) CompileChoices(); // choices added after construction (tests)
+        int picked = CompiledChoice.Select(Choices, c => c.IsOthers, c => c.Compiled, selectorValue, matching: false, numeric: true);
+        if (picked >= 0) _target.Assign(Choices[picked], Choices[picked].ValueExpression, scheduler);
 
         return Task.CompletedTask;
     }
@@ -208,6 +196,7 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
             _streamer.MoveNext();
         }
         SelectorExpression = selectorBuilder.ToString().Trim();
+        CompileSelector();
 
         // Expect 'select'
         if (_streamer.Current?.Value.ToLower() == "select")
@@ -231,7 +220,21 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
         // checks — which until now only reached plain concurrent + process
         // assignments — to this selected (with…select) form.
         foreach (var choice in Choices) _target.Validate(choice, choice.ValueExpression, sourceLine);
+        CompileChoices();
     }
+
+    private bool _choicesCompiled;
+
+    /// <summary>Resolves every choice once (literals, constants, enumeration literals, ranges).</summary>
+    private void CompileChoices()
+    {
+        foreach (var choice in Choices)
+            choice.Compiled = [.. choice.Choices.Select(c => CompiledChoice.Resolve(c, _variables))];
+        _choicesCompiled = true;
+    }
+
+    private void CompileSelector() =>
+        _selector = string.IsNullOrEmpty(SelectorExpression) ? null : ExpressionCompiler.Compile(SelectorExpression, _variables, _line);
 
     /// <summary>
     /// Parses the selection choices.
@@ -269,8 +272,14 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
                 _streamer.MoveNext();
             }
 
-            // Parse choices until ',' or ';'
+            // Parse choices until ',' or ';' — one choice per `|` (a range `1 to 3` is one choice).
             bool sawOthers = false;
+            var choiceTokens = new List<string>();
+            void EndChoice()
+            {
+                if (choiceTokens.Count > 0) choice.Choices.Add(string.Join(" ", choiceTokens));
+                choiceTokens.Clear();
+            }
             while (_streamer.Current != null && _streamer.Current.Value != "," && _streamer.Current.Value != ";")
             {
                 string val = _streamer.Current.Value;
@@ -298,11 +307,13 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
                             _streamer.Current);
 
                     // Add as a choice value
-                    choice.Choices.Add(val);
+                    choiceTokens.Add(val);
                 }
+                else EndChoice();
 
                 _streamer.MoveNext();
             }
+            EndChoice();
 
             Choices.Add(choice);
 

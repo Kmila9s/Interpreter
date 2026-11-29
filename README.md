@@ -12,7 +12,7 @@
 
 The simulation core of Kmila: a delta-cycle engine with signal drivers and IEEE 1164 resolution, waveform (VCD) output, and the synthesis of VHDL into a netlist that powers the schematic view.
 
-The engine runs a language-neutral design (`Interpreter.Ir`: `IrDesign`, `IrSignal`, `IrProcess`) that each HDL front-end lowers its parse tree to; `Ir.Vhdl.VhdlDesignAdapter` is the VHDL one.
+The engine runs a language-neutral design (`Interpreter.Ir`: `IrDesign`, `IrSignal`, `IrProcess`) that each HDL front-end lowers its parse tree to; `Ir.Vhdl.VhdlDesignAdapter` is the VHDL one. Every expression, time expression, case choice and report message is compiled once (`IrExpr`, `TimeExpr`, `CompiledChoice`, `ReportMessage`): nothing is parsed while simulating. Functions and procedures run their body, compiled once, in a fresh activation per call (copy-in/out, signal formals as the actual signal, recursion).
 
 <p align="center"><img src="docs/assets/screenshot.png" alt="" width="90%"></p>
 

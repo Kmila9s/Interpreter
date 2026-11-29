@@ -1230,7 +1230,7 @@ public class VariableSyntetizer : ISControl
         string text = string.Join(" ", tokens);
         // Generics (`PERIOD`) and the objects declared so far; an expression over
         // signals is kept as text and evaluated where it is used (`wait for`, `after`).
-        return TimeValue.TryEvaluateFs(text, [.. _comparator, .. Variables], out long fs) ? fs : text;
+        return TimeExpr.TryEvaluateFs(text, [.. _comparator, .. Variables], out long fs) ? fs : text;
     }
 
     /// <summary>
@@ -2097,8 +2097,8 @@ public class VariableSyntetizer : ISControl
         if (!string.IsNullOrEmpty(functionNameRaw))
         {
             // Register a real FunctionDefinition (signature + body) so call
-            // sites resolve through FunctionExecutor instead of the black-box
-            // stub. PackageRegistry is the registry FunctionExecutor reads;
+            // sites run its compiled body (DeferredUserFunction) instead of the
+            // black-box stub. PackageRegistry is the registry those calls read;
             // FunctionRegistry still gets the entry so the parser-side
             // user-function detection (IsUserFunction etc.) keeps working.
             var def = new FunctionDefinition
@@ -2197,6 +2197,23 @@ public class VariableSyntetizer : ISControl
             var range = constrained ? FoldRange(ReadParenthesized()) : null;
             int size = range is var (rl, rr, _) ? Math.Abs(rl - rr) + 1 : 0;
 
+            // Optional default value `:= expr` (G109): its text, up to the next `;` or the closing `)`.
+            string? defaultValue = null;
+            if (_streamer.Current?.Value == ":=")
+            {
+                _streamer.MoveNext();
+                var tokens = new List<string>();
+                int nesting = 0;
+                while (_streamer.Current is { } t && !(nesting == 0 && (t.Value == ";" || t.Value == ")")))
+                {
+                    if (t.Value == "(") nesting++;
+                    else if (t.Value == ")") nesting--;
+                    tokens.Add(t.Value);
+                    _streamer.MoveNext();
+                }
+                defaultValue = string.Join(" ", tokens);
+            }
+
             foreach (var n in names)
             {
                 parameters.Add(new ParameterDefinition
@@ -2210,6 +2227,7 @@ public class VariableSyntetizer : ISControl
                     Range = range,
                     IsUnconstrained = dataType == Constants.DATATYPES.STD_LOGIC_VECTOR && !constrained,
                     IsSignal = isSignal,
+                    DefaultValue = defaultValue,
                 });
             }
 
@@ -2330,15 +2348,6 @@ public class VariableSyntetizer : ISControl
                 LocalVariables = localVariables,
                 IsPure = false,   // procedures may have side effects
             });
-            // Diagnostic stays as-is — MVP inlining only fires report
-            // statements from the procedure body; signal assignments,
-            // wait, function-arg evaluation etc. still go unmodelled.
-            SkipDiagnosticLog.Instance.AddWarning(
-                "VHD-PROC-PARTIAL",
-                procedureNameRaw,
-                $"Procedure '{procedureNameRaw}' body is captured but only " +
-                "`report` statements execute at call sites (F-G-12 MVP). " +
-                "Signal assignments, wait, and nested calls are not modelled.");
         }
 
         // If the loop exited without matching a real `end procedure`

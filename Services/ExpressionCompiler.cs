@@ -1,0 +1,1370 @@
+using System.Text.RegularExpressions;
+using Interpreter.Ir;
+using Interpreter.Models;
+using Interpreter.Repositories;
+using Parser.Models;
+using Parser.Repositories;
+using Parser.Services;
+
+namespace Interpreter.Services;
+
+/// <summary>
+/// Compiles the text of one VHDL expression, once, into an <see cref="IrExpr"/>: tokenizes it,
+/// resolves every name against the scope (objects, constants, functions, attributes), and
+/// orders operands and operators in postfix (<see cref="ShuntingYard"/>). It never splits on
+/// <c>&lt;=</c>/<c>:=</c>: <c>a &lt;= b</c> here is the relational operator (G105). The text of an
+/// assignment's right-hand side and of every condition goes through here; nothing compiles
+/// again while simulating (v3.2.2).
+/// </summary>
+internal sealed class ExpressionCompiler
+{
+    /// <summary>The objects visible to the expression.</summary>
+    private HashSet<Variable> Variables { get; }
+
+    /// <summary>1-based source line, for diagnostics (0 = unknown).</summary>
+    private int SourceLine { get; }
+
+    // The type an aggregate without a typed partner takes: the assignment target's shape.
+    private readonly Variable? _shape;
+
+    /// <summary>True when the expression has a relational operator (read by assignments).</summary>
+    public bool HasComparison { get; private set; }
+
+    private readonly string _text;
+
+    /// <param name="text">The expression as written.</param>
+    /// <param name="scope">The objects visible to it.</param>
+    /// <param name="sourceLine">1-based source line (0 = unknown).</param>
+    /// <param name="shape">The type an untyped aggregate takes (the assignment target's), or null.</param>
+    public ExpressionCompiler(string text, HashSet<Variable> scope, int sourceLine, Variable? shape = null)
+    {
+        _text = text;
+        Variables = scope;
+        SourceLine = sourceLine;
+        _shape = shape;
+        _data = DropQualifierMarks(new Tokenizer().TokenizeLineReturn(text));
+    }
+
+    /// <summary>Compiles <paramref name="text"/> as an expression (never as an assignment).</summary>
+    public static IrExpr Compile(string text, HashSet<Variable> scope, int sourceLine = 0) =>
+        new ExpressionCompiler(text, scope, sourceLine).Compile();
+
+    /// <summary>
+    /// <see cref="Compile(string, HashSet{Variable}, int)"/>, or null when the text does not compile:
+    /// for statements that keep reporting such an error when they run, as before v3.2.2.
+    /// </summary>
+    public static IrExpr? TryCompile(string text, HashSet<Variable> scope, int sourceLine = 0)
+    {
+        try { return Compile(text, scope, sourceLine); }
+        catch (Exception e) when (e is not SimulationRuntimeException) { return null; }
+    }
+
+    /// <summary>The compiled expression.</summary>
+    public IrExpr Compile()
+    {
+        var profile = ParseProfile.Enabled ? System.Diagnostics.Stopwatch.StartNew() : null;
+        var postfix = new ShuntingYard(WithUnarySigns([.. Syntetize()])).Result.ToArray();
+        profile?.Stop();
+        ParseProfile.RecordExpressionCompile(profile?.ElapsedTicks ?? 0);
+        return new IrExpr(postfix, _text, SourceLine);
+    }
+
+    private string[] _data;
+    private int _currentSyntetizeIndex = 0;
+
+    // v0.13.0 Fix: Use static shared Regex instances to prevent memory bloat
+    // Previously each Operation created 4 new Regex objects, causing significant memory allocation
+    // when processing many expressions (e.g., large VHDL files with many signals/assignments)
+    private static readonly RegexOptions _optionsCompiled = RegexOptions.Compiled;
+    private static readonly Regex _variableRegex = new(Constants.IDENTIFIERS, _optionsCompiled);
+    private static readonly Regex _operators = new(Constants.OPERATORS, _optionsCompiled);
+    private static readonly Regex _logicOperators = new(Constants.LOGIC_OPERATORS, _optionsCompiled);
+    private static readonly Regex _arithOperators = new(Constants.ARITH_OPERATORS, _optionsCompiled);
+    private static readonly LiteralsFinder _finder = new();
+
+    // v0.17.0: Atomic counter for literal names - replaces expensive Guid.NewGuid()
+    private static int _literalCounter = 0;
+
+    /// <summary>
+    /// VHDL sign operators: a <c>-</c>/<c>+</c> that starts an expression (first item, or right after
+    /// <c>(</c>, <c>,</c> or another operator) applies to the whole following term, so it reads
+    /// as <c>0 - term</c> / <c>0 + term</c> (<c>a &lt;= -7;</c>, <c>x := -n * 2;</c>). A logical
+    /// operator in that position is a VHDL-2008 unary reduction (<c>and v</c>).
+    /// </summary>
+    internal static List<object> WithUnarySigns(List<object> items)
+    {
+        var result = new List<object>(items.Count + 1);
+        foreach (var item in items)
+        {
+            bool prefix = result.Count == 0 || result[^1] is Operator { OperatorName: not ")" };
+            if (prefix && item is Operator { OperatorName: "-" or "+" })
+                result.Add(new Variable($"Literal-{Interlocked.Increment(ref _literalCounter)}", "0", Constants.DATATYPES.INTEGER) { IsConstant = true });
+            else if (prefix && item is Operator op && StdLogic.Binary(op.OperatorName) is not null && !op.OperatorName.StartsWith('?'))
+            {
+                result.Add(new Operator(op.OperatorName).AsReduction());
+                continue;
+            }
+            result.Add(item);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Synthesizes the operation.
+    /// </summary>
+    /// <returns>The synthesized operation.</returns>
+    private object[] Syntetize(){
+        List<object> items = new();
+        bool isComparation = false;
+        int iterations = 0;
+        const int maxIterations = 5000;
+        while (_currentSyntetizeIndex < _data.Length && iterations < maxIterations)
+        {
+            iterations++;
+            var currentItem = _data[_currentSyntetizeIndex];
+            object item = new();
+            if (currentItem == ";")
+            {
+                _currentSyntetizeIndex++;
+                continue;
+            }
+
+            // Record / array aggregates: `(lo => a, hi => b)`, `(a, b)`,
+            // `(0 => a, others => '0')`, at operand position.
+            if (currentItem == "(" && (items.Count == 0 || items[^1] is Operator { OperatorName: not ")" })
+                && TryParseAggregate(items) is { } aggregate)
+            {
+                items.Add(aggregate);
+                continue;
+            }
+
+            // Handle aggregate expressions like (others => '0')
+            if (currentItem.ToLower() == "others")
+            {
+                // The leading `(` of the aggregate was already pushed onto
+                // `items` by a previous loop iteration that fell through to
+                // the generic operator path. ParseOthersAggregate consumes
+                // the closing `)` token but not the opening `(` from items —
+                // so without this step, the postfix output ends up with an
+                // unmatched `(` operator that later tries to pop two
+                // operands and stack-empties (cycle 7 of the m3-counter-wrap
+                // / clk-divider-toggle exercises was the real-world repro:
+                // the aggregate body fired the moment the wrap condition
+                // evaluated true). Drop the trailing `(` so the aggregate
+                // becomes a single self-contained operand.
+                if (items.Count > 0 &&
+                    items[^1] is Operator stray &&
+                    stray.OperatorName == "(")
+                {
+                    items.RemoveAt(items.Count - 1);
+                }
+
+                // Parse (others => value) and create a variable with the aggregate value
+                var aggregateResult = ParseOthersAggregate();
+                if (aggregateResult.success)
+                {
+                    items.Add(aggregateResult.variable);
+                    continue;
+                }
+                // v0.13.0: If parsing failed, skip this token to avoid infinite loop
+                _currentSyntetizeIndex++;
+                continue;
+            }
+
+            // v0.13.0 Fix: Skip 'downto' and 'to' keywords - they're handled within ParseIndexedAccess
+            // but if we encounter them at the top level during expression synthesis, skip them
+            // Example: signal(7 downto 0) - the 'downto' is not part of the arithmetic expression
+            if (currentItem.ToLower() == "downto" || currentItem.ToLower() == "to")
+            {
+                _currentSyntetizeIndex++;
+                continue;
+            }
+
+            // v0.13.0 Fix: Skip 'when' and 'else' keywords for conditional signal assignments
+            // These are used in concurrent conditional assignments like:
+            // signal <= value1 when condition1 else value2 when condition2 else default;
+            // For simulation purposes, we use the first value and skip the conditional part
+            // (Full conditional assignment support would require additional infrastructure)
+            if (currentItem.ToLower() == "when")
+            {
+                // Skip everything until we find 'else' or end of expression
+                while (_currentSyntetizeIndex < _data.Length)
+                {
+                    if (_data[_currentSyntetizeIndex].ToLower() == "else")
+                    {
+                        _currentSyntetizeIndex++; // skip 'else'
+                        break;
+                    }
+                    _currentSyntetizeIndex++;
+                }
+                continue;
+            }
+
+            // Check for signal attributes (e.g., clk'event). Tier 4.1: dynamic
+            // attributes now come back as DeferredAttribute so Execute() re-
+            // evaluates against live handler state; static ones stay Variable.
+            var attributeResult = TryParseSignalAttribute(currentItem);
+            if (attributeResult.isAttribute)
+            {
+                items.Add(attributeResult.result);
+                _currentSyntetizeIndex++;
+                continue;
+            }
+
+            // Check for standard function calls (e.g., rising_edge(clk))
+            var functionResult = TryParseStandardFunction(currentItem);
+            if (functionResult.isFunction)
+            {
+                item = functionResult.result;  // Can be Variable or DeferredFunction
+                items.Add(item);
+                _currentSyntetizeIndex++;
+                continue;
+            }
+
+            // A physical literal (`10 ns`, `2.5 us`) is one time value, in femtoseconds.
+            if (_currentSyntetizeIndex + 1 < _data.Length && PhysicalTime.IsUnit(_data[_currentSyntetizeIndex + 1])
+                && PhysicalTime.TryLiteral(currentItem, _data[_currentSyntetizeIndex + 1], out long timeFs))
+            {
+                items.Add(PhysicalTime.Value(timeFs, $"Literal-{Interlocked.Increment(ref _literalCounter)}"));
+                _currentSyntetizeIndex += 2;
+                continue;
+            }
+
+            // `now`: the simulation time, read when the expression is evaluated.
+            if (currentItem.Equals("now", StringComparison.OrdinalIgnoreCase) && !Variables.Contains(currentItem))
+            {
+                items.Add(new NowOperand());
+                _currentSyntetizeIndex++;
+                continue;
+            }
+
+            if (_operators.IsMatch(currentItem.ToLower()))
+            {
+                isComparation = true;
+                item = new Operator(currentItem);
+            }
+            else if (_arithOperators.IsMatch(currentItem) || _logicOperators.IsMatch(currentItem.ToLower()))
+            {
+                item = new Operator(currentItem);
+            }
+            else if (_finder.IsLiteral(currentItem))
+            {
+                Constants.DATATYPES type = _finder.GetDataType(currentItem);
+                // A based bit-string literal (x"0F", o"7", b"01") stands for its bits.
+                object literal = currentItem.Length > 2 && currentItem[1] == '"' && HdlLiteral.TryBits(currentItem, out string based)
+                    ? based : currentItem;
+                // v0.17.0: Use atomic counter instead of expensive Guid.NewGuid()
+                item = new Variable($"Literal-{Interlocked.Increment(ref _literalCounter)}", literal, type) { IsConstant = true };
+            }
+            else if (_variableRegex.IsMatch(currentItem))
+            {
+                // Check if this is a function call (next token will be parenthesis)
+                if (_currentSyntetizeIndex + 1 < _data.Length &&
+                    _data[_currentSyntetizeIndex + 1] == "(")
+                {
+                    // Could be standard function, user-defined function, or array access
+                    if (StandardFunctions.IsStandardFunction(currentItem))
+                    {
+                        var funcResult = ParseFunctionCall(currentItem);
+                        if (funcResult.success)
+                        {
+                            items.Add(funcResult.result);  // Can be Variable or DeferredFunction
+                            continue;
+                        }
+                    }
+                    else if (!Variables.Contains(currentItem) && StandardFunctions.CouldBeFunction(currentItem))
+                    {
+                        // User-defined function. 2026-07-20 — wrapper (DeferredUserFunction
+                        // when body is registered, or legacy stub Variable otherwise) is
+                        // returned as `object`; Execute() branches on the type at fire time.
+                        var funcResult = ParseUserDefinedFunctionCall(currentItem);
+                        if (funcResult.success)
+                        {
+                            items.Add(funcResult.item);
+                            continue;
+                        }
+                    }
+                }
+
+                // v1.17.0 (P3): resolve an undeclared identifier against the
+                // package-constant registry before giving up. A name that is a
+                // real constant materialises as a typed Variable (this also fixes
+                // the latent "package constant evaluates to 0" bug, where such a
+                // name used to fall through to the 8-bit stub). A name that is
+                // neither a signal/port/generic/alias nor a package constant is a
+                // genuine undeclared-identifier error — GHDL: `no declaration for
+                // "X"`. A token still followed by `(` is a function/array edge
+                // that slipped past the branches above (e.g. a standard-function
+                // parse that failed); keep the historical stub there rather than
+                // mis-reporting it as undeclared.
+                Variable variable;
+                if (!Variables.Contains(currentItem))
+                {
+                    // NB: `GetConstant(...) is { }` — a true null test. Variable
+                    // overloads `operator !=`/`==`, so a plain `!= null` would
+                    // bind to those overloads and report a null reference as
+                    // non-null; the pattern bypasses them.
+                    if (PackageRegistry.Instance.GetConstant(currentItem) is { } pkgConst)
+                    {
+                        variable = MaterializeConstant(pkgConst);
+                    }
+                    else if (_currentSyntetizeIndex + 1 < _data.Length &&
+                             _data[_currentSyntetizeIndex + 1] == "(")
+                    {
+                        variable = new Variable(currentItem, "00000000", Constants.DATATYPES.STD_LOGIC_VECTOR)
+                        {
+                            Size = 8,
+                            IsStub = true
+                        };
+                    }
+                    else if (IsPredefinedName(currentItem) ||
+                             PackageRegistry.Instance.IsDeclaredName(currentItem))
+                    {
+                        // Either a VHDL predefined name always in scope (e.g. `now`)
+                        // or a name that IS declared somewhere in the source but that
+                        // Kmila's scope-builder did not evaluate into the live Variable
+                        // set (e.g. a local constant whose initializer references a
+                        // generic). Not an undeclared-identifier error — keep the
+                        // historical stub so synthesis proceeds as before.
+                        variable = new Variable(currentItem, "00000000", Constants.DATATYPES.STD_LOGIC_VECTOR)
+                        {
+                            Size = 8,
+                            IsStub = true
+                        };
+                    }
+                    else
+                    {
+                        throw new Parser.Models.ParserException(
+                            $"no declaration for \"{currentItem}\"", SourceLine, 0, currentItem);
+                    }
+                }
+                else
+                {
+                    variable = Variables.First(p => p.Name.ToLower().Equals(currentItem.ToLower()));
+                }
+
+                // Record field paths through this object (`m(i).lo`, `p.a.b`).
+                if ((variable.Layout != null || variable.ElementShape?.Layout != null)
+                    && TryParseFieldPath() is { } fieldRead)
+                {
+                    items.Add(fieldRead);
+                    continue;
+                }
+
+                // Check for array/vector element access: var(index). Use
+                // the deferred form so the bit is re-read at expression
+                // evaluation time rather than frozen at parse time.
+                // Bench Phase F bug #5 sub-cause D fix.
+                if (_currentSyntetizeIndex + 1 < _data.Length && _data[_currentSyntetizeIndex + 1] == "(")
+                {
+                    _pendingDynamicIndexSource = null;
+                    _pendingDynamicIndexVar = null;
+                    _pendingDynamicIndexExpression = null;
+                    var idx = ParseIndexedAccessDeferred(variable);
+                    if (idx.success)
+                    {
+                        items.Add(idx.deferred!);
+                        continue;
+                    }
+                    if (_pendingDynamicIndexSource is not null && _pendingDynamicIndexVar is not null)
+                    {
+                        items.Add(new Models.DynamicIndex(_pendingDynamicIndexSource, _pendingDynamicIndexVar));
+                        _pendingDynamicIndexSource = null;
+                        _pendingDynamicIndexVar = null;
+                        continue;
+                    }
+                    if (_pendingDynamicIndexSource is not null && _pendingDynamicIndexExpression is not null)
+                    {
+                        items.Add(new Models.DynamicIndex(_pendingDynamicIndexSource,
+                                                          _pendingDynamicIndexExpression,
+                                                          Variables));
+                        _pendingDynamicIndexSource = null;
+                        _pendingDynamicIndexExpression = null;
+                        continue;
+                    }
+                }
+
+                item = variable;
+            }
+            else if (currentItem.Contains('.') && TryParseFieldPath() is { } fieldRead)
+            {
+                // `p.lo`, `q.a.hi`, `r.d(2)` — one selected-name token.
+                items.Add(fieldRead);
+                continue;
+            }
+            else if (currentItem.Split('.') is [.., var package, var name]
+                     && PackageRegistry.Instance.GetConstant(package, name) is { } selected)
+            {
+                // `work.pkg.c` / `pkg.c` — a package constant by selected name.
+                item = MaterializeConstant(selected);
+            }
+            else
+                item = new Operator(currentItem);
+
+            items.Add(item);
+            _currentSyntetizeIndex++;
+        }
+        if (isComparation)
+        {
+            HasComparison = true;
+            List<object> newItems = new();
+            foreach (var item in items)
+            {
+                if (item is Variable vari && vari.Name.Contains("Literal"))
+                    vari.PortType = Constants.PortType.OUT;
+                newItems.Add(item);
+            }
+            items = newItems;
+        }
+        return items.ToArray();
+    }
+
+    /// <summary>
+    /// Attempts to parse a signal attribute expression like "clk'event".
+    /// Tier 4.1 (2026-07-28): dynamic attributes (`event`, `last_value`,
+    /// `stable`, `active`) return a <see cref="Models.DeferredAttribute"/>
+    /// so Execute() re-evaluates against live SignalAttributeHandler state;
+    /// static integer-class attributes (`length`/`high`/`low`/`left`/`right`)
+    /// still inline-evaluate to a plain Variable since their value is fixed
+    /// at declaration time.
+    /// </summary>
+    /// <param name="token">The token to parse.</param>
+    /// <returns>Tuple of (isAttribute, result) where result is either a Variable (static attrs) or DeferredAttribute (dynamic).</returns>
+    private (bool isAttribute, object result) TryParseSignalAttribute(string token)
+    {
+        if (!token.Contains("'")) return (false, null!);
+        int apostropheIndex = token.IndexOf("'");
+        if (apostropheIndex == 0) return (false, null!);
+
+        string signalName = token[..apostropheIndex].Trim();
+        string attributeName = token[(apostropheIndex + 1)..].Trim().ToLower();
+
+        // Known signal attributes. Bench bug #23 (P4): 'length is a
+        // value-class array attribute (returns the vector / array length
+        // as an integer). Without it, `to_unsigned(N, slot_cnt'length)`
+        // tokens corrupted the surrounding function-call arg list and the
+        // parser ran past `end architecture;` consuming tokens until EOF.
+        string[] validAttributes = ["event", "last_value", "stable", "active", "length", "high", "low", "left", "right", "ascending"];
+        if (!validAttributes.Contains(attributeName)) return (false, null!);
+
+        var signal = Variables.FirstOrDefault(v => v.Name.Equals(signalName, StringComparison.OrdinalIgnoreCase));
+        if (signal is null) return (false, null!);
+
+        // Dynamic attributes: wrap in DeferredAttribute so Execute() re-evaluates.
+        if (attributeName is "event" or "last_value" or "stable" or "active")
+        {
+            Constants.DATATYPES resultType = attributeName == "last_value"
+                ? signal.Type
+                : Constants.DATATYPES.BOOLEAN;
+
+            // Peek ahead for `'stable(T)` argument. VECTORS_ATTRIBUTES tokens
+            // glue as `sig'stable`; the (T) part arrives as separate tokens.
+            long? timeArg = null;
+            if (attributeName == "stable")
+                timeArg = TryConsumeStableTimeArg();
+
+            return (true, new Models.DeferredAttribute(signal, attributeName, resultType, timeArg));
+        }
+
+        // Range-aware static attributes. Derive 'left/'right/'high/'low/'ascending
+        // from the declared range when present; otherwise fall back to the
+        // conventional (Size-1 downto 0) form (identical to the legacy values).
+        int effLeft  = signal.HasDeclaredRange ? signal.LeftBound!.Value  : Math.Max(0, signal.Size - 1);
+        int effRight = signal.HasDeclaredRange ? signal.RightBound!.Value : 0;
+        bool effDownto = !signal.HasDeclaredRange || signal.IsDownto;
+
+        // 'ascending is a BOOLEAN attribute — type the result accordingly.
+        if (attributeName == "ascending")
+        {
+            var ascVar = new Variable(
+                $"Attribute-{signalName}'ascending",
+                effDownto ? "false" : "true",
+                Constants.DATATYPES.BOOLEAN);
+            ascVar.PortType = Constants.PortType.OUT;
+            return (true, ascVar);
+        }
+
+        object attributeValue = attributeName switch
+        {
+            "length" => signal.Size,
+            "high"   => Math.Max(effLeft, effRight),
+            "low"    => Math.Min(effLeft, effRight),
+            "left"   => effLeft,
+            "right"  => effRight,
+            _        => 0
+        };
+        var resultVar = new Variable(
+            $"Attribute-{signalName}'{attributeName}",
+            attributeValue.ToString() ?? "0",
+            Constants.DATATYPES.INTEGER);
+        resultVar.PortType = Constants.PortType.OUT;
+        return (true, resultVar);
+    }
+
+    /// <summary>
+    /// Tier 4.1: peek at tokens following a `'stable` attribute and consume
+    /// `(T)` if present, returning T in femtoseconds. The scale conversion into
+    /// the tick*1000+delta units used by <see cref="SignalHistory"/> and
+    /// <see cref="SignalAttributeHandler.OnDeltaCommit"/> happens inside
+    /// <c>SignalAttributeHandler.GetStable(sig, fs)</c> using the engine's tick.
+    /// </summary>
+    private long? TryConsumeStableTimeArg()
+    {
+        // Tokens after `sig'stable`: might be `(`, `10`, `ns`, `)` or none.
+        int nextIdx = _currentSyntetizeIndex + 1;
+        if (nextIdx >= _data.Length || _data[nextIdx] != "(") return null;
+
+        int close = MatchingClose(nextIdx);
+        if (close < 0) return null;
+
+        // Body between paren: expect `<number>` `<unit>` (2 tokens) or a
+        // single integer token. Anything else — abort and don't consume.
+        int bodyLen = close - nextIdx - 1;
+        long fs;
+        if (bodyLen == 2 && PhysicalTime.TryLiteral(_data[nextIdx + 1], _data[nextIdx + 2], out long literalFs))
+        {
+            fs = literalFs;
+        }
+        else if (bodyLen == 1 && long.TryParse(_data[nextIdx + 1], out var raw))
+        {
+            fs = raw * PhysicalTime.FsPerNs;  // bare integer — treated as ns
+        }
+        else
+        {
+            return null;
+        }
+
+        // Advance past the (T) — the outer loop already does one ++ for the
+        // attribute token itself, so we need to skip (bodyLen + 2) more.
+        _currentSyntetizeIndex += bodyLen + 2;
+
+        // The scale to tick*1000+delta happens inside SignalAttributeHandler.GetStable.
+        return fs;
+    }
+
+    /// <summary>
+    /// Attempts to parse a standard function call like "rising_edge(clk)".
+    /// This handles the case where the function call is a single token.
+    /// </summary>
+    /// <returns>
+    /// A tuple where the result can be either a Variable (for functions evaluated at parse time)
+    /// or a DeferredFunction (for functions that must be evaluated at execution time).
+    /// </returns>
+    private (bool isFunction, object result) TryParseStandardFunction(string token)
+    {
+        // Check if token contains parentheses (function call pattern: funcname(arg))
+        int openParen = token.IndexOf('(');
+        int closeParen = token.LastIndexOf(')');
+
+        if (openParen <= 0 || closeParen < openParen)
+        {
+            return (false, null!);
+        }
+
+        string functionName = token[..openParen].Trim().ToLower();
+        string argsString = token[(openParen + 1)..closeParen].Trim();
+
+        // Check if it's a standard function
+        if (!StandardFunctions.IsStandardFunction(functionName))
+        {
+            return (false, null!);
+        }
+
+        // Parse arguments
+        List<object> args = new();
+        if (!string.IsNullOrEmpty(argsString))
+        {
+            var argParts = argsString.Split(',');
+            foreach (var arg in argParts)
+            {
+                string trimmedArg = arg.Trim();
+                var variable = Variables.FirstOrDefault(v => v.Name.Equals(trimmedArg, StringComparison.OrdinalIgnoreCase));
+                args.Add(ArgOperand(trimmedArg, variable) ?? trimmedArg);
+            }
+        }
+
+        return (true, StandardCall(functionName, args));
+    }
+
+    /// <summary>
+    /// Parses a function call where the function name and parentheses are separate tokens.
+    /// </summary>
+    /// <returns>
+    /// A tuple where the result can be either a Variable (for functions evaluated at parse time)
+    /// or a DeferredFunction (for functions that must be evaluated at execution time).
+    /// </returns>
+    private (bool success, object result) ParseFunctionCall(string functionName)
+    {
+        // Skip the function name
+        _currentSyntetizeIndex++;
+
+        // Expect opening parenthesis
+        if (_currentSyntetizeIndex >= _data.Length || _data[_currentSyntetizeIndex] != "(")
+        {
+            return (false, null!);
+        }
+        _currentSyntetizeIndex++; // Skip (
+
+        // Collect arguments until closing parenthesis.
+        //
+        // Historical shape: each token at depth 1 was pushed to `args`
+        // individually; commas were the ONLY arg separator (and were
+        // no-op'd rather than triggering a flush). That collapsed a
+        // sub-expression like `unsigned(a) + unsigned(b)` into three
+        // args `[a-val, "+", b-val]` — the outer cast primitive then
+        // saw a malformed arg count and returned empty. `argBuffer`
+        // buffers tokens *within one comma-separated arg*, and
+        // `FoldArgExpression` reduces the buffered items (which may
+        // contain Operators) to a single Variable before pushing to
+        // `args`. Single-token args behave identically to the legacy
+        // path — the fix is invisible unless the arg is a sub-expr.
+        List<object> args = new();
+        List<object> argBuffer = new();
+        int parenDepth = 1;
+
+        void FlushArg()
+        {
+            if (argBuffer.Count == 0) return;
+            args.Add(FoldArgExpression(argBuffer));
+            argBuffer.Clear();
+        }
+
+        while (_currentSyntetizeIndex < _data.Length && parenDepth > 0)
+        {
+            string token = _data[_currentSyntetizeIndex];
+
+            if (token == "(")
+            {
+                parenDepth++;
+            }
+            else if (token == ")")
+            {
+                parenDepth--;
+                if (parenDepth == 0)
+                {
+                    FlushArg();
+                    _currentSyntetizeIndex++;
+                    break;
+                }
+            }
+            else if (token == "," && parenDepth == 1)
+            {
+                FlushArg();
+            }
+            else if (token != ";" && parenDepth == 1)
+            {
+                // Detect a nested function call:
+                //   <fn_name> (              ← we want to recurse so the
+                //                              inner call's args don't get
+                //                              swallowed by the outer loop's
+                //                              depth tracking.
+                // The `_currentSyntetizeIndex+1 < _data.Length` guard avoids
+                // walking off the end on a malformed expression. Function
+                // identity is established via:
+                //   • StandardFunctions.IsStandardFunction — covers IEEE
+                //     names + clog2 + the legacy aliases (to_integer,
+                //     unsigned, signed, conv_*, …);
+                //   • Models.FunctionRegistry.IsKnown — covers user-defined
+                //     functions registered by the IEEE library compiler or
+                //     by the user's own package source.
+                // When the recursive call succeeds, _currentSyntetizeIndex
+                // already advanced past the inner `)`, so we `continue` to
+                // skip the trailing index increment and let the outer loop
+                // re-check `parenDepth > 0` against the next token.
+                bool nextIsParen = _currentSyntetizeIndex + 1 < _data.Length
+                                && _data[_currentSyntetizeIndex + 1] == "(";
+                bool isKnownFn = nextIsParen && _variableRegex.IsMatch(token)
+                              && (StandardFunctions.IsStandardFunction(token)
+                               || Services.FunctionRegistry.Instance.IsKnown(token));
+                if (isKnownFn)
+                {
+                    // A user function inside a standard call (`to_unsigned(f(x), 8)`) is a
+                    // user call, evaluated with its body (G101: it was taken as a builtin → 0).
+                    (bool success, object result) nested = StandardFunctions.IsStandardFunction(token)
+                        ? ParseFunctionCall(token)
+                        : ParseUserDefinedFunctionCall(token);
+                    if (nested.success)
+                    {
+                        argBuffer.Add(nested.result);
+                        continue;
+                    }
+                    // Recursive parse failed — fall through to the legacy
+                    // bare-string path so the original behaviour (silent
+                    // arg drop) is preserved on error paths.
+                }
+
+                // This is an argument (legacy path: identifier resolves to
+                // a Variable, integer literal, or bare token).
+                var variable = Variables.Where(v => !ReferenceEquals(v, null))
+                    .FirstOrDefault(v => !string.IsNullOrEmpty(v.Name) &&
+                        v.Name.Equals(token, StringComparison.OrdinalIgnoreCase));
+
+                // Record field argument: `to_unsigned(c.lim, 4)`, `f(m(i).lo)`.
+                if ((token.Contains('.') || variable?.Layout != null || variable?.ElementShape?.Layout != null)
+                    && TryParseFieldPath() is { } fieldArg)
+                {
+                    argBuffer.Add(IrExpr.FromInfix([fieldArg]));
+                    continue;
+                }
+
+                // Bench bug #20 (P2A LOAD pipeline): a slice / index access
+                // on a Variable arg — `mbr_reg(7 downto 0)`, `mem(idx)` —
+                // would otherwise lose the slice info and the called
+                // function would see the whole vector. When the arg looks
+                // like `<var> ( <int> [downto|to <int>] )`, build a
+                // DeferredIndex so the slice is re-evaluated at call time.
+                if (!ReferenceEquals(variable, null) && nextIsParen)
+                {
+                    var idxArg = TryConsumeSliceArg(variable);
+                    if (idxArg != null)
+                    {
+                        argBuffer.Add(idxArg);
+                        continue; // index already past the inner ')'
+                    }
+                }
+
+                if (ArgOperand(token, variable) is { } operand)
+                {
+                    argBuffer.Add(operand);
+                }
+                else if (token == "&" || _arithOperators.IsMatch(token) || _logicOperators.IsMatch(token.ToLower()))
+                {
+                    // Binary / unary operator inside a function-call argument.
+                    // Recording it as an Operator (not a bare string) lets
+                    // FoldArgExpression collapse the sub-expression into a
+                    // single Variable when the arg is flushed. Was the
+                    // silent-empty-arg trap that broke `std_logic_vector(
+                    // unsigned(a) + unsigned(b))`-style one-liners.
+                    argBuffer.Add(new Operator(token));
+                }
+                else
+                {
+                    argBuffer.Add(token);
+                }
+            }
+
+            _currentSyntetizeIndex++;
+        }
+        FlushArg();
+
+        // v0.17.0: functions read while simulating (edges, conversions of live values) are deferred.
+        return (true, StandardCall(functionName, args));
+    }
+
+    /// <summary>
+    /// One function-call argument token as an operand: the declared object
+    /// <paramref name="variable"/> it names, an attribute (<c>s'length</c>, G84),
+    /// or an integer literal; null otherwise. Shared by both call parse paths.
+    /// </summary>
+    private object? ArgOperand(string token, Variable? variable) =>
+        variable is not null ? variable
+        : TryParseSignalAttribute(token) is (true, var attribute) ? attribute
+        : int.TryParse(token, out int n) ? n
+        : null;
+
+    /// <summary>
+    /// A standard-function call: deferred (evaluated while simulating) when its value
+    /// depends on live state, else its value now — the single place both parse paths build one.
+    /// </summary>
+    private object StandardCall(string functionName, List<object> args) =>
+        Models.DeferredFunction.ShouldDefer(functionName)
+            ? new Models.DeferredFunction(functionName, args.ToArray(), StandardFunctions.ResultType(functionName, args), Variables)
+            : StandardFunctions.Result(functionName, StandardFunctions.EvaluateFunction(functionName, args.ToArray(), Variables), args);
+
+    // Reduce a buffered function-call argument (mix of Variables,
+    // DeferredFunctions, DeferredIndex, ints, and Operators) into a single
+    // value suitable for passing to a StandardFunctions primitive.
+    //
+    // Called by ParseFunctionCall on every comma / closing paren so a
+    // sub-expression like `unsigned(a) + unsigned(b)` inside
+    // `std_logic_vector(...)` reduces to one arg rather than three
+    // pseudo-args.
+    //
+    // When the buffer holds a real expression (>1 item), we wrap the item
+    // list in an IrExpr instead of evaluating at parse time.
+    // This is essential: IEEE cast/arith primitives run through
+    // DeferredFunction — evaluating the sub-expression at parse time
+    // would capture the pre-elaboration values of any Variables it
+    // reads (typically all 0s), and the outer DeferredFunction would
+    // keep evaluating that frozen constant on every tick regardless of
+    // how the source ports change. The IrExpr re-evaluates on
+    // each Evaluate call so live values flow through.
+    private static object FoldArgExpression(List<object> items)
+    {
+        if (items.Count == 0) return "";
+        if (items.Count == 1) return items[0];
+        // Preserve the buffered list under a defensive copy so subsequent
+        // ParseFunctionCall reuse of the shared buffer doesn't mutate us.
+        return IrExpr.FromInfix(new List<object>(items));
+    }
+
+    /// <summary>
+    /// Resolves a buffered expression item to a <see cref="Variable"/> using the
+    /// same rules as the parse-time fold. Exposed for <see cref="IrExpr"/> and the standard functions.
+    /// </summary>
+    /// <param name="item">The buffered item to resolve.</param>
+    /// <returns>The resolved <see cref="Variable"/>.</returns>
+    public static Variable ToArgVariablePublic(object item) => ToArgVariable(item);
+
+    private static Variable ToArgVariable(object item)
+    {
+        Variable v = item switch
+        {
+            Variable vv => vv,
+            Models.DeferredFunction df => df.Evaluate(),
+            Models.DeferredIndex di => di.Evaluate(),
+            Models.DynamicIndex dyn => dyn.Evaluate(),
+            Models.IDeferredOperand deferred => deferred.Evaluate(),
+            IrExpr de => de.EvaluateResult(),
+            int i => new Variable("__ArgInt", i, Constants.DATATYPES.INTEGER),
+            _ => new Variable("__ArgRaw", item?.ToString() ?? "", Constants.DATATYPES.STD_LOGIC_VECTOR),
+        };
+        // Function-call return Variables (Name="Function-<fn>") come out of
+        // ParseFunctionCall / StandardFunctions without a Size set. When
+        // they're then used as an arith operand inside a folded expression,
+        // SolveArithOperation reads Size to pick the modular-arith width —
+        // a missing Size collapses width to 1 and turns 3+5 into 0. Infer
+        // Size from the string length of the current Value so downstream
+        // arith uses the right width. Only touches vector-typed values so
+        // we don't clobber INTEGER / BOOLEAN sizes elsewhere.
+        if (v.Type == Constants.DATATYPES.STD_LOGIC_VECTOR && v.Size <= 0)
+        {
+            var s = v.Value?.ToString();
+            if (!string.IsNullOrEmpty(s)) v.Size = s.Length;
+        }
+        return v;
+    }
+
+    /// <summary>
+    /// A qualified expression <c>T'(e)</c> has the value of <c>(e)</c>: the
+    /// type mark only fixes the type GHDL resolves the expression to, so the
+    /// mark is dropped and the parenthesised operand kept.
+    /// </summary>
+    private static string[] DropQualifierMarks(string[] tokens)
+    {
+        if (!tokens.Any(Parser.Models.Token.IsQualifierMarkText)) return tokens;
+        var kept = new List<string>(tokens.Length);
+        for (int i = 0; i < tokens.Length; i++)
+            if (!(Parser.Models.Token.IsQualifierMarkText(tokens[i]) && i + 1 < tokens.Length && tokens[i + 1] == "("))
+                kept.Add(tokens[i]);
+        return [.. kept];
+    }
+
+    /// <summary>
+    /// v1.17.0 (P3): VHDL predefined parameterless names that resolve to no
+    /// user declaration yet are always in scope, so the undeclared-identifier
+    /// check must not reject them. <c>now</c> (the current simulation time) is
+    /// the one the sample corpus exercises.
+    /// </summary>
+    private static bool IsPredefinedName(string name) =>
+        string.Equals(name, "now", StringComparison.OrdinalIgnoreCase);
+
+    private static Variable MaterializeConstant(Variable c)
+    {
+        object value = c.Value;
+        Constants.DATATYPES type = c.Type;
+        int size = c.Size;
+
+        if (type == Constants.DATATYPES.UNKNOWN)
+        {
+            if (value is int)
+            {
+                type = Constants.DATATYPES.INTEGER;
+            }
+            else if (value is string vs)
+            {
+                string bare = vs.Trim().Trim('"');
+                if (int.TryParse(bare.Replace("_", string.Empty), out _))
+                {
+                    type = Constants.DATATYPES.INTEGER;
+                }
+                else if (bare.Length > 0 &&
+                         bare.All(ch => "01UXZWLH-".IndexOf(char.ToUpperInvariant(ch)) >= 0))
+                {
+                    type = Constants.DATATYPES.STD_LOGIC_VECTOR;
+                    size = bare.Length;
+                    value = bare;
+                }
+                else
+                {
+                    // Unresolvable value (e.g. an enum-literal name) — fall back
+                    // to the historical vector shape so synthesis still proceeds.
+                    type = Constants.DATATYPES.STD_LOGIC_VECTOR;
+                }
+            }
+        }
+
+        var mv = new Variable(c.Name, value, type, size) { IsConstant = true };
+        mv.CopyShapeFrom(c);
+        return mv;
+    }
+
+    /// <summary>
+    /// Parse a user-defined function call and return either a
+    /// <see cref="Models.DeferredUserFunction"/> wrapper (when the function
+    /// body is registered — Evaluate each fire) or a static stub
+    /// <see cref="Variable"/> (unknown / IEEE-stub — pre-existing legacy path).
+    /// </summary>
+    /// <remarks>
+    /// 2026-07-20 — pre-fix, this method evaluated argument expressions
+    /// eagerly and baked the function result into a <see cref="Variable"/>
+    /// pushed onto the operation's <c>Items</c>. On re-fire of the
+    /// enclosing <see cref="Operation"/> the frozen variable just
+    /// re-pushed its stale value — an LFSR routed through a user
+    /// <c>function</c> would transition once then freeze. Now the wrapper
+    /// carries the argument <b>expressions</b> and re-evaluates them
+    /// against the live scope on every <see cref="Models.DeferredUserFunction.Evaluate"/>
+    /// call. Returned as <c>object</c> so the caller pushes it as-is onto
+    /// <c>Items</c> — <see cref="Execute()"/> switches on the type and
+    /// invokes <c>Evaluate</c> per fire.
+    /// </remarks>
+    private (bool success, object item) ParseUserDefinedFunctionCall(string functionName)
+    {
+        // Skip the function name (already processed), move to "("
+        _currentSyntetizeIndex++;
+
+        if (_currentSyntetizeIndex >= _data.Length || _data[_currentSyntetizeIndex] != "(")
+            return (false, null!);
+
+        // Bench bug #19 follow-up: collect each top-level comma-separated
+        // association element (`a` or `f => a`) for the function's binder.
+        _currentSyntetizeIndex++; // consume '('
+        var argExpressions = new List<string>();
+        var currentArg = new System.Text.StringBuilder();
+        int parenDepth = 1;
+        while (_currentSyntetizeIndex < _data.Length && parenDepth > 0)
+        {
+            string token = _data[_currentSyntetizeIndex];
+            if (token == "(") parenDepth++;
+            else if (token == ")")
+            {
+                parenDepth--;
+                if (parenDepth == 0) { _currentSyntetizeIndex++; break; }
+            }
+            if (parenDepth == 1 && token == ",")
+            {
+                if (currentArg.Length > 0)
+                {
+                    argExpressions.Add(currentArg.ToString().Trim());
+                    currentArg.Clear();
+                }
+            }
+            else
+            {
+                currentArg.Append(token).Append(' ');
+            }
+            _currentSyntetizeIndex++;
+        }
+        if (currentArg.Length > 0)
+            argExpressions.Add(currentArg.ToString().Trim());
+
+        // Real path: function body registered → build a DeferredUserFunction
+        // wrapper that re-evaluates on every Operation.Execute. Falls back
+        // to the legacy "0" stub Variable when the function is unknown or
+        // has no body (keeps black-box / IEEE stubs working as before).
+        try
+        {
+            var def = PackageRegistry.Instance.GetFunction(functionName);
+            if (def != null && !string.IsNullOrEmpty(def.BodyRaw))
+            {
+                var deferred = new Models.DeferredUserFunction(
+                    functionName,
+                    argExpressions,
+                    def.ReturnType,
+                    def.ReturnTypeSize,
+                    Variables);
+                return (true, deferred);
+            }
+        }
+        catch
+        {
+            // Fall through to stub on any registry error so the rest of
+            // the expression still synthesises.
+        }
+
+        // v1.17.0 (P3): a call to a name unknown to every registry is an
+        // undefined subprogram — GHDL: `no declaration for "X"`. Signature-only
+        // package/IEEE functions (q_mul, resize, …) and constant arrays indexed
+        // like a call (rom_data(addr)) are NOT undefined: they are known to a
+        // registry, so they keep the legacy black-box stub below. Mirrors the
+        // known-callable predicate already used by ParseFunctionCall.
+        bool knownCallable = PackageRegistry.IsKnownName(functionName);
+        if (!knownCallable)
+        {
+            throw new Parser.Models.ParserException(
+                $"no declaration for \"{functionName}\"", SourceLine, 0, functionName);
+        }
+
+        // Return a stub variable representing an unresolved function result
+        // (black-box / package-header / unknown-name path).
+        var resultVar = new Variable(
+            $"UserFunction-{functionName}",
+            "0",
+            Constants.DATATYPES.STD_LOGIC_VECTOR
+        );
+        resultVar.PortType = Constants.PortType.OUT;
+        resultVar.HasPlaceholderType = true; // black-box result: the real type is unknown
+
+        return (true, resultVar);
+    }
+
+    /// <summary>
+    /// Parses an others aggregate like (others => '0').
+    /// </summary>
+    /// <returns>Tuple indicating success and the resulting variable with aggregate value.</returns>
+    private (bool success, Variable variable) ParseOthersAggregate()
+    {
+        // Current token is 'others', move past it
+        _currentSyntetizeIndex++;
+
+        // Expect '=>'
+        if (_currentSyntetizeIndex < _data.Length && _data[_currentSyntetizeIndex] == "=>")
+        {
+            _currentSyntetizeIndex++; // skip '=>'
+        }
+
+        // Only reached when the target width is unknown (a known width goes through
+        // Models.Aggregate in TryParseAggregate). Get the value. Handle three cases:
+        //   1. Literal char/bitstring:           others => '0'
+        //   2. Nested-aggregate (2D arrays):     others => ( others => '0' )
+        //   3. Plain identifier (e.g. constant): others => MY_BLANK
+        string value = "0";
+        if (_currentSyntetizeIndex < _data.Length)
+        {
+            // Nested aggregate? Look for the `( others => ...)` shape.
+            if (_data[_currentSyntetizeIndex] == "("
+                && _currentSyntetizeIndex + 1 < _data.Length
+                && string.Equals(_data[_currentSyntetizeIndex + 1], "others", StringComparison.OrdinalIgnoreCase))
+            {
+                _currentSyntetizeIndex++; // skip inner '('
+                var inner = ParseOthersAggregate();
+                if (inner.success)
+                {
+                    // Use the inner aggregate's value as the per-row payload.
+                    // The outer aggregate's repeated rows each get the inner
+                    // value verbatim.
+                    value = inner.variable.Value?.ToString() ?? "0";
+                }
+            }
+            else
+            {
+                value = _data[_currentSyntetizeIndex].Replace("'", "").Replace("\"", "");
+                _currentSyntetizeIndex++;
+            }
+        }
+
+        // Skip closing ')' if present
+        if (_currentSyntetizeIndex < _data.Length && _data[_currentSyntetizeIndex] == ")")
+        {
+            _currentSyntetizeIndex++;
+        }
+
+        // Create a variable that represents the aggregate. We DELIBERATELY
+        // do NOT pass Size to the constructor — the 4-arg ctor calls the
+        // Size setter with `value=0`, which in turn triggers
+        // `Variable.Size`'s `(others=>X)` expansion path (Parser/Models/Variable.cs)
+        // and collapses our marker to an empty string. Keeping Size at its
+        // default (0) AND skipping the setter preserves the marker string
+        // intact so `HdlLiteral.ExpandOthers` can expand it
+        // against the LHS target's declared width at assignment time.
+        var resultVar = new Variable
+        {
+            Name = $"Aggregate_others_{value}",
+            Type = Constants.DATATYPES.STD_LOGIC_VECTOR,
+            Value = $"(others=>{value})",
+            PortType = Constants.PortType.OUT,
+        };
+
+        return (true, resultVar);
+    }
+
+    /// <summary>
+    /// Parses an indexed array/vector access like A(7) or A(7 downto 0).
+    /// </summary>
+    /// <param name="variable">The variable being indexed.</param>
+    /// <returns>Tuple indicating success and the resulting indexed variable.</returns>
+    // Backward-compatible Variable-returning wrapper used by call sites
+    // that don't care about evaluation timing. Internally promotes to the
+    // deferred path so the value re-reads at execution time.
+    private (bool success, Variable variable) ParseIndexedAccess(Variable variable)
+    {
+        var deferred = ParseIndexedAccessDeferred(variable);
+        if (!deferred.success) return (false, null!);
+        return (true, deferred.deferred!.Evaluate());
+    }
+
+    /// <summary>True for an operator or a constant (literals, declared constants, generics): an operand whose value never changes during the run.</summary>
+    private static bool IsConstantOperand(object item) => item is Operator || item is Variable { IsConstant: true };
+
+    /// <summary>
+    /// Parses `name(N)` or `name(H downto L)` and returns a
+    /// <see cref="Models.DeferredIndex"/> that re-reads the source variable's
+    /// bits each time the containing expression is evaluated. The legacy
+    /// <see cref="ParseIndexedAccess"/> entry point still resolves
+    /// immediately for non-engine callers (e.g. tests).
+    /// </summary>
+    /// <summary>Index of the <c>)</c> token closing the <c>(</c> at <paramref name="open"/> in the token list, or -1.</summary>
+    private int MatchingClose(int open)
+    {
+        int depth = 0;
+        for (int i = open; i < _data.Length; i++)
+        {
+            if (_data[i] == "(") depth++;
+            else if (_data[i] == ")" && --depth == 0) return i;
+        }
+        return -1;
+    }
+
+    /// <summary>
+    /// At a name token, gathers it with its following <c>( … )</c> groups and
+    /// <c>.field</c> tokens; when that forms a <see cref="Models.ValuePath"/>
+    /// with a record field, consumes it and returns its <see cref="Models.FieldRead"/>.
+    /// Null (nothing consumed) when there is no field selector.
+    /// </summary>
+    private Models.FieldRead? TryParseFieldPath()
+    {
+        var parts = new List<string> { _data[_currentSyntetizeIndex] };
+        int next = _currentSyntetizeIndex + 1;
+        while (next < _data.Length)
+        {
+            if (_data[next] == "(")
+            {
+                int close = MatchingClose(next);
+                if (close < 0) break;
+                parts.AddRange(_data[next..(close + 1)]);
+                next = close + 1;
+            }
+            else if (Parser.Models.Token.IsFieldSelectorText(_data[next]))
+                parts.Add(_data[next++]);
+            else break;
+        }
+
+        string text = string.Join(" ", parts);
+        if (Models.ValuePath.Parse(text, Variables) is not { HasField: true } path)
+            return null;
+        if (path.FieldError is { } error)
+            throw new Parser.Models.ParserException(error, SourceLine, 0, text);
+        _currentSyntetizeIndex = next;
+        return new Models.FieldRead(path);
+    }
+
+    /// <summary>
+    /// At a <c>(</c> in operand position: when the group is an aggregate, consumes
+    /// it and returns it typed by its context — the operand it is compared or
+    /// concatenated with, else the assignment target. A lone
+    /// <c>(others =&gt; c)</c> whose width is unknown keeps the fill-marker path.
+    /// </summary>
+    private Models.Aggregate? TryParseAggregate(List<object> items)
+    {
+        int open = _currentSyntetizeIndex, close = MatchingClose(open);
+        if (close < 0) return null;
+        string inner = string.Join(" ", _data[(open + 1)..close]);
+        if (!Models.Aggregate.IsAggregate(inner)) return null;
+
+        Variable? shape = items.Count >= 2 && items[^1] is Operator && items[^2] is Variable partner
+                          && (partner.Layout != null || partner.ElementSize > 1)
+            ? partner
+            : _shape;
+        bool othersOnly = _data[open + 1].Equals("others", StringComparison.OrdinalIgnoreCase)
+                          && !inner.Contains(',');
+        // With a known width the aggregate yields the bits itself (G85, G87); only an
+        // unknown width keeps the `(others=>X)` marker, expanded at the write.
+        if (othersOnly && shape?.Layout == null && shape is not { Size: > 0 })
+            return null;
+
+        _currentSyntetizeIndex = close + 1;
+        return Models.Aggregate.Parse(inner, shape, Variables);
+    }
+
+    private (bool success, Models.DeferredIndex? deferred) ParseIndexedAccessDeferred(Variable variable)
+    {
+        // Skip the variable name (already processed), move to "("
+        _currentSyntetizeIndex++;
+
+        if (_currentSyntetizeIndex >= _data.Length || _data[_currentSyntetizeIndex] != "(")
+            return (false, null);
+
+        _currentSyntetizeIndex++; // skip "("
+
+        // Parse the index expression - could be simple "7" or range "7 downto 0"
+        int startIndex = -1;
+        int endIndex = -1;
+        bool isDownto = false;
+        bool isTo = false;
+
+        // Get start index - could be a simple number, variable, or expression.
+        // Paren-aware: the index expression itself may contain nested parens
+        // (e.g. `rom(to_integer(unsigned(addr)))`), so we track depth and
+        // only break on `downto`/`to`/`)` at the outer (depth==0) level.
+        if (_currentSyntetizeIndex < _data.Length)
+        {
+            string expr = "";
+            int tokenCount = 0;
+            int parenDepth = 0;
+            while (_currentSyntetizeIndex + tokenCount < _data.Length)
+            {
+                string token = _data[_currentSyntetizeIndex + tokenCount];
+                string tokenLower = token.ToLower();
+                if (parenDepth == 0 && (tokenLower == "downto" || tokenLower == "to" || token == ")"))
+                    break;
+                if (token == "(") parenDepth++;
+                else if (token == ")") parenDepth--;
+                expr += token + " ";
+                tokenCount++;
+            }
+            expr = expr.Trim();
+            _currentSyntetizeIndex += tokenCount;
+
+            // Try to evaluate the expression
+            if (!string.IsNullOrEmpty(expr))
+            {
+                if (int.TryParse(expr, out int idx))
+                {
+                    startIndex = idx;
+                }
+                else if (expr.Contains("-") || expr.Contains("+") || expr.Contains("*") || expr.Contains("/"))
+                {
+                    // Arithmetic over constants only (`N-1`) folds to a fixed
+                    // index; one over a signal or variable
+                    // (`to_integer(unsigned(sel)) + 1`) stays a run-time index
+                    // (below) instead of freezing the operands' parse-time values.
+                    try
+                    {
+                        Operation op = new(expr, Variables);
+                        if (op.Items.All(IsConstantOperand))
+                            startIndex = Convert.ToInt32(op.Evaluate());
+                    }
+                    catch { /* ignore errors */ }
+                }
+                else if (!expr.Contains(' '))
+                {
+                    // Bug #14: runtime-variable index. Only fires when the
+                    // index is a single identifier referring to an INTEGER
+                    // variable in scope (typically a for-loop counter).
+                    var candidate = Variables.FirstOrDefault(v =>
+                        v is not null && !string.IsNullOrEmpty(v.Name) &&
+                        v.Name.Equals(expr, StringComparison.OrdinalIgnoreCase));
+                    if (candidate is not null && candidate.Type == Constants.DATATYPES.INTEGER)
+                    {
+                        _pendingDynamicIndexSource = variable;
+                        _pendingDynamicIndexVar = candidate;
+                        // Swallow remaining tokens up to and including ')'
+                        // so the outer Syntetize stream stays aligned.
+                        while (_currentSyntetizeIndex < _data.Length && _data[_currentSyntetizeIndex] != ")")
+                            _currentSyntetizeIndex++;
+                        if (_currentSyntetizeIndex < _data.Length && _data[_currentSyntetizeIndex] == ")")
+                            _currentSyntetizeIndex++;
+                        return (false, null);
+                    }
+                }
+
+                // Bench bug #19: still no concrete int but the expression is
+                // non-trivial (function call, signal-dependent arithmetic).
+                // Capture it as a runtime-deferred expression that will be
+                // re-evaluated each delta cycle when the indexed access fires.
+                if (startIndex < 0)
+                {
+                    _pendingDynamicIndexSource = variable;
+                    _pendingDynamicIndexExpression = expr;
+                    // Swallow the closing ')' so the outer stream stays aligned.
+                    if (_currentSyntetizeIndex < _data.Length && _data[_currentSyntetizeIndex] == ")")
+                        _currentSyntetizeIndex++;
+                    return (false, null);
+                }
+            }
+        }
+
+        // Check for range (downto or to)
+        if (_currentSyntetizeIndex < _data.Length)
+        {
+            string rangeToken = _data[_currentSyntetizeIndex].ToLower();
+            if (rangeToken == "downto")
+            {
+                isDownto = true;
+                _currentSyntetizeIndex++;
+                if (_currentSyntetizeIndex < _data.Length && int.TryParse(_data[_currentSyntetizeIndex], out int end))
+                {
+                    endIndex = end;
+                    _currentSyntetizeIndex++;
+                }
+            }
+            else if (rangeToken == "to")
+            {
+                isTo = true;
+                _currentSyntetizeIndex++;
+                if (_currentSyntetizeIndex < _data.Length && int.TryParse(_data[_currentSyntetizeIndex], out int end))
+                {
+                    endIndex = end;
+                    _currentSyntetizeIndex++;
+                }
+            }
+        }
+
+        // Skip closing ")"
+        if (_currentSyntetizeIndex < _data.Length && _data[_currentSyntetizeIndex] == ")")
+        {
+            _currentSyntetizeIndex++;
+        }
+
+        // Build a DeferredIndex so the bits are re-read from the source
+        // variable each time the containing expression evaluates. Bench
+        // Phase F bug #5 sub-cause D fix.
+        bool isSlice = isDownto || isTo;
+        int high, low;
+        if (isSlice)
+        {
+            high = isDownto ? startIndex : endIndex;
+            low  = isDownto ? endIndex   : startIndex;
+        }
+        else
+        {
+            high = startIndex;
+            low  = startIndex;
+        }
+        if (startIndex < 0) return (false, null);
+        return (true, new Models.DeferredIndex(variable, high, low, isSlice));
+    }
+
+    /// <summary>
+    /// Bench bug #20 (P2A LOAD): when ParseFunctionCall encounters an arg
+    /// shaped like <c>&lt;var&gt; ( &lt;int&gt; [downto|to &lt;int&gt;] )</c>,
+    /// produce a <see cref="Models.DeferredIndex"/> so the inner slice is
+    /// re-read at call time rather than collapsing to the whole vector.
+    /// Returns null when the next tokens don't fit the slice pattern; in
+    /// that case the caller falls back to passing the Variable bare.
+    /// </summary>
+    private Models.DeferredIndex? TryConsumeSliceArg(Variable source)
+    {
+        int open = _currentSyntetizeIndex + 1; // points at '('
+        if (open >= _data.Length || _data[open] != "(") return null;
+        int close = MatchingClose(open);
+        if (close <= open + 1) return null;
+
+        // `var(N)`, `var(H downto L)` or `var(L to H)` with static bounds: literals or
+        // expressions over constants (`3-1` after generic substitution, G98).
+        var (leftText, rightText, downto) = Models.AssignmentTarget.SplitRange(string.Join(" ", _data[(open + 1)..close]));
+        if (Models.IndexValue.Parse(leftText, Variables).StaticValue is not int left) return null;
+        if (rightText is null)
+        {
+            _currentSyntetizeIndex = close + 1;
+            return new Models.DeferredIndex(source, left, left, isSlice: false);
+        }
+        if (Models.IndexValue.Parse(rightText, Variables).StaticValue is not int right) return null;
+        _currentSyntetizeIndex = close + 1;
+        return new Models.DeferredIndex(source, downto ? left : right, downto ? right : left, isSlice: true);
+    }
+
+    // Bug #14 side-channel: ParseIndexedAccessDeferred writes the source +
+    // index Variable pair here when it detects a runtime-variable index;
+    // Syntetize() reads + clears them right after the call to install a
+    // DynamicIndex operand instead of a frozen DeferredIndex.
+    private Variable? _pendingDynamicIndexSource;
+    private Variable? _pendingDynamicIndexVar;
+
+    // Bench bug #19 side-channel: ParseIndexedAccessDeferred writes the raw
+    // index expression text here when the index is a non-trivial expression
+    // (function call, signal-dependent arithmetic) that the parser can't
+    // reduce to a single integer Variable at parse time. The DynamicIndex
+    // operand built from this re-evaluates the expression each delta cycle.
+    private string? _pendingDynamicIndexExpression;
+}

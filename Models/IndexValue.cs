@@ -12,7 +12,8 @@ namespace Interpreter.Models;
 public sealed class IndexValue
 {
     private readonly int? _literal;
-    private Services.Operation? _cachedOperation;
+    // The index expression, compiled once (v3.2.2); null when it does not compile (the index is then -1).
+    private readonly Ir.IrExpr? _expression;
 
     /// <summary>The variable holding the index, in variable mode.</summary>
     public Variable? Source { get; }
@@ -29,6 +30,7 @@ public sealed class IndexValue
         Source = source;
         Expression = expression;
         Scope = scope;
+        if (expression is not null && scope is not null) _expression = Services.ExpressionCompiler.TryCompile(expression, scope);
     }
 
     /// <summary>A fixed index.</summary>
@@ -73,11 +75,10 @@ public sealed class IndexValue
                 var other => int.TryParse(other?.ToString(), out int parsed) ? parsed : -1,
             };
         }
+        if (_expression is null) return -1;
         try
         {
-            // Parse once; Evaluate re-reads its operands' live values.
-            _cachedOperation ??= new Services.Operation(Expression!, Scope!);
-            return ToInt(_cachedOperation.EvaluateResult());
+            return ToInt(_expression.EvaluateResult());
         }
         catch (Exception e) when (e is not SimulationRuntimeException)
         {

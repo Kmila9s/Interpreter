@@ -1,5 +1,6 @@
 using System.Text;
 using Interpreter.Interfaces;
+using Interpreter.Ir;
 using Interpreter.Models;
 using Interpreter.Services;
 using Parser.Models;
@@ -9,51 +10,58 @@ using static Parser.Models.Constants.TYPE;
 namespace Interpreter.Repositories;
 
 /// <summary>
-/// Represents and executes a VHDL procedure call statement.
-/// </summary>
-/// <remarks>
-/// <para><strong>Supported VHDL Syntax:</strong></para>
+/// A VHDL procedure call statement:
 /// <code>
-/// procedure_name;                     -- No arguments
-/// procedure_name(arg1, arg2);         -- Positional arguments
-/// procedure_name(param1 => val1);     -- Named arguments
+/// procedure_name;                     -- no actuals
+/// procedure_name(a1, a2);             -- positional association
+/// procedure_name(f2 => a2, f1 => a1); -- named association, any order (G109)
 /// </code>
-/// <para><strong>Execution:</strong></para>
-/// <para>
-/// Evaluates arguments, then calls FunctionExecutor.ExecuteProcedure() to execute
-/// the procedure body. Out/InOut parameters are written back to caller's variables.
-/// </para>
-/// </remarks>
+/// Its association list is bound once, when it is read (<see cref="ParameterAssociation"/>,
+/// defaults included), and its actuals compiled. Each execution runs the procedure's
+/// <see cref="SubprogramBody"/> — compiled once per shape — with a fresh
+/// <see cref="Activation"/> (v3.2.2): no text is substituted or re-parsed, a signal formal is
+/// its actual signal, a variable formal a copy (copied back for <c>out</c>/<c>inout</c>).
+/// The engine runs the body (resumable after a <c>wait</c>, or scheduled in a process with a
+/// sensitivity list); <see cref="ExecuteAsync"/> runs it immediately (from a function body).
+/// </summary>
 public class ProcedureCallStatement : ISControl
 {
-    /// <summary>The tokens of each procedure body, lexed once (the body text never changes after analysis).</summary>
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FunctionDefinition, string[]> BodyTokens = new();
-
-    /// <summary>The variables in scope during procedure argument evaluation.</summary>
     private readonly HashSet<Variable> _variables;
-    /// <summary>The token stream used for parsing the procedure call, or null if constructed explicitly.</summary>
-    private readonly TokenStream? _streamer;
+    private readonly TokenStream _streamer;
+    private int _line;
 
-    /// <summary>
-    /// Gets the procedure name being called.
-    /// </summary>
+    /// <summary>The association elements as written (<c>a</c> or <c>f =&gt; a</c>).</summary>
+    private readonly List<string> _associations = [];
+
+    // The procedure and, per formal, what a call binds to it (null when the procedure has no body).
+    private FunctionDefinition? _definition;
+    private Variable?[] _signalActuals = [];
+    private IrExpr?[] _valueActuals = [];
+    private Variable?[] _actualObjects = [];
+    // The out/inout variable formals and the actual each is copied to; the `in` signal formals
+    // whose actual is a part of a signal (re-read on resume).
+    private (int Formal, AssignmentTarget Target)[] _copyOut = [];
+    private (int Formal, IrExpr Actual)[] _refreshed = [];
+    private SubprogramBody? _body;
+
+    /// <summary>Gets the procedure name.</summary>
     public string ProcedureName { get; private set; } = string.Empty;
 
-    /// <summary>
-    /// Gets the raw argument strings.
-    /// </summary>
+    /// <summary>The actuals as written, without any <c>formal =&gt;</c> part (what the call reads).</summary>
     public List<string> Arguments { get; private set; } = new();
 
-    /// <summary>
-    /// Gets whether this is a valid procedure call.
-    /// </summary>
-    public bool IsValid { get; private set; } = false;
+    /// <summary>The procedure's parameters bound to this call's actuals (formal order; null = none).</summary>
+    internal string?[] BoundActuals { get; private set; } = [];
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="ProcedureCallStatement"/> class.
-    /// </summary>
-    /// <param name="variables">The variables in scope.</param>
-    /// <param name="streamer">The token stream for parsing.</param>
+    /// <summary>The objects visible to the call.</summary>
+    internal HashSet<Variable> Scope => _variables;
+
+    /// <summary>The called procedure, when it has a body.</summary>
+    internal FunctionDefinition? Definition => _definition;
+
+    /// <summary>Creates a procedure call read from <paramref name="streamer"/> (positioned on its name).</summary>
+    /// <param name="variables">The objects visible to the call.</param>
+    /// <param name="streamer">The token stream.</param>
     public ProcedureCallStatement(HashSet<Variable> variables, TokenStream streamer)
     {
         _variables = variables;
@@ -61,439 +69,75 @@ public class ProcedureCallStatement : ISControl
     }
 
     /// <summary>
-    /// Initializes a new instance with explicit values.
+    /// Runs the procedure now, writing immediately (a call in a function body). A procedure
+    /// without a body does nothing.
     /// </summary>
-    /// <param name="variables">The variables in scope.</param>
-    /// <param name="procedureName">The procedure name.</param>
-    /// <param name="arguments">The argument strings.</param>
-    public ProcedureCallStatement(HashSet<Variable> variables, string procedureName, List<string> arguments)
+    public Task ExecuteAsync()
     {
-        _variables = variables;
-        _streamer = null;
-        ProcedureName = procedureName;
-        Arguments = arguments;
-        IsValid = true;
-    }
-
-    /// <summary>
-    /// Executes the procedure call. F-G-12 MVP (2026-07-18): looks up the
-    /// procedure's <see cref="FunctionDefinition"/> in <see cref="FunctionRegistry"/>,
-    /// walks its <c>BodyRaw</c> tokens, and for every <c>report … ;</c>
-    /// substring substitutes parameter names with the corresponding argument
-    /// tokens and fires the message via <see cref="ReportBus"/>.
-    /// F-G-14 (Session 23, 2026-07-18): additionally handles signal
-    /// assignments (<c>&lt;=</c>) inside the body — the LHS formal is
-    /// textually renamed to the caller's argument so an <see cref="Operation"/>
-    /// built against the caller's variable set resolves to the caller's
-    /// <see cref="Variable"/> object; the assignment is then routed through
-    /// <see cref="ScheduledOperation"/> so the write enters the delta cycle
-    /// and downstream sensitivity propagates. Overload receiving a
-    /// <see cref="SignalScheduler"/> from the engine's context handles this
-    /// path; the parameterless overload falls back to report-only for
-    /// pre-F-G-14 call sites.
-    /// </summary>
-    public Task ExecuteAsync() => ExecuteAsync(scheduler: null);
-
-    /// <summary>
-    /// F-G-14 (Session 23, 2026-07-18): scheduler-aware execution — allows
-    /// signal assignments in the procedure body to enter the delta cycle
-    /// through the caller's <see cref="SignalScheduler"/>. Called from
-    /// <c>DeltaCycleEngine.ExecuteControlWithSchedulingAsync</c>.
-    /// </summary>
-    public Task ExecuteAsync(SignalScheduler? scheduler)
-    {
-        if (string.IsNullOrEmpty(ProcedureName))
-            return Task.CompletedTask;
-
-        var def = Interpreter.Services.FunctionRegistry.Instance.Get(ProcedureName);
-        if (def == null || string.IsNullOrEmpty(def.BodyRaw))
-            return Task.CompletedTask;
-
-        // Positional param name → arg token list.
-        var subs = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < def.Parameters.Count && i < Arguments.Count; i++)
-        {
-            // Split each captured argument string back to tokens on space —
-            // Syntetize stored them as `token + " "` concatenations.
-            subs[def.Parameters[i].Name] = Arguments[i]
-                .Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        }
-
-        // Re-tokenized (not split on blanks): a string literal stays one token, so a
-        // `report` prints its text exactly (G80; was "say:  row" for "say: ").
-        var tokens = BodyTokens.GetValue(def, d => [.. TokenStream.FromLines(d.BodyRaw.Split('\n')).Slice(0, int.MaxValue).Select(t => t.Value)]);
-        for (int i = 0; i < tokens.Length; i++)
-        {
-            if (tokens[i].Equals("report", StringComparison.OrdinalIgnoreCase))
-            {
-                i = EmitReport(tokens, i + 1, subs);
-                continue;
-            }
-
-            // F-G-14: signal-assignment detection. A statement starting
-            // with an identifier followed by `<=` (with possible tokens
-            // between, e.g. `Q ( 0 ) <= '1'`) is a signal assignment to
-            // that identifier's target. If it's a signal-class formal, we
-            // substitute the caller's argument tokens for the LHS so the
-            // Operation resolves against the caller's Variable object.
-            if (TryHandleSignalAssignment(def, tokens, i, subs, scheduler, out int nextI))
-            {
-                i = nextI;
-                continue;
-            }
-        }
-
+        if (Activate() is { } call) call.Run(call.Body.RunSync, _line);
         return Task.CompletedTask;
     }
 
+    /// <summary>1-based source line of the call (0 = unknown).</summary>
+    public int SourceLine => _line;
+
     /// <summary>
-    /// Phase 3 (Session 26, 2026-07-22): produces the per-call bound body
-    /// used by the delta-cycle engine's <c>RunTopProcedureFromEntryAsync</c>.
-    /// Textually substitutes formal identifiers with actual identifiers in
-    /// <c>def.BodyRaw</c> and re-parses through
-    /// <see cref="FunctionExecutor.ParseFunctionBodyStatic"/> against a
-    /// caller-facing scope. Result: every <c>Operation</c> in the returned
-    /// task list binds to caller-side <c>Variable</c>s, so signal writes
-    /// route through the caller's scheduler and <c>wait until</c>
-    /// sensitivity sets capture actual signal identity — no per-execute
-    /// remap needed at engine level.
+    /// A new call of the procedure, its actuals evaluated now (copy-in), not yet entered;
+    /// null when the procedure has no body.
     /// </summary>
-    /// <remarks>
-    /// <para>Cache: (procedure name, joined-actual-name-signature) keyed
-    /// on the <c>FunctionDefinition</c> so amortized cost is one parse
-    /// per unique call-site actual pattern.</para>
-    /// <para>Returns an empty list if the procedure is not in
-    /// <see cref="FunctionRegistry"/> — callers should fall back to the
-    /// legacy <see cref="ExecuteAsync(SignalScheduler?)"/> for
-    /// PackageRegistry-only procedures.</para>
-    /// </remarks>
-    public List<object> ResolveBoundBody(
-        SignalScheduler? scheduler,
-        out HashSet<Variable> boundScope)
+    public Activation? Activate()
     {
-        boundScope = new HashSet<Variable>(_variables);
-
-        var def = Interpreter.Services.FunctionRegistry.Instance.Get(ProcedureName);
-        if (def == null || string.IsNullOrEmpty(def.BodyRaw))
-            return new List<object>();
-
-        // Build formal→actual textual rename map + cache-key signature.
-        // Values in the map can be multi-token strings (space-separated),
-        // matching how BodyRaw is stored (space-tokenized).
-        var renameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var actualSig = new List<string>(def.Parameters.Count);
-
-        for (int i = 0; i < def.Parameters.Count && i < Arguments.Count; i++)
-        {
-            var formal = def.Parameters[i];
-            var argRaw = Arguments[i].Trim();
-            var argTokens = argRaw.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-
-            Variable? actualVar = null;
-            if (argTokens.Length == 1 && IsIdentifierStart(argTokens[0]))
-            {
-                actualVar = _variables.FirstOrDefault(v =>
-                    v.Name.Equals(argTokens[0], StringComparison.OrdinalIgnoreCase));
-            }
-
-            // 2026-07-23 — use `is not null` (not `!= null`): `Variable`
-            // overloads `operator ==`/`!=` to compare Names, and the
-            // compiler picks that overload over the reference check.
-            // A null Variable therefore falls into the `!= null` branch,
-            // NREs on `actualVar.Name`. See memory
-            // `project-constant-array-fix` ("the trap that ate hours").
-            if (actualVar is not null)
-            {
-                renameMap[formal.Name] = actualVar.Name;
-                actualSig.Add(actualVar.Name.ToLowerInvariant());
-            }
-            else
-            {
-                // Literal / expression / multi-token actual — textual splice.
-                // Cache-key entry uses the raw arg to avoid false hits between
-                // callsites passing different literals.
-                renameMap[formal.Name] = string.Join(' ', argTokens);
-                actualSig.Add("$lit:" + argRaw.ToLowerInvariant());
-            }
-        }
-
-        // Clone locals into bound scope (share ref — locals are declared
-        // per-procedure not per-call, and Phase 3 accepts the recursion
-        // limitation of shared locals for now; testbench-shape procedures
-        // don't recurse).
-        foreach (var lv in def.LocalVariables)
-            boundScope.Add(lv);
-
-        // Cache probe.
-        string signature = string.Join('|', actualSig);
-        var key = (def.Name.ToLowerInvariant(), signature);
-        def.BoundBodyCache ??= new Dictionary<(string, string), List<object>>();
-        if (def.BoundBodyCache.TryGetValue(key, out var cached))
-            return cached;
-
-        // Textual formal→actual substitution over BodyRaw (skip inside
-        // string literals — quote-parity toggle, same pattern as EmitReport).
-        string substituted = SubstituteFormalsInBody(def.BodyRaw, renameMap);
-
-        // Re-tokenize + reparse via the shared static entry so the
-        // wait/report/assert/nested-call dispatch stays in sync between
-        // registration-time synth (SynthesizeProcedureBody) and this
-        // call-time resolve.
-        var streamer = Parser.Repositories.TokenStream.FromLines(substituted.Split('\n'));
-
-        var tasks = Interpreter.Services.FunctionExecutor
-            .ParseFunctionBodyStatic(streamer, boundScope);
-
-        def.BoundBodyCache[key] = tasks;
-        return tasks;
+        if (_bindError is not null) throw _bindError;
+        if (_definition is null) return null;
+        var values = new object?[_valueActuals.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = _valueActuals[i]?.EvaluateResult().Value;
+        var body = _body ?? BodyFor(values);
+        var cells = new Variable[values.Length];
+        for (int i = 0; i < cells.Length; i++)
+            cells[i] = _signalActuals[i] is { } signal ? signal.Cell : Activation.CopyIn(body, i, values[i]);
+        return new Activation(body, cells, _copyOut, _refreshed);
     }
 
-    /// <summary>
-    /// Tier 4.3 pass 8 (2026-07-28): runtime-scope-aware bound-body resolve
-    /// for procedures called from inside a function body. Unlike
-    /// <see cref="ResolveBoundBody"/>, this overload does NOT touch the
-    /// parse-time <c>_variables</c> — actuals are looked up in the
-    /// caller-provided <paramref name="runtimeScope"/> (typically the
-    /// function's <c>localScope</c> from <c>FunctionExecutor.CreateLocalScope</c>)
-    /// so the returned Operations write back into the fresh per-call
-    /// Variable instances. Bypasses <c>BoundBodyCache</c> — since function
-    /// locals get new identities on every invocation, a cache hit is
-    /// impossible anyway; the re-parse cost is amortized against one
-    /// procedure call per function invocation.
-    /// </summary>
-    /// <remarks>
-    /// The rename map key is the formal name; the value is the raw actual
-    /// argument text (multi-token OK), spliced into the body via the same
-    /// <see cref="SubstituteFormalsInBody"/> helper the process-side path
-    /// uses. Procedure locals declared on the <see cref="FunctionDefinition"/>
-    /// are cloned into the parse scope so the procedure body has its own
-    /// per-call state (no cross-call leakage).
-    /// </remarks>
-    public List<object> ResolveBoundBodyAgainstScope(HashSet<Variable> runtimeScope)
+    /// <summary>The body for a formal shaped by its actual's value (not an object), compiled per shape.</summary>
+    private SubprogramBody BodyFor(object?[] values) =>
+        SubprogramBody.For(_definition!, i => FormalFor(i, values[i]), _variables);
+
+    /// <summary>The formal <paramref name="index"/> shaped for this call (an unconstrained formal takes its actual's shape).</summary>
+    private Variable FormalFor(int index, object? value)
     {
-        var def = Interpreter.Services.FunctionRegistry.Instance.Get(ProcedureName);
-        if (def == null || string.IsNullOrEmpty(def.BodyRaw))
-            return new List<object>();
-
-        var renameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < def.Parameters.Count && i < Arguments.Count; i++)
-        {
-            var formal = def.Parameters[i];
-            var argRaw = Arguments[i].Trim();
-            if (!string.IsNullOrEmpty(argRaw))
-                renameMap[formal.Name] = argRaw;
-        }
-
-        var parseScope = new HashSet<Variable>(runtimeScope);
-        foreach (var lv in def.LocalVariables)
-        {
-            if (!parseScope.Any(v => v.Name.Equals(lv.Name, StringComparison.OrdinalIgnoreCase)))
-            {
-                var local = lv.CloneShaped();
-                local.PortType = Parser.Models.Constants.PortType.OUT;
-                parseScope.Add(local);
-            }
-        }
-
-        string substituted = SubstituteFormalsInBody(def.BodyRaw, renameMap);
-
-        var streamer = Parser.Repositories.TokenStream.FromLines(substituted.Split('\n'));
-
-        return Interpreter.Services.FunctionExecutor
-            .ParseFunctionBodyStatic(streamer, parseScope);
+        var parameter = _definition!.Parameters[index];
+        var actual = _signalActuals[index] ?? _actualObjects[index];
+        return parameter.CreateVariable(actual?.Value ?? value, actual);
     }
 
-    /// <summary>
-    /// Phase 3: whitespace-tokenized substitution over the procedure's
-    /// <c>BodyRaw</c>. Skips tokens inside string literals (quote-parity
-    /// toggle mirrors <see cref="EmitReport"/>).
-    /// </summary>
-    private static string SubstituteFormalsInBody(string bodyRaw, Dictionary<string, string> renameMap)
+    /// <summary>True when an unconstrained formal's shape comes from an actual that is not an object (known only from its value).</summary>
+    private bool NeedsRuntimeShape()
     {
-        if (renameMap.Count == 0) return bodyRaw;
-
-        var sb = new StringBuilder(bodyRaw.Length + 32);
-        var lines = bodyRaw.Split('\n');
-        for (int li = 0; li < lines.Length; li++)
-        {
-            var line = lines[li];
-            var tokens = line.Split(' ');
-            bool insideString = false;
-            for (int i = 0; i < tokens.Length; i++)
-            {
-                var t = tokens[i];
-                int qc = 0;
-                foreach (var c in t) if (c == '"') qc++;
-                bool wasInside = insideString;
-                if (qc % 2 == 1) insideString = !insideString;
-
-                if (!wasInside && renameMap.TryGetValue(t, out var repl))
-                    sb.Append(repl);
-                else
-                    sb.Append(t);
-
-                if (i < tokens.Length - 1) sb.Append(' ');
-            }
-            if (li < lines.Length - 1) sb.Append('\n');
-        }
-        return sb.ToString();
+        for (int i = 0; i < _definition!.Parameters.Count; i++)
+            if (_definition.Parameters[i].IsUnconstrained && _signalActuals[i] is null && _actualObjects[i] is null && _valueActuals[i] is not null)
+                return true;
+        return false;
     }
 
-    /// <summary>
-    /// F-G-14: renders one <c>report … ;</c> starting at token index <paramref name="start"/>
-    /// and returns the index of the terminating <c>;</c> (the outer loop's
-    /// post-increment moves past it).
-    /// </summary>
-    private int EmitReport(string[] tokens, int start, Dictionary<string, string[]> subs)
-    {
-        int i = start;
-        var expr = new List<string>();
-        bool insideString = false;
-        while (i < tokens.Length)
-        {
-            var t = tokens[i];
-            int qc = 0;
-            foreach (var c in t) if (c == '"') qc++;
-            if (qc % 2 == 1) insideString = !insideString;
-
-            if (!insideString && t == ";") break;
-            if (!insideString && t.Equals("severity", StringComparison.OrdinalIgnoreCase))
-            {
-                i++;
-                if (i < tokens.Length && tokens[i] != ";") i++;
-                continue;
-            }
-            if (!insideString && t == "&") { i++; continue; }
-
-            if (!insideString && subs.TryGetValue(t, out var argTokens))
-                expr.AddRange(argTokens);
-            else
-                expr.Add(t);
-            i++;
-        }
-
-        var rendered = Interpreter.Services.ParseTrace.RenderReportTokens(expr, _variables);
-        if (!string.IsNullOrEmpty(rendered))
-            Interpreter.Services.ReportBus.Instance.Emit(rendered);
-        return i;
-    }
-
-    /// <summary>
-    /// F-G-14: if the token stream at <paramref name="start"/> parses as a
-    /// signal assignment to one of the procedure's formals, execute it
-    /// against the caller's Variable set (via textual formal→actual
-    /// substitution) and return the index of the terminating <c>;</c>.
-    /// Otherwise returns false and the outer walker moves on.
-    /// </summary>
-    private bool TryHandleSignalAssignment(
-        FunctionDefinition def,
-        string[] tokens,
-        int start,
-        Dictionary<string, string[]> subs,
-        SignalScheduler? scheduler,
-        out int nextI)
-    {
-        nextI = start;
-
-        // Statement must start with an identifier we recognise as either
-        // a formal parameter, a local declaration, or a caller-scope name.
-        if (start >= tokens.Length) return false;
-        string first = tokens[start];
-        if (!IsIdentifierStart(first)) return false;
-
-        // Find the assignment operator or the terminator.
-        int semi = -1;
-        int assignAt = -1;
-        bool isSignal = false;
-        for (int j = start; j < tokens.Length; j++)
-        {
-            if (tokens[j] == ";") { semi = j; break; }
-            if (tokens[j] == "<=") { assignAt = j; isSignal = true; }
-            else if (tokens[j] == ":=") { assignAt = j; isSignal = false; }
-        }
-        if (assignAt < 0 || semi < 0 || semi <= assignAt) return false;
-
-        // Textual formal→actual substitution over the whole statement span.
-        var subbedTokens = new List<string>();
-        for (int j = start; j < semi; j++)
-        {
-            var t = tokens[j];
-            if (subs.TryGetValue(t, out var argTokens))
-                subbedTokens.AddRange(argTokens);
-            else
-                subbedTokens.Add(t);
-        }
-        string rawStmt = string.Join(" ", subbedTokens);
-
-        // Only accept signal assignments — variable := writes to procedure
-        // locals stay swallowed like before (their side effects don't reach
-        // the caller in the current MVP).
-        if (!isSignal) return false;
-
-        try
-        {
-            // Build the operation against the CALLER's variable set. If the
-            // substitution mapped the LHS to a caller signal name, the
-            // Operation's Result field will point at the caller's Variable
-            // object and ScheduledOperation.Execute will schedule the write
-            // through the delta cycle.
-            var op = new Operation(rawStmt, _variables);
-            if (scheduler != null && !ReferenceEquals(op.Result, null) && !string.IsNullOrEmpty(op.Result.Name))
-            {
-                var scheduled = new ScheduledOperation(op, scheduler);
-                scheduled.Execute();
-            }
-            else
-            {
-                // No scheduler available (fallback path) — execute
-                // immediately so the caller at least sees the effect.
-                op.Execute();
-            }
-        }
-        catch (Exception e) when (e is not SimulationRuntimeException)
-        {
-            // Malformed assignment — swallow to keep the run alive; the
-            // pre-F-G-14 behaviour also silently ignored the statement.
-        }
-
-        nextI = semi;
-        return true;
-    }
-
-    private static bool IsIdentifierStart(string t) =>
-        !string.IsNullOrEmpty(t) && (char.IsLetter(t[0]) || t[0] == '_');
-
-    /// <summary>
-    /// Synthesizes the procedure call from the token stream.
-    /// </summary>
+    /// <summary>Reads <c>name [( association_list )] ;</c> and binds it to the procedure.</summary>
     public void Syntetize()
     {
-        if (_streamer == null) return;
-
-        // Get procedure name
+        _line = _streamer.Current?.SourceLine ?? 0;
         if (_streamer.Current?.Type == IDENTIFIERS)
         {
             ProcedureName = _streamer.Current.Value;
             _streamer.MoveNext();
         }
-        else
-        {
-            IsValid = false;
-            return;
-        }
+        else return;
 
-        // Check for arguments in parentheses
         if (_streamer.Current?.Value == "(")
         {
             _streamer.MoveNext(); // consume '('
-
             var currentArg = new StringBuilder();
             int parenDepth = 1;
-
             while (_streamer.Current != null && parenDepth > 0)
             {
                 string token = _streamer.Current.Value;
-
                 if (token == "(")
                 {
                     parenDepth++;
@@ -502,99 +146,97 @@ public class ProcedureCallStatement : ISControl
                 else if (token == ")")
                 {
                     parenDepth--;
-                    if (parenDepth > 0)
-                    {
-                        currentArg.Append(token);
-                    }
+                    if (parenDepth > 0) currentArg.Append(token);
                 }
                 else if (token == "," && parenDepth == 1)
                 {
-                    // End of current argument
-                    string arg = currentArg.ToString().Trim();
-                    if (!string.IsNullOrEmpty(arg))
-                    {
-                        // Handle named association (param => value)
-                        if (arg.Contains("=>"))
-                        {
-                            var parts = arg.Split("=>");
-                            if (parts.Length == 2)
-                            {
-                                arg = parts[1].Trim();
-                            }
-                        }
-                        Arguments.Add(arg);
-                    }
-                    currentArg.Clear();
+                    AddAssociation(currentArg);
                 }
                 else
                 {
                     currentArg.Append(token + " ");
                 }
-
                 _streamer.MoveNext();
             }
-
-            // Add last argument
-            string lastArg = currentArg.ToString().Trim();
-            if (!string.IsNullOrEmpty(lastArg))
-            {
-                if (lastArg.Contains("=>"))
-                {
-                    var parts = lastArg.Split("=>");
-                    if (parts.Length == 2)
-                    {
-                        lastArg = parts[1].Trim();
-                    }
-                }
-                Arguments.Add(lastArg);
-            }
+            AddAssociation(currentArg);
         }
 
-        // Consume ';'
-        if (_streamer.Current?.Value == ";")
+        if (_streamer.Current?.Value == ";") _streamer.MoveNext();
+
+        Arguments = [.. ParameterAssociation.ActualTexts(_associations)];
+        var definition = FunctionRegistry.Instance.Get(ProcedureName);
+        if (definition is { IsPure: false } && !string.IsNullOrEmpty(definition.BodyRaw))
         {
-            _streamer.MoveNext();
+            // An association that does not compile reports its error when the call runs, as before v3.2.2.
+            try { Bind(definition); }
+            catch (Exception e) when (e is not SimulationRuntimeException) { _bindError = e; }
         }
-
-        // Validate — F-G-12 (2026-07-18): check FunctionRegistry (where
-        // SkipProcedureDeclaration registers) in addition to PackageRegistry.
-        var fnDef = Interpreter.Services.FunctionRegistry.Instance.Get(ProcedureName);
-        var pkgRegistry = PackageRegistry.Instance;
-        IsValid = (fnDef != null && !fnDef.IsPure) || pkgRegistry.ContainsProcedure(ProcedureName);
-
-#if DEBUG
-        if (!IsValid)
-        {
-            Console.WriteLine($"[ProcedureCallStatement] Warning: Procedure '{ProcedureName}' not found in registry");
-        }
-#endif
     }
 
+    // Why the association list could not be bound (thrown when the call runs).
+    private Exception? _bindError;
+
+    private void AddAssociation(StringBuilder text)
+    {
+        string association = text.ToString().Trim();
+        if (association.Length > 0) _associations.Add(association);
+        text.Clear();
+    }
 
     /// <summary>
-    /// Checks if a statement is a procedure call (identifier followed by '(' or ';').
+    /// Binds the association list to <paramref name="definition"/>'s formals once: each signal
+    /// formal to its actual signal, each variable/constant formal to its compiled actual (and
+    /// the copy-out target of an <c>out</c>/<c>inout</c> one).
     /// </summary>
-    /// <param name="streamer">The token stream.</param>
-    /// <param name="variables">The variables in scope.</param>
-    /// <returns>True if this looks like a procedure call.</returns>
+    private void Bind(FunctionDefinition definition)
+    {
+        _definition = definition;
+        var formals = definition.Parameters;
+        BoundActuals = ParameterAssociation.Bind(formals, _associations, ProcedureName, _line);
+        _signalActuals = new Variable?[formals.Count];
+        _valueActuals = new IrExpr?[formals.Count];
+        _actualObjects = new Variable?[formals.Count];
+        var copyOut = new List<(int, AssignmentTarget)>();
+        var refreshed = new List<(int, IrExpr)>();
+        for (int i = 0; i < formals.Count; i++)
+        {
+            if (BoundActuals[i] is not { } actual) continue;
+            var obj = _variables.Find(actual);
+            if (formals[i].IsSignal && obj is not null)
+            {
+                _signalActuals[i] = obj;
+                continue;
+            }
+            if (formals[i].IsSignal)
+            {
+                // A part of a signal (`n(1)`) for an `in` signal formal: a copy read when the call
+                // starts and again each time it resumes (signals change only while it waits).
+                if (formals[i].Mode != ParameterMode.In)
+                    throw new ParserException(
+                        $"the actual of {formals[i].Mode.ToString().ToLowerInvariant()} signal formal \"{formals[i].Name}\" of \"{ProcedureName}\" must be a whole signal (\"{actual}\")", _line, 0, actual);
+                _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line);
+                refreshed.Add((i, _valueActuals[i]!));
+                continue;
+            }
+            _actualObjects[i] = obj;
+            _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line);
+            if (formals[i].Mode is ParameterMode.Out or ParameterMode.InOut && AssignmentTarget.Resolve(actual, _variables) is { } target)
+                copyOut.Add((i, target));
+        }
+        _copyOut = [.. copyOut];
+        _refreshed = [.. refreshed];
+        // Compiled now when the shapes are known; a body that does not compile reports its
+        // error when the procedure is called, as before v3.2.2.
+        if (!NeedsRuntimeShape()) _body = SubprogramBody.TryFor(definition, i => FormalFor(i, null), _variables);
+    }
+
+    /// <summary>True when the statement at <paramref name="streamer"/> calls a declared procedure.</summary>
+    /// <param name="streamer">The token stream, on the statement's first token.</param>
+    /// <param name="variables">The objects in scope.</param>
     public static bool IsProcedureCall(TokenStream streamer, HashSet<Variable> variables)
     {
-        if (streamer.Current?.Type != IDENTIFIERS)
-            return false;
-
+        if (streamer.Current?.Type != IDENTIFIERS) return false;
         string name = streamer.Current.Value;
-
-        // F-G-12 (2026-07-18): check FunctionRegistry too — that's where
-        // SkipProcedureDeclaration registers, and where our body / parameters
-        // live for the inlining path used by ExecuteAsync.
-        var fnDef = Interpreter.Services.FunctionRegistry.Instance.Get(name);
-        if (fnDef != null && !fnDef.IsPure) return true;
-
-        // Legacy path: PackageRegistry's procedure catalogue.
-        var registry = PackageRegistry.Instance;
-        if (registry.ContainsProcedure(name))
-            return true;
-
-        return false; // Conservative — require procedure registration.
+        return FunctionRegistry.Instance.Get(name) is { IsPure: false };
     }
 }

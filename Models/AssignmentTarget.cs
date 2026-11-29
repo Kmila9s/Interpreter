@@ -83,13 +83,13 @@ public sealed partial class AssignmentTarget
             }
         }
         catch (SimulationRuntimeException e) { throw e.At(sourceLine); }
-        scheduler.ScheduleWaveform(Base, encoded, sourceLine, span, wholeDriver: IsPartial && !Path.IsStatic, mechanism, rejectFs);
+        scheduler.ScheduleWaveform(Base.Cell, encoded, sourceLine, span, wholeDriver: IsPartial && !Path.IsStatic, mechanism, rejectFs);
     }
 
     /// <summary>Drives <paramref name="value"/> from outside the design (the stimulus of an <c>inout</c> port, see <see cref="SignalScheduler.DriveExternal"/>).</summary>
     public void DriveExternal(SignalScheduler scheduler, object value)
     {
-        if (TryEncode(ref value, out var span)) scheduler.DriveExternal(Base, value, span);
+        if (TryEncode(ref value, out var span)) scheduler.DriveExternal(Base.Cell, value, span);
     }
 
     /// <summary>Writes <paramref name="value"/> now (variables, external stimulus).</summary>

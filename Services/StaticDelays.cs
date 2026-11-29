@@ -33,10 +33,10 @@ public static class StaticDelays
         {
             var delays = task switch
             {
-                WaitForStatement wait => [wait.DelayFs],
-                Operation op => op.Waveform?.StaticDelaysFs(op.Variables) ?? [],
-                ConditionalAssignment ca => ca.Branches.Where(b => HasAfter(b.ValueExpression)).SelectMany(b => Models.Waveform.Parse(b.ValueExpression).StaticDelaysFs(ca.Scope)),
-                SelectedAssignment sa => sa.Choices.Where(c => HasAfter(c.ValueExpression)).SelectMany(c => Models.Waveform.Parse(c.ValueExpression).StaticDelaysFs(sa.Scope)),
+                WaitForStatement wait => wait.IsStaticDelay ? [wait.DelayFs] : [],
+                Operation op => op.Waveform?.StaticDelaysFs() ?? [],
+                ConditionalAssignment ca => ca.Assignments.SelectMany(op => op.Waveform?.StaticDelaysFs() ?? []),
+                SelectedAssignment sa => sa.Assignments.SelectMany(op => op.Waveform?.StaticDelaysFs() ?? []),
                 Process p => Of(p.Tasks),
                 IfStructure ifs => ifs.Branches.SelectMany(b => Of(b.Tasks)),
                 CaseStructure cs => cs.Branches.SelectMany(b => Of(b.Tasks)),
@@ -50,9 +50,6 @@ public static class StaticDelays
                 if (d > 0) yield return d;
         }
     }
-
-    /// <summary>Cheap pre-check: only a value with the word <c>after</c> can carry a delay.</summary>
-    private static bool HasAfter(string value) => value.Contains("after", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The greatest common divisor of <paramref name="a"/> and <paramref name="b"/>.</summary>
     public static long Gcd(long a, long b)

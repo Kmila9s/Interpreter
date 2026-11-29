@@ -1,0 +1,96 @@
+using Interpreter.Services;
+using Parser.Models;
+
+namespace Interpreter.Models;
+
+/// <summary>
+/// One choice of a <c>case</c> alternative, resolved once when the statement is read
+/// (v3.2.2): a literal's bits, a constant's or an enumeration literal's value, a range
+/// (<c>1 to 5</c>, <c>8 downto 6</c>, G106), or — a name that is not constant, which VHDL
+/// does not allow but Kmila keeps accepting — an object read each time the case runs.
+/// The single matcher of every case path (process, wait-resumable, subprogram body, G107).
+/// </summary>
+public abstract class CompiledChoice
+{
+    /// <summary>True when the selector's current value <paramref name="selector"/> is this choice.</summary>
+    /// <param name="selector">The selector's value, without quotes.</param>
+    /// <param name="matching">VHDL-2008 matching case (<c>case?</c>): <c>-</c> is a don't-care.</param>
+    /// <param name="numeric">Compare as integers when both sides are numbers (expression selector).</param>
+    public abstract bool Matches(string selector, bool matching, bool numeric);
+
+    /// <summary>
+    /// Resolves <paramref name="text"/>, one choice as written, against <paramref name="scope"/>:
+    /// literal bits first, then an object in scope, then a package constant, else the text.
+    /// </summary>
+    public static CompiledChoice Resolve(string text, HashSet<Variable> scope)
+    {
+        string clean = text.Trim();
+        if (RangeParts(clean) is var (left, right) && Bound(left, scope) is long l && Bound(right, scope) is long r)
+            return new RangeChoice(Math.Min(l, r), Math.Max(l, r));
+        if (HdlLiteral.TryBits(clean, out string bits)) return new FixedChoice(bits);
+        var obj = scope.Find(clean);
+        if (obj is { IsConstant: false }) return new LiveChoice(obj);
+        if (obj is not null) return new FixedChoice(ValueText(obj));
+        if (PackageRegistry.Instance.GetConstant(clean) is { Value: not null } pkg) return new FixedChoice(ValueText(pkg));
+        return new FixedChoice(clean);
+    }
+
+    /// <summary>True when <paramref name="text"/>, one choice as written, is a range (<c>a to b</c>, <c>a downto b</c>).</summary>
+    public static bool IsRange(string text) => RangeParts(text.Trim()) is not null;
+
+    /// <summary>
+    /// The alternative <paramref name="selector"/> selects among <paramref name="alternatives"/>: the
+    /// first whose choices match, else the <c>others</c> one; -1 when none. The single selection
+    /// rule of <c>case</c> and <c>with … select</c>.
+    /// </summary>
+    public static int Select<T>(IReadOnlyList<T> alternatives, Func<T, bool> isOthers, Func<T, IReadOnlyList<CompiledChoice>> choices,
+        string selector, bool matching, bool numeric)
+    {
+        int others = -1;
+        for (int i = 0; i < alternatives.Count; i++)
+        {
+            if (isOthers(alternatives[i])) { if (others < 0) others = i; continue; }
+            foreach (var choice in choices(alternatives[i]))
+                if (choice.Matches(selector, matching, numeric)) return i;
+        }
+        return others;
+    }
+
+    /// <summary>The two bounds of <c>a to b</c> / <c>a downto b</c> (top level), or null.</summary>
+    private static (string Left, string Right)? RangeParts(string text)
+    {
+        foreach (string direction in new[] { " downto ", " to " })
+        {
+            int at = text.IndexOf(direction, StringComparison.OrdinalIgnoreCase);
+            if (at > 0) return (text[..at].Trim(), text[(at + direction.Length)..].Trim());
+        }
+        return null;
+    }
+
+    /// <summary>A range bound: an integer, a constant, or an expression over constants.</summary>
+    private static long? Bound(string text, HashSet<Variable> scope)
+    {
+        if (HdlLiteral.TryParseInt(text, out long n)) return n;
+        return StaticExpression.TryEvaluate(text, StaticExpression.ConstantsIn(scope), out long folded) ? folded : null;
+    }
+
+    private static string ValueText(Variable v) => CaseChoice.Clean(v.Value?.ToString() ?? string.Empty);
+
+    private sealed class FixedChoice(string value) : CompiledChoice
+    {
+        public override bool Matches(string selector, bool matching, bool numeric) =>
+            CaseChoice.Matches(value, selector, matching, numeric);
+    }
+
+    private sealed class LiveChoice(Variable obj) : CompiledChoice
+    {
+        public override bool Matches(string selector, bool matching, bool numeric) =>
+            CaseChoice.Matches(ValueText(obj), selector, matching, numeric);
+    }
+
+    private sealed class RangeChoice(long low, long high) : CompiledChoice
+    {
+        public override bool Matches(string selector, bool matching, bool numeric) =>
+            HdlLiteral.TryParseInt(CaseChoice.Clean(selector), out long v) && v >= low && v <= high;
+    }
+}

@@ -34,16 +34,24 @@ internal static class ConcurrentAssignSynthesizer
     /// selected synthesizers, which want to drive a pre-existing net
     /// (e.g. a MUX input) rather than create one for the LHS.
     /// </summary>
-    public static void SynthesizeInto(Operation op, Net outputNet, SynthesisContext ctx)
+    public static void SynthesizeInto(Operation op, Net outputNet, SynthesisContext ctx) =>
+        SynthesizeInto(op.Items, op.RawData, op.Result.Name, outputNet, ctx);
+
+    /// <summary>Synthesizes a compiled condition into <paramref name="outputNet"/>.</summary>
+    public static void SynthesizeInto(Ir.IrExpr expr, Net outputNet, SynthesisContext ctx) =>
+        SynthesizeInto(expr.Postfix, expr.Text, "ConditionResult", outputNet, ctx);
+
+    // `resultName` names the labeled nets of run-time operands (aggregates, record fields).
+    private static void SynthesizeInto(object[] postfix, string? text, string resultName, Net outputNet, SynthesisContext ctx)
     {
         var stack = new Stack<Net>();
         // Tag every emitted cell with the original VHDL line so the
         // Naive view can group cells back to their source assignment
         // and stamp the line text alongside the cluster. Truncated on
         // the renderer side so long expressions don't break layout.
-        string? sourceLine = string.IsNullOrEmpty(op.RawData) ? null : op.RawData;
+        string? sourceLine = string.IsNullOrEmpty(text) ? null : text;
 
-        foreach (var item in op.Items)
+        foreach (var item in postfix)
         {
             switch (item)
             {
@@ -347,7 +355,7 @@ internal static class ConcurrentAssignSynthesizer
                 case IDeferredOperand deferred:
                     // Run-time operand (aggregate, record field): a labeled net of its width.
                     int deferredWidth = Math.Max(1, deferred.Width);
-                    stack.Push(ctx.GetOrCreateNet($"{op.Result.Name}_aggregate",
+                    stack.Push(ctx.GetOrCreateNet($"{resultName}_aggregate",
                         deferredWidth > 1 ? NetKind.Bus : NetKind.Wire, deferredWidth, NetOrigin.Internal, sourceLine));
                     break;
                 case Operator opr:
@@ -415,15 +423,15 @@ internal static class ConcurrentAssignSynthesizer
                     if (nestedR is { } nr) nets.Add(nr.OutputNet);
                     else nets.Add(ctx.Constant($"@nested_{nested.FunctionName}", 1));
                     break;
-                case DeferredExpression dexpr:
+                case Ir.IrExpr dexpr when dexpr.Infix != null:
                     // Sub-expression passed as a function argument, e.g. the
                     // `resize(unsigned(a), 5) + resize(unsigned(b), 5)` inside
                     // `std_logic_vector(...)`. The parser wraps such argument
-                    // expressions in DeferredExpression rather than folding
+                    // expressions in an IrExpr rather than folding
                     // them into the outer postfix stream, so the synthesizer
                     // must walk the buffered items and emit an equivalent
                     // cell chain here. Left-associative fold mirrors
-                    // DeferredExpression.Evaluate() at runtime.
+                    // IrExpr.Evaluate() at runtime.
                     nets.Add(ResolveDeferredExpression(dexpr, ctx));
                     break;
                 case string s when df.Variables.FirstOrDefault(
@@ -445,16 +453,16 @@ internal static class ConcurrentAssignSynthesizer
     }
 
     /// <summary>
-    /// Synthesise a <see cref="DeferredExpression"/> — the buffered
+    /// Synthesise a function-argument <see cref="Ir.IrExpr"/> — the buffered
     /// sub-expression the parser stashes when an outer function call
     /// receives a mixed operator+operand tree as an argument. Items are
     /// laid out infix: <c>[operand, op, operand, op, operand, …]</c>.
     /// We emit one cell per operator, left-associatively, and return the
     /// net that carries the final result.
     /// </summary>
-    private static Net ResolveDeferredExpression(DeferredExpression dexpr, SynthesisContext ctx)
+    private static Net ResolveDeferredExpression(Ir.IrExpr dexpr, SynthesisContext ctx)
     {
-        var items = dexpr.Items;
+        var items = dexpr.Infix!;
         if (items.Count == 0) return ctx.Constant("@dexpr_empty", 1);
         if (items.Count == 1) return ResolveDeferredItem(items[0], ctx);
 
@@ -491,7 +499,7 @@ internal static class ConcurrentAssignSynthesizer
     }
 
     /// <summary>
-    /// Resolve one item inside a <see cref="DeferredExpression"/> to a net.
+    /// Resolve one item inside a function-argument <see cref="Ir.IrExpr"/> to a net.
     /// Mirrors the operand branches of the outer expression walker but
     /// operates on a single-item basis so
     /// <see cref="ResolveDeferredExpression"/> can drive it.
@@ -508,7 +516,7 @@ internal static class ConcurrentAssignSynthesizer
                     new IEEEPrimitiveArgs(args, ctx, SourceLine: null));
                 if (r is { } lower) return lower.OutputNet;
                 return ctx.Constant($"@dexpr_{df.FunctionName}", 1);
-            case DeferredExpression nested:
+            case Ir.IrExpr nested when nested.Infix != null:
                 return ResolveDeferredExpression(nested, ctx);
             case int n:
                 return ctx.Constant(n.ToString(), Math.Max(1, n));
@@ -751,11 +759,9 @@ internal static class ConcurrentAssignSynthesizer
         if (!ctx.BeginInline(duf.FunctionName)) return null;
         try
         {
-            // Ensure the body is parsed. ParseFunctionBodyStatic is pure — safe
-            // to call at synth time without a live simulation. Cache the parse
-            // on the FunctionDefinition so the runtime path can reuse it.
-            var body = fdef.SynthesizedBody;
-            if (body == null)
+            // The body read for synthesis against the inlining scope (pure, no live
+            // simulation; never shared with the run, which uses its own compiled body).
+            List<object>? body;
             {
                 try
                 {
@@ -765,10 +771,7 @@ internal static class ConcurrentAssignSynthesizer
                         : fdef.BodyRaw.Split('\n');
                     var streamer = Parser.Repositories.TokenStream.FromLines(sourceLines);
                     if (streamer.Current == null) return null;
-                    body = Interpreter.Services.FunctionExecutor.ParseFunctionBodyStatic(streamer, parseScope);
-                    // Do NOT cache back onto fdef.SynthesizedBody — the runtime
-                    // path binds it against its own scope; sharing that pointer
-                    // would leak synth-time Variables into runtime evaluation.
+                    body = SubprogramBody.ParseStatements(streamer, parseScope);
                 }
                 catch { return null; }
             }
@@ -816,7 +819,7 @@ internal static class ConcurrentAssignSynthesizer
                         if (!localsByName.ContainsKey(prefixOp.Result.Name)) return null;
                         break;
                     case Interpreter.Repositories.ProcedureCallStatement _:
-                        // Vet at execution time (ResolveBoundBody may throw).
+                        // Vetted when inlined (ProcedureInliner may throw).
                         break;
                     case Interpreter.Repositories.ForLoopStructure _:
                         // Pass 24 (2026-07-30): bounded for-loops in fn body
@@ -858,8 +861,8 @@ internal static class ConcurrentAssignSynthesizer
                 // (no phi needed since the prefix has no branches).
                 //
                 // Pass 5: also handles ProcedureCallStatement — resolve the
-                // procedure's bound body (formals textually substituted with
-                // actuals by ResolveBoundBody), walk it via ProcessSynthesizer.WalkTasks
+                // procedure's inlined body (formals renamed to the actuals by
+                // ProcedureInliner), walk it via ProcessSynthesizer.WalkTasks
                 // against a fresh per-call `running` dict, then transfer any
                 // writes to caller-side locals into the scope-alias stack so
                 // the terminal read paths see the procedure's effect.
@@ -884,7 +887,8 @@ internal static class ConcurrentAssignSynthesizer
                             HashSet<Variable>? boundScope;
                             try
                             {
-                                bound = pcall.ResolveBoundBody(null, out boundScope);
+                                bound = ProcedureInliner.Inline(pcall, out var inlinedScope);
+                                boundScope = inlinedScope;
                             }
                             catch { return null; }
                             if (bound == null || bound.Count == 0 || boundScope == null) continue;
@@ -1001,8 +1005,8 @@ internal static class ConcurrentAssignSynthesizer
     ///         detected by the outer prefix-vetting gate.</item>
     /// </list>
     /// Mutates the first leading if's Branches; safe because
-    /// <see cref="TryInlineUserFunction"/> re-parses the body per call
-    /// and doesn't cache back onto <c>FunctionDefinition.SynthesizedBody</c>.
+    /// <see cref="TryInlineUserFunction"/> reads the body afresh for each call
+    /// (never the simulation's compiled <c>FunctionDefinition.Bodies</c>).
     /// </remarks>
     private static IList<object>? TryCanonicalizeMultiReturn(IList<object> body)
     {
@@ -1199,13 +1203,10 @@ internal static class ConcurrentAssignSynthesizer
                 continue;
             }
 
-            // Condition net. Operation.RawData may include a leading `<lhs> <= `
-            // shim from the parse — strip it so the emitted select is the pure
-            // boolean expression the user wrote.
-            string condExpr = br.Condition!.RawData ?? string.Empty;
+            // Condition net: the condition as written (compiled as an expression, so a
+            // `<=` in it is the relational operator, G105).
+            string condExpr = br.Condition!.Text;
             if (string.IsNullOrWhiteSpace(condExpr)) return null;
-            int leftArrow = condExpr.IndexOf("<=", StringComparison.Ordinal);
-            if (leftArrow > 0) condExpr = condExpr[(leftArrow + 2)..].Trim();
 
             var selNet = ConditionalAssignSynthesizer.SynthesizeExpression(condExpr, bodyScope, ctx, 1);
             var muxOut = ctx.NewInternal(retWidth, sourceLine);

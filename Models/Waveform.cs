@@ -8,8 +8,9 @@ namespace Interpreter.Models;
 /// The right-hand side of a signal assignment as the LRM reads it (§10.5.2):
 /// an optional delay mechanism (<c>transport</c>, <c>inertial</c>,
 /// <c>reject t inertial</c>) and a waveform of one or more elements
-/// <c>value [after t]</c> separated by commas. Delays are time expressions
-/// evaluated each time the assignment runs.
+/// <c>value [after t]</c> separated by commas. Delays are time expressions compiled
+/// once (<see cref="TimeExpr"/>, v3.2.2): over literals and constants they are folded
+/// when parsed; over signals or variables they are evaluated each time the assignment runs.
 /// </summary>
 public sealed partial class Waveform
 {
@@ -22,8 +23,12 @@ public sealed partial class Waveform
     /// <summary>Each element's value expression and delay expression (null = no <c>after</c>).</summary>
     public IReadOnlyList<(string Value, string? After)> Elements { get; private init; } = [];
 
-    /// <summary>Each element's delay in fs when it is known before the run (a literal, or over constants once <see cref="StaticDelaysFs"/> folded it); null when it reads objects.</summary>
+    /// <summary>Each element's delay in fs when it is known before the run (over literals and constants); null when it reads a signal or a variable.</summary>
     private long?[] _folded = [];
+
+    // Each element's compiled delay (null: no `after`, or it does not compile), and the reject limit's.
+    private TimeExpr?[] _delays = [];
+    private TimeExpr? _reject;
 
     /// <summary>The value expression of the first element (what the assignment's operation evaluates).</summary>
     public string FirstValue => Elements[0].Value;
@@ -31,8 +36,11 @@ public sealed partial class Waveform
     /// <summary>True when the assignment is a plain <c>target &lt;= value</c> (no delay, one element).</summary>
     public bool IsPlain => Mechanism == DelayMechanism.Inertial && Reject is null && Elements is [(_, null)];
 
-    /// <summary>Parses the right-hand side <paramref name="rhs"/> of a signal assignment.</summary>
-    public static Waveform Parse(string rhs)
+    /// <summary>
+    /// Parses the right-hand side <paramref name="rhs"/> of a signal assignment, compiling its
+    /// delays against <paramref name="scope"/> (the objects visible to the assignment).
+    /// </summary>
+    public static Waveform Parse(string rhs, HashSet<Variable>? scope = null)
     {
         string text = rhs.Trim().TrimEnd(';').Trim();
         var mechanism = DelayMechanism.Inertial;
@@ -50,8 +58,14 @@ public sealed partial class Waveform
             int after = TopLevelAfter(part);
             elements.Add(after < 0 ? (part.Trim(), null) : (part[..after].Trim(), part[(after + 5)..].Trim()));
         }
-        long?[] folded = [.. elements.Select(e => e.After is null ? 0L : TimeValue.TryEvaluateFs(e.After, null, out long fs) ? (long?)fs : null)];
-        return new Waveform { Mechanism = mechanism, Reject = reject, Elements = elements, _folded = folded };
+        TimeExpr?[] delays = [.. elements.Select(e => e.After is null ? null : TimeExpr.Compile(e.After, scope))];
+        long?[] folded = [.. elements.Select((e, i) => e.After is null ? 0L
+            : delays[i] is { IsStatic: true } d && d.TryEvaluateFs(out long fs) ? (long?)fs : null)];
+        return new Waveform
+        {
+            Mechanism = mechanism, Reject = reject, Elements = elements, _folded = folded, _delays = delays,
+            _reject = reject is null ? null : TimeExpr.Compile(reject, scope),
+        };
     }
 
     /// <summary>
@@ -83,38 +97,21 @@ public sealed partial class Waveform
 
     /// <summary>
     /// The delays of the elements known before the run, in fs: literals, and time
-    /// expressions over constants of <paramref name="scope"/> or of a package
-    /// (<c>after HALF</c>, <c>after PERIOD/2</c>). Delays reading signals are left out.
+    /// expressions over constants or package constants (<c>after HALF</c>,
+    /// <c>after PERIOD/2</c>). Delays reading signals or variables are left out.
     /// </summary>
-    public IEnumerable<long> StaticDelaysFs(HashSet<Variable>? scope)
-    {
-        HashSet<Variable>? constants = null;
-        for (int i = 0; i < Elements.Count; i++)
-        {
-            if (_folded[i] is null)
-            {
-                constants ??= scope is null ? [] : [.. scope.Where(v => v.IsConstant)];
-                // Over constants the value is fixed: keep it, so the run reads it instead of re-evaluating.
-                if (TimeValue.TryEvaluateFs(Elements[i].After!, constants, out long fs)) _folded[i] = fs;
-            }
-            if (_folded[i] is long delay) yield return delay;
-        }
-    }
+    public IEnumerable<long> StaticDelaysFs() => _folded.OfType<long>();
 
-    /// <summary>The delay in fs of element <paramref name="index"/>: folded when literal, else evaluated now against <paramref name="scope"/>.</summary>
-    public long ElementDelayFs(int index, HashSet<Variable> scope, int line) =>
-        _folded[index] ?? DelayFs(Elements[index].After, scope, line);
+    /// <summary>The delay in fs of element <paramref name="index"/>: folded, else evaluated now.</summary>
+    public long ElementDelayFs(int index, int line) =>
+        _folded[index] ?? Evaluate(_delays[index], Elements[index].After!, line);
 
-    /// <summary>
-    /// The delay in femtoseconds of the time expression <paramref name="after"/>
-    /// (0 when null), evaluated now against <paramref name="scope"/>.
-    /// </summary>
-    public static long DelayFs(string? after, HashSet<Variable> scope, int line)
-    {
-        if (after is null) return 0;
-        if (TimeValue.TryEvaluateFs(after, scope, out long fs)) return fs;
-        throw new ParserException($"cannot evaluate the time expression \"{after}\"", line, 0);
-    }
+    /// <summary>The pulse-rejection limit in fs, evaluated now (negative = none written: the first delay).</summary>
+    public long RejectFs(int line) => Reject is null ? -1 : Evaluate(_reject, Reject, line);
+
+    private static long Evaluate(TimeExpr? delay, string text, int line) =>
+        delay is not null && delay.TryEvaluateFs(out long fs) ? fs
+        : throw new ParserException($"cannot evaluate the time expression \"{text}\"", line, 0);
 
     [GeneratedRegex(@"^\s*(?:(?<transport>transport)\b|reject\b(?<reject>.+?)\binertial\b|inertial\b)", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex Mechanism_();

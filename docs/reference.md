@@ -66,7 +66,7 @@ This specific module, the **VHDL Interpreter**, is the execution engine of the s
 *   **Simulation engine:** Full delta-cycle scheduler (`DeltaCycleEngine` + `SignalScheduler` + `ProcessScheduler`), signal history recording (`SignalHistory`) with VCD / CSV / Text export, `after` clause support, sensitivity-list driven process activation, IEEE attribute tracking (`'event` / `'last_value` / `'stable` / `'active`).
 *   **Synthesis pass (`Synthesis/` namespace):** Behavioral VHDL is lowered to a structural netlist (`Netlist`, `Net`, `Cell`, `Pin`, `PortPin`) by per-construct synthesizers and laid out via `LayeredLayout` for the schematic view in the Editor. This is independent from the simulation pipeline and feeds the Schematic component.
 *   **Run-loop façade (`SimulationRunner` + `SimulationConfig`):** Single entry point used by the Editor page to run a `SimulationConfig` (design in IR form + total ticks + auto-toggling `ClockConfig` list + `StimulusEvent` list), with `Pause` / `Resume` / `Stop`, `OnProgressChanged`, `OnSimulationEnded`, and `OnError` events.
-*   **Custom types:** `TypeDefinition` + `TypeRegistry` cover enumerations, arrays, records, and subtypes. `TypeRegistry` is consulted by `VariableSyntetizer`, `Operation`, `FunctionExecutor`, and `Resources`.
+*   **Custom types:** `TypeDefinition` + `TypeRegistry` cover enumerations, arrays, records, and subtypes. `TypeRegistry` is consulted by `VariableSyntetizer`, `ExpressionCompiler`, `SubprogramBody`, and `Resources`.
 *   **FPGA resource estimation:** `Resources` produces flip-flop, LUT, DSP, BRAM, I/O, and clock-domain estimates per entity; consumed by the FPGA fit chip in the Editor's status bar.
 *   **Progress / cancellation:** `ProgressReporter` (singleton, event-based) drives Editor build-status UI; `CancellationToken` is threaded through the synthesis and run pipeline.
 *   **Test status:** Two independent test surfaces exist today (see §7):
@@ -120,11 +120,11 @@ ISControl (Interface) - Sequential control structures with async execution
 ├── ForLoopStructure         - for loop with ascending/descending ranges
 ├── WhileLoopStructure       - while loop with condition evaluation
 ├── SimpleLoopStructure      - infinite loop with exit conditions
-├── ExitStatement            - exit statement (throws ExitException)
-├── NextStatement            - next statement (throws NextException)
+├── LoopControlStatement     - exit / next (ExitStatement, NextStatement): compiled `when` condition,
+│                              throws ExitException / NextException
 ├── NullStatement            - null no-op statement
 ├── ReturnStatement          - return statement (throws ReturnException)
-├── ProcedureCallStatement   - procedure call with argument evaluation
+├── ProcedureCallStatement   - procedure call: association list bound once, body run in an Activation
 ├── ReportStatement          - VHDL `report` statement, renders + emits via ReportBus
 ├── AssertStatement          - VHDL `assert` statement, emits on false condition via ReportBus
 ├── WaitForStatement         - `wait for N ns` / `wait` statement handling
@@ -147,12 +147,12 @@ IFinder (Interface) - Literal identification
 └── LiteralsFinder
 
 Utility / Singleton Services
-├── Operation               - Expression parsing and RPN evaluation (IOperation)
+├── Operation               - An assignment: target + waveform + compiled value expression (IrExpr)
+├── ExpressionCompiler      - Compiles expression text once into an IrExpr (never splits on `<=`)
 ├── ShuntingYard            - Infix to postfix conversion (ISYard)
 ├── OperationDetector       - Operation type classification
 ├── ScheduledOperation      - Delta cycle signal scheduling wrapper
 ├── StandardFunctions       - IEEE standard library functions (static)
-├── FunctionExecutor        - User-defined function/procedure executor (singleton)
 ├── SignalAttributeHandler  - Signal attribute tracking (singleton)
 ├── SignalScheduler         - Delta cycle signal update scheduling
 ├── ProcessScheduler        - Process execution scheduling by sensitivity
@@ -165,7 +165,7 @@ Utility / Singleton Services
 ├── TypeRegistry            - Custom VHDL type definitions
 ├── SourceElaborator        - Component-instance elaboration + string-safe source splitting
 ├── ReportBus               - Singleton event sink for `report` / `assert` output
-├── ParseTrace              - Shared static skip/render helpers + skip-iteration cap
+├── ParseTrace              - Shared static skip helpers + skip-iteration cap; FormatValue (to_string)
 ├── SkipDiagnosticLog       - Records silent-skip events with stable codes
 ├── IEEELibraryLoader       - Thin façade delegating to the LibraryCompiler module
 ├── ProgressReporter        - Event-based progress tracking (singleton)
@@ -174,18 +174,23 @@ Utility / Singleton Services
 Models
 ├── TypeDefinition          - Custom type metadata (enum, array, record, subtype)
 ├── FunctionDefinition      - User-defined function signature and body
-├── ProcedureDefinition     - User-defined procedure signature and body
 ├── ParameterDefinition     - Function/procedure parameter metadata
 ├── DeferredFunction        - Runtime-evaluated IEEE/known function call
 ├── DeferredUserFunction    - Runtime-evaluated *user-defined* function call
-├── DeferredExpression      - Sub-expression whose evaluation is deferred to run time
+├── SubprogramBody          - A function/procedure body compiled once per shape, over slots
+├── Activation              - One call: cells for the slots, copy-in/out, recursion-safe Enter/Leave
+├── ParameterAssociation    - The binder: positional, named, default and `open` actuals
+├── TimeExpr                - Time expression compiled once (after, reject, wait for)
+├── CompiledChoice          - A case/select choice resolved once (value, range, live object)
+├── ReportMessage           - A report/assert message compiled once into parts
+├── ScopeLookup             - Find(name) over a scope (case-insensitive)
 ├── DeferredAttribute       - Signal/array attribute resolved at run time (Tier 4.1)
 ├── DeferredIndex           - Deferred array/vector index resolution
 ├── DynamicIndex            - Run-time-computed index into an array/vector
 ├── IProcessFrame           - Interface for the sequential-execution frame stack
 ├── BranchFrame             - Frame for an in-flight if/elsif/case branch
 ├── LoopFrame               - Frame for an in-flight for/while/loop iteration
-├── ProcedureFrame          - Frame for an in-flight procedure call
+├── ProcedureFrame          - Frame for an in-flight procedure call (its Activation + resume point)
 ├── ControlExceptions       - ExitException, NextException, ReturnException
 ├── SimulationConfig        - IrDesign + ticks + clocks + stimuli (input to SimulationRunner)
 ├── ClockConfig             - Auto-toggling clock spec (IrSignal port + half-period + initial state)
@@ -202,6 +207,8 @@ IR Namespace (Interpreter.Ir) - the language-neutral design the engine runs (Fas
 │                             concurrent statement), generates unrolled: Label, SourceLine, Origin,
 │                             SensitivityKind (explicit/all/implicit/wait/every delta), Sensitivity,
 │                             Variables; its statements stay parsed objects until v3.2.2/v3.2.3
+├── IrExpr                  - A compiled expression: postfix operands/operators bound once,
+│                             evaluated against current values (v3.2.2); the single evaluator
 ├── IrBinding               - Transitional IrSignal → Variable cell table (removed in v3.2.3)
 └── Vhdl/VhdlDesignAdapter  - Lowers an Entity + architecture to IrDesign (the VHDL front-end's
                               Lower; Kmila.Frontend exposes it as ParsedUnit.IrOf / DesignResult.Ir)
@@ -254,17 +261,16 @@ Placeholder
 *   **`ForLoopStructure.cs`**: Handles for loops with ascending/descending ranges and expression-based bounds
 *   **`WhileLoopStructure.cs`**: Handles while loops with condition evaluation
 *   **`SimpleLoopStructure.cs`**: Handles infinite loops with exit conditions
-*   **`ExitStatement.cs`**: Handles VHDL `exit` statements with optional label and condition
-*   **`NextStatement.cs`**: Handles VHDL `next` statements with optional label and condition
+*   **`LoopControlStatement.cs`**: VHDL `exit`/`next` (`ExitStatement`, `NextStatement`) with optional label and a condition compiled once
 *   **`NullStatement.cs`**: Handles VHDL `null` no-op statements
 *   **`ReturnStatement.cs`**: Handles VHDL `return` statements for functions and procedures
-*   **`ProcedureCallStatement.cs`**: Handles procedure calls with argument evaluation and out-parameter write-back
+*   **`ProcedureCallStatement.cs`**: Procedure calls: the association list bound once (`ParameterAssociation`), the body run in a fresh `Activation` (copy-in/out, signal formals as the actual signal)
 *   **`ConditionalAssignment.cs`**: Handles concurrent conditional signal assignments (`when...else`)
 *   **`SelectedAssignment.cs`**: Handles concurrent selected signal assignments (`with...select`)
 *   **`GenerateBlock.cs`**: Handles `for-generate` and `if-generate` statements with loop unrolling
 
 **Expression Evaluation:**
-*   **`Operation.cs`**: Orchestrates expression parsing, synthesis to RPN, and evaluation
+*   **`Operation.cs`**: An assignment: its target, its waveform and its value expression compiled once (`IrExpr`, via `ExpressionCompiler.cs`)
 *   **`ShuntingYard.cs`**: Implements Shunting-yard algorithm for operator precedence
 *   **`Operator.cs`**: Executes individual operations (arithmetic, logic, comparison, shift/rotate)
 *   **`ScheduledOperation.cs`**: Wraps Operation for delta cycle signal scheduling semantics
@@ -283,7 +289,6 @@ Placeholder
 **Services and Registries:**
 *   **`StandardFunctions.cs`**: Implements IEEE standard library functions (edge detection, type conversions, vector operations)
 *   **`SignalAttributeHandler.cs`**: Singleton tracking signal attributes ('event, 'last_value, 'stable, 'active)
-*   **`FunctionExecutor.cs`**: Singleton executor for user-defined functions/procedures with local scope and recursion support
 *   **`PackageRegistry.cs`**: Singleton registry for VHDL package constants, functions, and procedures
 *   **`EntityRegistry.cs`**: Singleton registry for multi-file entity discovery and component hierarchy tracking
 *   **`TypeRegistry.cs`**: Registry for custom VHDL type definitions (enumeration, array, record, subtype)
@@ -292,8 +297,7 @@ Placeholder
 
 **Models:**
 *   **`TypeDefinition.cs`**: Represents custom type declarations with bounds, fields, and default values
-*   **`FunctionDefinition.cs`**: Represents user-defined function signatures with lazy body synthesis
-*   **`ProcedureDefinition.cs`**: Represents user-defined procedure signatures with out/inout parameter support
+*   **`FunctionDefinition.cs`**: User-defined function/procedure signatures; `Bodies` holds the body compiled per shape (`SubprogramBody.cs`, run by `Activation.cs`)
 *   **`ParameterDefinition.cs`**: Represents function/procedure parameter metadata with mode (in/out/inout)
 *   **`DeferredFunction.cs`**: Represents function calls deferred to execution time (e.g., rising_edge)
 *   **`ControlExceptions.cs`**: ExitException, NextException, ReturnException for control flow
@@ -1430,6 +1434,39 @@ while (_streamer.Current != null)
 ---
 
 ## 10. Changelog
+
+### Version 3.2.2 (2026-11-28) — compile once; subprogram activations
+
+*   **Nothing is parsed while simulating.** `Ir.IrExpr` is the compiled expression
+    (postfix operands bound once, the single evaluator `EvaluateRpn`);
+    `ExpressionCompiler` builds it from text and never splits on `<=` (G105:
+    `if a <= b` was compiled as an assignment). Conditions (if/elsif, while,
+    wait until, assert, exit/next when, when…else), case/select selectors (any
+    expression, G114), function actuals, `return`, aggregate elements, dynamic
+    indices and for-loop bounds over variables (evaluated on entry, G113) are
+    compiled when read. `DeferredExpression` was merged into `IrExpr`.
+*   **`TimeExpr`** compiles `after`/`reject`/`wait for` once, folding constants;
+    a delay over a variable is read when it runs (G112). `StaticDelays` reads
+    the folded delays of the real assignments.
+*   **`CompiledChoice`** resolves case/select choices once — literals,
+    constants, enumeration literals, ranges `1 to 5` (G106) — and
+    `CompiledChoice.Select` is the single selection rule of the three case paths
+    and with…select (G107: choices inside subprograms now match).
+*   **`ReportMessage`** compiles report/assert messages into parts that only read values.
+*   **Subprograms run in activations.** `SubprogramBody` compiles a body once
+    per shape of its unconstrained formals over *slots* (formals, locals, loop
+    parameters); `Activation` gives each call its own cells — copy-in for
+    variable/constant formals, the actual signal for signal formals, copy-out
+    for out/inout — and restores the caller's cells on leave (recursion; two
+    processes inside the same procedure). Slots forward through
+    `Variable.BindCell`/`Cell` (Parser); tables keyed by signal use
+    `Variable.ByCell`. `ParameterAssociation` is the one binder (named, defaults,
+    `open`, G109). One procedure path (G108): the engine runs the compiled body
+    resumably after a wait, or scheduled in a sensitivity-list process;
+    synthesis inlines through `Synthesis.ProcedureInliner`. `FunctionExecutor`,
+    `ProcedureDefinition`, the empty package-procedure catalogue and the
+    text-substitution paths were removed.
+*   Guard: `NoCompileDuringSimulationTests` (via `ParseProfile.CompileCount`).
 
 ### Version 3.1.6 (2026-11-20) — drivers, numbers and time
 

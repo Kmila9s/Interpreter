@@ -19,6 +19,9 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
 
     public BranchTarget(HashSet<Variable> scope) => _scope = scope;
 
+    /// <summary>Each branch's compiled assignment (its waveform holds the branch's delays).</summary>
+    public IEnumerable<Operation> Assignments => _assignments.Values;
+
     /// <summary>The target as written, with any index or range (<c>y</c>, <c>y(0)</c>, <c>v(3 downto 2)</c>).</summary>
     public string Text { get; private set; } = string.Empty;
 
