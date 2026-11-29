@@ -48,7 +48,7 @@ public class ConditionalBranch
 /// determines the assigned value. If no condition is true, the default value is used.
 /// </para>
 /// </remarks>
-public class ConditionalAssignment : ISControl, IConcurrentStatement
+public class ConditionalAssignment : ISControl, IConcurrentStatement, IAssignment
 {
     /// <summary>The variables in scope during condition and value evaluation.</summary>
     private readonly HashSet<Variable> _variables;
@@ -98,37 +98,20 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement
     }
 
     /// <summary>
-    /// Executes the conditional assignment asynchronously.
+    /// Assigns the value of the first branch whose condition holds (or the default one),
+    /// through <paramref name="scheduler"/> like a plain assignment (immediate without one).
     /// </summary>
-    public Task ExecuteAsync() => ExecuteAsync(scheduler: null);
-
-    /// <summary>
-    /// Scheduler-aware execution. Mirrors the bug #4 fix for
-    /// <see cref="SelectedAssignment"/>: routes the target update through
-    /// the supplied scheduler so signal-history sees the change and delta-
-    /// cycle semantics apply. Bench Phase E bug #10 fix.
-    /// </summary>
-    public Task ExecuteAsync(Services.SignalScheduler? scheduler)
+    public void Assign(Services.SignalScheduler? scheduler)
     {
-        if (!_target.IsDeclared || Branches.Count == 0)
-            return Task.CompletedTask;
-
+        if (!_target.IsDeclared || Branches.Count == 0) return;
         foreach (var branch in Branches)
         {
-            if (branch.IsDefault)
+            if (branch.IsDefault || branch.Condition is { } condition && Truth.Of(condition.Evaluate()))
             {
                 _target.Assign(branch, branch.ValueExpression, scheduler);
-                return Task.CompletedTask;
-            }
-
-            if (branch.Condition is { } condition && Truth.Of(condition.Evaluate()))
-            {
-                _target.Assign(branch, branch.ValueExpression, scheduler);
-                return Task.CompletedTask;
+                return;
             }
         }
-
-        return Task.CompletedTask;
     }
 
 

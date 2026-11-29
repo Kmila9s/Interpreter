@@ -62,7 +62,7 @@ public class ForLoopStructure : ILoopStructure
 
     /// <summary>
     /// The single Variable instance representing the loop iterator. Created
-    /// at <see cref="Syntetize()"/> time and re-used by <see cref="ExecuteAsync"/>
+    /// at <see cref="Syntetize()"/> time and set by the executor (<see cref="Ir.IrLoop"/>)
     /// so DeferredIndex/expression-stack references stay live across
     /// iterations. Bench Phase F bug #14 fix (2026-06-06).
     /// </summary>
@@ -126,29 +126,6 @@ public class ForLoopStructure : ILoopStructure
     /// Gets or sets the optional loop label for targeted exit/next statements.
     /// </summary>
     public string? LoopLabel { get; set; }
-
-    /// <summary>
-    /// Executes the for loop asynchronously.
-    /// </summary>
-    public async Task ExecuteAsync()
-    {
-        // Re-use the synth-time loop variable. Body operations captured a
-        // reference to it (via the Variables HashSet passed into their
-        // Operation constructors), and a fresh Variable at run time would
-        // leave those references pointing at a stale instance — `diff(i)`
-        // inside the body wouldn't see the iterator advance.
-        // Bench Phase F bug #14 fix.
-        var (start, end) = Bounds();
-        Variable loopVar = _loopVar ?? new Variable(
-            LoopVariableName, start.ToString(), Constants.DATATYPES.INTEGER);
-
-        int step = IsAscending ? 1 : -1;
-        for (int i = start; IsAscending ? i <= end : i >= end; i += step)
-        {
-            loopVar.Value = i.ToString();
-            if (!await LoopPass.RunAsync(Tasks, LoopLabel)) break;
-        }
-    }
 
     /// <summary>
     /// Synthesizes the for loop structure from the token stream.
@@ -237,7 +214,7 @@ public class ForLoopStructure : ILoopStructure
         ExpectLoopKeyword();
 
         // Create loop variable for inner scope. Stash it on the structure
-        // so ExecuteAsync can re-use the same instance instead of forking
+        // so the executor sets the same instance instead of forking
         // a parallel copy that body Operations don't see. Bench bug #14.
         Variable loopVar = new(LoopVariableName, RangeStart.ToString(), Constants.DATATYPES.INTEGER);
         _loopVar = loopVar;

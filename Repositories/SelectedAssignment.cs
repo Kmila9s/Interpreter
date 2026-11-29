@@ -50,7 +50,7 @@ public class SelectionChoice
 /// The 'others' clause provides a default value.
 /// </para>
 /// </remarks>
-public class SelectedAssignment : ISControl, IConcurrentStatement
+public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
 {
     /// <summary>The variables in scope during selector and value evaluation.</summary>
     private readonly HashSet<Variable> _variables;
@@ -126,21 +126,13 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
     }
 
     /// <summary>
-    /// Executes the selected assignment asynchronously.
+    /// Assigns the value of the choice the selector's value picks, through
+    /// <paramref name="scheduler"/> like a plain assignment (immediate without one).
     /// </summary>
-    public Task ExecuteAsync() => ExecuteAsync(scheduler: null);
-
-    /// <summary>
-    /// Scheduler-aware execution: when a <paramref name="scheduler"/> is
-    /// supplied, the target update is routed through it (proper VHDL
-    /// delta-cycle semantics + SignalHistory recording). Otherwise it
-    /// falls back to immediate assignment, matching the legacy behavior
-    /// kept for non-engine callers. Bench Phase E bug #4 fix.
-    /// </summary>
-    public Task ExecuteAsync(Services.SignalScheduler? scheduler)
+    public void Assign(Services.SignalScheduler? scheduler)
     {
         if (!_target.IsDeclared || string.IsNullOrEmpty(SelectorExpression) || Choices.Count == 0)
-            return Task.CompletedTask;
+            return;
 
         string selectorValue = ExtractValue(_selector!.Evaluate());
 
@@ -154,8 +146,6 @@ public class SelectedAssignment : ISControl, IConcurrentStatement
         if (!_choicesCompiled) CompileChoices(); // choices added after construction (tests)
         int picked = CompiledChoice.Select(Choices, c => c.IsOthers, c => c.Compiled, selectorValue, matching: false, numeric: true);
         if (picked >= 0) _target.Assign(Choices[picked], Choices[picked].ValueExpression, scheduler);
-
-        return Task.CompletedTask;
     }
 
     /// <summary>

@@ -31,7 +31,7 @@ public enum SignalAttributeType
 /// Text without an assignment operator compiles as a plain expression whose result goes to a
 /// scratch <see cref="Result"/>; conditions use <see cref="IrExpr"/> directly.
 /// </summary>
-public class Operation : IOperation, IConcurrentStatement {
+public class Operation : IOperation, IConcurrentStatement, IAssignment {
     /// <summary>
     /// Gets the result of the operation.
     /// </summary>
@@ -60,7 +60,7 @@ public class Operation : IOperation, IConcurrentStatement {
     /// <summary>
     /// Phase B+ Deep AST (2026-05-19): 1-based source-line number captured
     /// at parse time. Zero means "unknown" (synthetic operations, legacy
-    /// construction paths). Plumbed through <see cref="ScheduledOperation"/>
+    /// construction paths). Plumbed through <see cref="Assign"/>
     /// into the <c>SignalScheduler</c> so each signal transition carries
     /// the line of the statement that caused it — used by the live replay
     /// to highlight only the firing branch, not every assignment to the
@@ -113,9 +113,8 @@ public class Operation : IOperation, IConcurrentStatement {
     /// VHDL variable semantics require immediate update visible to the
     /// next statement (within the same delta cycle), unlike signal
     /// assignments (<c>&lt;=</c>) which are scheduled to a later delta.
-    /// `ScheduledOperation.Execute` writes the result directly to
-    /// <c>Result.Value</c> when this is true rather than queuing
-    /// through `SignalScheduler.Schedule`. Bug #14 follow-up.
+    /// <see cref="Assign"/> writes the result at once when this is true rather
+    /// than queuing it through the scheduler. Bug #14 follow-up.
     /// </summary>
     public bool IsVariableAssignment { get; private set; }
 
@@ -234,8 +233,7 @@ public class Operation : IOperation, IConcurrentStatement {
     /// <summary>
     /// Evaluates the expression (assignment right-hand side or condition)
     /// against its operands' current values and returns the result without
-    /// writing anything. Shared by <see cref="Execute"/> and
-    /// <see cref="ScheduledOperation.Run"/>.
+    /// writing anything. Shared by <see cref="Execute"/> and <see cref="Assign"/>.
     /// </summary>
     public object Evaluate() => EvaluateResult().Value!;
 
@@ -253,8 +251,35 @@ public class Operation : IOperation, IConcurrentStatement {
     }
 
     /// <summary>
-    /// Evaluates and writes the result immediately (sequential executor and
-    /// condition evaluation). A part target writes only its part.
+    /// Evaluates and writes the value — the one write path of an assignment: whole or part
+    /// target, waveform with its delay mechanism through <paramref name="scheduler"/>'s drivers,
+    /// or immediate variable (<c>:=</c>) semantics; without a scheduler, immediate.
+    /// </summary>
+    public void Assign(SignalScheduler? scheduler)
+    {
+        if (scheduler is null) { Execute(); return; }
+        EnsureWritable();
+        object computedValue = Evaluate();
+        if (IsVariableAssignment)
+        {
+            if (AggregateTarget is { } va) va.Assign(scheduler, computedValue, SourceLine, immediate: true);
+            else if (Target is { } vt) vt.Assign(scheduler, computedValue, SourceLine, immediate: true);
+            else Result.Value = computedValue;   // procedure-local temporary (no declared target)
+            return;
+        }
+        var waveform = WaveformValues(computedValue);
+        var mechanism = Waveform?.Mechanism ?? DelayMechanism.Inertial;
+        if (AggregateTarget is { } aggregate)
+            aggregate.Schedule(scheduler, waveform, SourceLine, mechanism, RejectFs);
+        else if (Target is { } target)
+            target.Schedule(scheduler, waveform, SourceLine, mechanism, RejectFs);
+        else
+            throw new InvalidOperationException($"signal assignment without a target at Line {SourceLine}");
+    }
+
+    /// <summary>
+    /// Evaluates and writes the result immediately (function bodies and condition
+    /// evaluation). A part target writes only its part.
     /// </summary>
     public object Execute()
     {

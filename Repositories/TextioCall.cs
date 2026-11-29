@@ -15,7 +15,7 @@ namespace Interpreter.Repositories;
 /// (<see cref="TextioFiles"/>) and <c>read(l, v)</c> consumes the next value of
 /// <c>v</c>'s type from it. The text of a <c>line</c> lives beside its variable.
 /// </summary>
-public sealed class TextioCall : ISControl
+public sealed class TextioCall : ISControl, ISimpleStatement
 {
     /// <summary>Text accumulated in each <c>line</c> variable.</summary>
     private static readonly ConditionalWeakTable<Variable, StringBuilder> Lines = new();
@@ -96,13 +96,13 @@ public sealed class TextioCall : ISControl
     public void Syntetize() { }
 
     /// <inheritdoc/>
-    public Task ExecuteAsync()
+    public void Run()
     {
         var text = Lines.GetOrCreateValue(_line);
         if (_procedure == "readline")
         {
             text.Clear().Append(TextioFiles.ReadLine(_file!, _sourceLine));
-            return Task.CompletedTask;
+            return;
         }
         if (_procedure == "read")
         {
@@ -110,7 +110,7 @@ public sealed class TextioCall : ISControl
             object value = TextioFiles.Read(ref rest, _target!.Base, _sourceLine);
             text.Clear().Append(rest);
             _target.Assign(null, value, _sourceLine, immediate: true);
-            return Task.CompletedTask;
+            return;
         }
         if (_procedure == "writeline")
         {
@@ -122,6 +122,5 @@ public sealed class TextioCall : ISControl
             text.Append(_literal ?? ParseTrace.FormatValue(_value!.Evaluate(), null,
                 _procedure == "hwrite" ? "to_hstring" : "to_string"));
         }
-        return Task.CompletedTask;
     }
 }

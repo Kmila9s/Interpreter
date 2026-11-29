@@ -20,11 +20,8 @@ namespace Interpreter.Repositories;
 /// </code>
 /// <para><strong>Execution:</strong></para>
 /// <para>
-/// For functions: Evaluates the return expression and throws a <see cref="ReturnException"/>
-/// with the computed value, which is caught by the function executor.
-/// </para>
-/// <para>
-/// For procedures: Throws a <see cref="ReturnException"/> with null value to exit early.
+/// Its IR form (<see cref="Ir.IrReturn"/>) evaluates the expression and ends the innermost
+/// call; the executor unwinds its frames (v3.2.3: no exception).
 /// </para>
 /// </remarks>
 public class ReturnStatement : ISControl
@@ -44,7 +41,8 @@ public class ReturnStatement : ISControl
     /// </summary>
     public string ExpressionString { get; private set; } = string.Empty;
 
-    // The return value expression, compiled once when the statement is read.
+    /// <summary>The return value expression, compiled once when the statement is read; null for <c>return;</c>.</summary>
+    internal Ir.IrExpr? Expression => _expression;
     private Ir.IrExpr? _expression;
 
     /// <summary>
@@ -56,22 +54,6 @@ public class ReturnStatement : ISControl
     {
         _variables = variables;
         _streamer = streamer;
-    }
-
-    /// <summary>
-    /// Executes the return statement asynchronously.
-    /// </summary>
-    /// <exception cref="ReturnException">Always thrown to return from function/procedure.</exception>
-    public Task ExecuteAsync()
-    {
-        object? returnValue = null;
-
-        if (_expression is { } expression)
-        {
-            returnValue = expression.Evaluate(); // compiled once (v3.2.2)
-        }
-
-        throw new ReturnException(returnValue);
     }
 
     /// <summary>

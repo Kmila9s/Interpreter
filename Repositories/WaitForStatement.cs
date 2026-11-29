@@ -30,11 +30,8 @@ namespace Interpreter.Repositories;
 /// listed signals as <see cref="Sensitivity"/> and no condition: any event wakes it.</description></item>
 /// </list>
 ///
-/// The execute path is a no-op — the delta engine special-cases
-/// <see cref="WaitForStatement"/> in its process runner (checks the type
-/// via <c>is WaitForStatement</c>) rather than dispatching through
-/// <see cref="ExecuteAsync"/>, because the engine needs to control the
-/// yield / schedule-resume flow.
+/// In the IR it is an <see cref="Ir.IrWait"/>: the executor suspends the process on it
+/// and the engine decides when it resumes.
 /// </summary>
 public sealed class WaitForStatement : ISControl
 {
@@ -42,6 +39,9 @@ public sealed class WaitForStatement : ISControl
     private readonly HashSet<Variable>? _variables;
     /// <summary>1-based source line of the statement (errors in its condition/selector report it).</summary>
     private int _line;
+
+    /// <summary>1-based source line of the statement.</summary>
+    public int SourceLine => _line;
 
 
     /// <summary>
@@ -213,9 +213,5 @@ public sealed class WaitForStatement : ISControl
         if (Condition == null) return IsCondition;
         return Truth.Of(Condition.Evaluate());
     }
-
-    /// <summary>No-op; wait timing is handled specially by the engine.</summary>
-    /// <returns>A completed task.</returns>
-    public Task ExecuteAsync() => Task.CompletedTask; // Handled by the engine specially.
 
 }

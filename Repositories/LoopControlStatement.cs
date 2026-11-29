@@ -15,9 +15,9 @@ namespace Interpreter.Repositories;
 /// exit;  exit lbl;  exit when cond;  exit lbl when cond;
 /// next;  next lbl;  next when cond;  next lbl when cond;
 /// </code>
-/// When it runs and its condition holds (or it has none) it throws the statement's
-/// <see cref="LoopControlException"/>, caught by the enclosing (or labelled) loop. The
-/// condition is compiled once, when the statement is read (v3.2.2).
+/// Its IR form (<see cref="Ir.IrLoopControl"/>) leaves or restarts the enclosing (or
+/// labelled) loop when its condition holds (or it has none). The condition is compiled
+/// once, when the statement is read (v3.2.2).
 /// </summary>
 public abstract class LoopControlStatement : ISControl
 {
@@ -33,9 +33,6 @@ public abstract class LoopControlStatement : ISControl
     /// <summary>The statement's keyword (<c>exit</c>/<c>next</c>).</summary>
     protected abstract string Keyword { get; }
 
-    /// <summary>The exception that leaves (<c>exit</c>) or restarts (<c>next</c>) the loop.</summary>
-    protected abstract LoopControlException Jump(string? label);
-
     /// <summary>Creates the statement over <paramref name="streamer"/>, positioned at its keyword.</summary>
     /// <param name="variables">The objects visible to the condition.</param>
     /// <param name="streamer">The token stream.</param>
@@ -43,14 +40,6 @@ public abstract class LoopControlStatement : ISControl
     {
         _variables = variables;
         _streamer = streamer;
-    }
-
-    /// <summary>Throws the jump when the condition holds or there is none.</summary>
-    /// <returns>A completed task when the condition does not hold.</returns>
-    public Task ExecuteAsync()
-    {
-        if (Condition is null || Truth.Of(Condition.Evaluate())) throw Jump(Label);
-        return Task.CompletedTask;
     }
 
     /// <summary>Reads <c>keyword [label] [when condition] ;</c>.</summary>
@@ -92,7 +81,6 @@ public sealed class ExitStatement(HashSet<Variable> variables, TokenStream strea
     protected override string Keyword => "exit";
 
     /// <inheritdoc/>
-    protected override LoopControlException Jump(string? label) => new ExitException(label);
 }
 
 /// <summary>The VHDL <c>next</c> statement: skips to the next iteration of the innermost (or labelled) loop.</summary>
@@ -102,5 +90,4 @@ public sealed class NextStatement(HashSet<Variable> variables, TokenStream strea
     protected override string Keyword => "next";
 
     /// <inheritdoc/>
-    protected override LoopControlException Jump(string? label) => new NextException(label);
 }

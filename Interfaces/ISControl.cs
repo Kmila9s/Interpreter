@@ -1,15 +1,10 @@
 namespace Interpreter.Interfaces;
 
 /// <summary>
-/// Defines the contract for a sequential control structure that can be executed and synthesized.
+/// A statement the parser reads from the token stream (<see cref="Syntetize"/>). It runs
+/// through its IR form (v3.2.3); the parse tree stays for synthesis until v3.2.4.
 /// </summary>
 public interface ISControl {
-    /// <summary>
-    /// Executes the control structure's logic asynchronously.
-    /// </summary>
-    /// <returns>A task representing the asynchronous operation.</returns>
-    Task ExecuteAsync();
-
     /// <summary>
     /// Analyzes and prepares the control structure's behavior, typically using internally available state.
     /// </summary>

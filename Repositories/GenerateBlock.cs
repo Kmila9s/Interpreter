@@ -133,15 +133,6 @@ public class GenerateBlock : ISControl
     }
 
     /// <summary>
-    /// Executes the generate block asynchronously.
-    /// </summary>
-    public async Task ExecuteAsync()
-    {
-        Executer executer = new(Tasks);
-        await executer.ExecuteAsync();
-    }
-
-    /// <summary>
     /// Synthesizes the generate block from the token stream.
     /// </summary>
     public void Syntetize()

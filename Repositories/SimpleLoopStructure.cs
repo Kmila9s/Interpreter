@@ -98,21 +98,6 @@ public class SimpleLoopStructure : ILoopStructure
     }
 
     /// <summary>
-    /// Executes the simple loop asynchronously.
-    /// </summary>
-    public async Task ExecuteAsync()
-    {
-        int iterations = 0;
-        while (iterations < MaxIterations && await LoopPass.RunAsync(Tasks, LoopLabel))
-            iterations++;
-
-        if (iterations >= MaxIterations)
-        {
-            Console.WriteLine($"Warning: Simple loop exceeded maximum iterations ({MaxIterations})");
-        }
-    }
-
-    /// <summary>
     /// Synthesizes the simple loop structure from the token stream.
     /// </summary>
     public void Syntetize()

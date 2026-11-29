@@ -79,6 +79,7 @@ public sealed class SubprogramBody
             definition.Bodies.Remove(shapeKey); // not a body: the next call reports the error again
             throw;
         }
+        body.Statements = Ir.Vhdl.VhdlStatementLowering.Lower(body.Tasks);
         body.Loops = [.. LoopParameters(body.Tasks)];
         body.SlotArray = [.. formals, .. locals, .. body.Loops];
         return body;
@@ -102,29 +103,11 @@ public sealed class SubprogramBody
         return tasks;
     }
 
+    /// <summary>The body in the IR, run by the executor (v3.2.3).</summary>
+    internal IReadOnlyList<Ir.IrStatement> Statements { get; private set; } = [];
+
     /// <summary>The slots, in the order of an activation's cells: formals, locals, loop parameters.</summary>
     internal Variable[] SlotArray { get; private set; } = [];
-
-    /// <summary>
-    /// Runs the statements now, writing immediately (a function, or a procedure called from a
-    /// function body): the value of the <c>return</c> that ends it, or null.
-    /// </summary>
-    public object? RunSync()
-    {
-        try
-        {
-            foreach (var task in Tasks)
-            {
-                if (task is Operation operation) operation.Execute();
-                else if (task is ISControl control) control.ExecuteAsync().GetAwaiter().GetResult();
-            }
-            return null;
-        }
-        catch (ReturnException returned)
-        {
-            return returned.Value;
-        }
-    }
 
     /// <summary>A writable per-call copy of a declared local (its shape and initial value).</summary>
     internal static Variable Writable(Variable declared)

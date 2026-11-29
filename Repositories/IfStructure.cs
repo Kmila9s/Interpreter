@@ -103,35 +103,6 @@ public class IfStructure : ISControl
     }
 
     /// <summary>
-    /// Executes the if structure asynchronously. It evaluates conditions in order
-    /// and executes the first branch whose condition is true (or the else branch).
-    /// </summary>
-    public async Task ExecuteAsync()
-    {
-        foreach (var branch in Branches)
-        {
-            // Else branch - always execute if we reach it
-            if (branch.IsElse)
-            {
-                Executer executer = new(branch.Tasks);
-                await executer.ExecuteAsync();
-                return;
-            }
-
-            // Evaluate condition
-            if (branch.Condition != null)
-            {
-                if (Truth.Of(branch.Condition.Evaluate()))
-                {
-                    Executer executer = new(branch.Tasks);
-                    await executer.ExecuteAsync();
-                    return;
-                }
-            }
-        }
-    }
-
-    /// <summary>
     /// Synthesizes the complete if structure from the token stream.
     /// Handles if-elsif-else-end if as a single unit.
     /// </summary>

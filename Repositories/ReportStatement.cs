@@ -30,7 +30,7 @@ namespace Interpreter.Repositories;
 /// straight <c>report "…";</c> case that testbenches use for progress
 /// markers.
 /// </summary>
-public sealed class ReportStatement : ISControl
+public sealed class ReportStatement : ISControl, ISimpleStatement
 {
     private readonly HashSet<Variable> _variables;
     private readonly TokenStream? _streamer;
@@ -41,7 +41,7 @@ public sealed class ReportStatement : ISControl
     /// <summary>Severity level (<c>note</c> when omitted, per the LRM).</summary>
     public string Severity { get; private set; } = "note";
 
-    /// <summary>Individual tokens of the expression, for best-effort evaluation at <see cref="ExecuteAsync"/> time.</summary>
+    /// <summary>Individual tokens of the expression, for best-effort evaluation at <see cref="Run"/> time.</summary>
     private readonly List<string> _tokens = new();
 
     /// <summary>
@@ -58,7 +58,7 @@ public sealed class ReportStatement : ISControl
     /// <summary>
     /// Parses <c>report &lt;expression&gt; [severity &lt;level&gt;];</c>.
     /// Consumes the terminating <c>;</c>. The expression text is captured
-    /// verbatim; individual tokens are also kept so <see cref="ExecuteAsync"/>
+    /// verbatim; individual tokens are also kept so <see cref="Run"/>
     /// can do the small amount of runtime substitution we support today.
     /// </summary>
     public void Syntetize()
@@ -107,14 +107,13 @@ public sealed class ReportStatement : ISControl
     /// that resolve to a variable with a printable value get substituted,
     /// everything else round-trips as source text.
     /// </summary>
-    public Task ExecuteAsync()
+    public void Run()
     {
         var rendered = _message?.Render() ?? string.Empty;
         if (string.IsNullOrEmpty(rendered)) rendered = RawExpression;
         ReportBus.Instance.Emit(rendered);
         // `severity failure` ends the simulation with an error, as in GHDL.
         if (Severity == "failure") throw new SimulationEndException(true, rendered);
-        return Task.CompletedTask;
     }
 
 }

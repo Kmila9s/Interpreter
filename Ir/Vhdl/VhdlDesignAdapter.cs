@@ -74,7 +74,7 @@ public static class VhdlDesignAdapter
                         : IrSensitivityKind.Explicit,
                     Sensitivity = p.HasWait ? [] : named(p.SensitiveList),
                     Variables = [.. p.Variables.Select(v => lower(v, v.IsConstant ? IrObjectKind.Constant : IrObjectKind.Variable))],
-                    Body = p,
+                    Body = VhdlStatementLowering.Lower(p.Tasks),
                 };
             case IConcurrentStatement statement:
                 var reads = ImplicitSensitivity.OfStatement(statement, objects);
@@ -84,11 +84,11 @@ public static class VhdlDesignAdapter
                     Origin = IrProcessOrigin.Equivalent,
                     SensitivityKind = reads is null ? IrSensitivityKind.EveryDelta : IrSensitivityKind.Implicit,
                     Sensitivity = reads is null ? [] : named(reads),
-                    Body = task,
+                    Body = VhdlStatementLowering.Lower([task]),
                 };
             default:
                 // A concurrent control structure that is not a statement with a read set runs every delta.
-                return new IrProcess { Origin = IrProcessOrigin.Equivalent, SensitivityKind = IrSensitivityKind.EveryDelta, Body = task };
+                return new IrProcess { Origin = IrProcessOrigin.Equivalent, SensitivityKind = IrSensitivityKind.EveryDelta, Body = VhdlStatementLowering.Lower([task]) };
         }
     }
 

@@ -107,7 +107,7 @@ public class DeferredUserFunction
             var body = _body ?? BodyFor(values, actuals);
             var cells = new Variable[values.Length];
             for (int i = 0; i < cells.Length; i++) cells[i] = Activation.CopyIn(body, i, values[i]);
-            rv = new Activation(body, cells, [], []).Run(body.RunSync, 0);
+            rv = Services.Execution.Executor.RunFunction(new Activation(body, cells, [], []), line: 0);
         }
 
         var resultType = ReturnType == DATATYPES.UNKNOWN

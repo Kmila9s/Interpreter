@@ -106,30 +106,6 @@ public class WhileLoopStructure : ILoopStructure
     }
 
     /// <summary>
-    /// Executes the while loop asynchronously.
-    /// </summary>
-    public async Task ExecuteAsync()
-    {
-        if (Condition == null) return;
-
-        int iterations = 0;
-
-        while (iterations < MaxIterations)
-        {
-            // Re-evaluate the condition each iteration (compiled once).
-            if (!Truth.Of(Condition.Evaluate())) break;
-
-            if (!await LoopPass.RunAsync(Tasks, LoopLabel)) break;
-            iterations++;
-        }
-
-        if (iterations >= MaxIterations)
-        {
-            Console.WriteLine($"Warning: While loop exceeded maximum iterations ({MaxIterations})");
-        }
-    }
-
-    /// <summary>
     /// Synthesizes the while loop structure from the token stream.
     /// </summary>
     public void Syntetize()

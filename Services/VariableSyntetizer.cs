@@ -65,18 +65,6 @@ public class VariableSyntetizer : ISControl
     }
 
     /// <summary>
-    /// Executes the variable synthesizer asynchronously.
-    /// </summary>
-    /// <returns>A task representing the asynchronous operation.</returns>
-    public async Task ExecuteAsync() { await Task.CompletedTask; throw new NotImplementedException(); }
-
-    /// <summary>
-    /// Synthesizes the variables from a token stream.
-    /// </summary>
-    /// <param name="strings">The token stream.</param>
-    public void Syntetize(string[] strings) => _ = ExecuteAsync();
-
-    /// <summary>
     /// Synthesizes the variables from a token stream.
     /// </summary>
     public void Syntetize() => Syntetize(CancellationToken.None);
