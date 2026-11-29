@@ -100,7 +100,7 @@ public static class VhdlDesignAdapter
         Kind = kind,
         PortMode = kind == IrObjectKind.Port ? ModeOf(v.PortType) : null,
         Type = TypeOf(v),
-        Width = Math.Max(1, v.Size),
+        Width = v.Size,
         Range = v.HasDeclaredRange ? new IrRange(v.LeftBound!.Value, v.RightBound!.Value, v.IsDownto) : null,
         Signed = TypeMarks.SignednessOf(v.TypeMark) == Signedness.Signed,
         Layout = v.Layout,

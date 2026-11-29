@@ -366,7 +366,7 @@ public class DeltaCycleEngine : IDisposable
         var old = cell.Value;
         _store.Write(signal, value, part, _signalScheduler);
         var at = new SimTime(_nowFs, 0);
-        _signalHistory.RecordChange(cell, at, cell.Value);
+        _signalHistory.RecordChange(signal, at, cell.Value);
         if (Equals(old, cell.Value)) return;
         _deposited.Add(signal);
         SignalAttributeHandler.Instance.OnDeposit(signal, old, at);
@@ -400,7 +400,7 @@ public class DeltaCycleEngine : IDisposable
         }
 
         // Register all signals with the history recorder
-        _signalHistory.RegisterSignals(_store.Objects.Select(_store.Cell), recordInitial: true);
+        foreach (var signal in _store.Objects) _signalHistory.RegisterSignal(signal, _store.Cell(signal).Value);
 
         // A wait-driven process first runs at time 0; a sensitivity-driven unit runs on
         // the events of its sensitivity (all of them at time 0).
@@ -622,25 +622,28 @@ public class DeltaCycleEngine : IDisposable
             _signalScheduler.ApplyCurrentUpdatesWithLinesAndOldValues();
         _commits++;
 
-        // Record signal changes in history with source-line metadata, at (instant, delta).
+        // The run's signals that changed: recorded in the history with the source line that
+        // drove each (at (instant, delta)), and their values before for the attributes (Tier 4.1).
         var timeMoment = new SimTime(_nowFs, _currentDelta);
-        _signalHistory.RecordChangesWithLines(changedWithLines, timeMoment);
-
-        // The run's signals that changed, with their values before (Tier 4.1: attributes at delta granularity).
         var oldValues = new Dictionary<IrSignal, object?>(oldValuesThisDelta.Count);
-        foreach (var (cell, old) in oldValuesThisDelta)
-            if (_store.SignalOf(cell) is { } signal) oldValues[signal] = old;
-        var changedSignals = new HashSet<IrSignal>(oldValues.Keys);
+        var lines = new Dictionary<IrSignal, int>(changedWithLines.Count);
+        foreach (var (cell, line) in changedWithLines)
+        {
+            if (_store.SignalOf(cell) is not { } signal) continue;
+            _signalHistory.RecordChange(signal, timeMoment, cell.Value, line);
+            lines[signal] = line;
+            oldValues[signal] = oldValuesThisDelta.GetValueOrDefault(cell);
+        }
+        var changedSignals = new HashSet<IrSignal>(lines.Keys);
         SignalAttributeHandler.Instance.OnDeltaCommit(oldValues, timeMoment);
 
         // Phase B: emit a single per-frame event the UI can subscribe to for
-        // live replay. Snapshots the changed-signals collection so the caller
-        // can safely retain it; also carries the per-signal source-line map.
+        // live replay: the changed signals, the source line of each and their
+        // new values (a snapshot the caller can safely retain).
         if (OnFrameEmitted != null)
         {
-            var snapshot = new List<Variable>(changedWithLines.Keys);
-            var linesCopy = new Dictionary<Variable, int>(changedWithLines);
-            OnFrameEmitted.Invoke(new FrameEmittedArgs(_nowFs, _currentDelta, snapshot, linesCopy));
+            var values = lines.Keys.ToDictionary(s => s, s => _store.Cell(s).Value);
+            OnFrameEmitted.Invoke(new FrameEmittedArgs(_nowFs, _currentDelta, [.. lines.Keys], lines, values));
         }
 
         return changedSignals;
@@ -886,7 +889,10 @@ public sealed class FrameEmittedArgs
     /// <summary>Delta-cycle index within the instant.</summary>
     public int Delta { get; }
     /// <summary>Signals that changed during this delta cycle (defensive copy).</summary>
-    public IReadOnlyList<Variable> ChangedSignals { get; }
+    public IReadOnlyList<IrSignal> ChangedSignals { get; }
+
+    /// <summary>The value each of <see cref="ChangedSignals"/> took (snapshot).</summary>
+    public IReadOnlyDictionary<IrSignal, object?> Values { get; }
 
     /// <summary>
     /// Phase B+ Deep AST (2026-05-19): per-signal 1-based source line of the
@@ -896,7 +902,7 @@ public sealed class FrameEmittedArgs
     /// construction paths). Subscribers can use this to highlight only the
     /// firing branch instead of every assignment statement.
     /// </summary>
-    public IReadOnlyDictionary<Variable, int> SourceLines { get; }
+    public IReadOnlyDictionary<IrSignal, int> SourceLines { get; }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FrameEmittedArgs"/> class.
@@ -904,13 +910,15 @@ public sealed class FrameEmittedArgs
     /// <param name="fs">The instant this frame was emitted at, in femtoseconds.</param>
     /// <param name="delta">Delta-cycle index within the instant.</param>
     /// <param name="changed">Signals that changed during this delta cycle.</param>
-    /// <param name="sourceLines">Optional per-signal source lines; empty when omitted.</param>
-    public FrameEmittedArgs(ulong fs, int delta, IReadOnlyList<Variable> changed,
-        IReadOnlyDictionary<Variable, int>? sourceLines = null)
+    /// <param name="sourceLines">Per-signal source lines.</param>
+    /// <param name="values">The value each changed signal took.</param>
+    public FrameEmittedArgs(ulong fs, int delta, IReadOnlyList<IrSignal> changed,
+        IReadOnlyDictionary<IrSignal, int> sourceLines, IReadOnlyDictionary<IrSignal, object?> values)
     {
         Fs = fs;
         Delta = delta;
         ChangedSignals = changed;
-        SourceLines = sourceLines ?? new Dictionary<Variable, int>();
+        SourceLines = sourceLines;
+        Values = values;
     }
 }

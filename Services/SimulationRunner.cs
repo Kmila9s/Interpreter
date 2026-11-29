@@ -84,7 +84,8 @@ public class SimulationRunner : IDisposable
     /// </summary>
     private static string? SealRun(DeltaCycleEngine engine, Ir.IrDesign design, ulong durationFs, ulong? endFs)
     {
-        engine.History.RecordChanges(design.Objects.Select(design.Store.Cell), new SimTime(endFs ?? durationFs, 0));
+        var at = new SimTime(endFs ?? durationFs, 0);
+        foreach (var signal in design.Objects) engine.History.RecordChange(signal, at, engine.Read(signal)!);
         return engine.EndRequest is { Failed: true } failure ? $"severity failure: {failure.Message}" : null;
     }
 

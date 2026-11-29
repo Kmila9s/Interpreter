@@ -81,7 +81,7 @@ public sealed class IrSignal
     /// <summary>Its logic type.</summary>
     public required IrTypeKind Type { get; init; }
 
-    /// <summary>Width in bits (1 for a scalar).</summary>
+    /// <summary>Declared width in bits (1 for a scalar); 0 when the front-end does not know it (the value's length then tells).</summary>
     public required int Width { get; init; }
 
     /// <summary>The declared index range, or null when it has none (scalars, unconstrained).</summary>
