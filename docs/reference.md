@@ -63,7 +63,7 @@ This specific module, the **VHDL Interpreter**, is the execution engine of the s
 
 ### Current Status (v1.14.x)
 *   **Supported VHDL Features:** Entities, architectures, processes, signals, variables, ports, generics, if/elsif/else, case/when, for/while/simple loops, exit/next/null/return, functions, procedures, IEEE standard functions, custom type definitions (enum / array / record / subtype), packages, generate blocks, conditional and selected concurrent assignments, component instantiations.
-*   **Simulation engine:** Full delta-cycle scheduler (`DeltaCycleEngine` + `SignalScheduler` + `ProcessScheduler`), signal history recording (`SignalHistory`) with VCD / CSV / Text export, `after` clause support, sensitivity-list driven process activation, IEEE attribute tracking (`'event` / `'last_value` / `'stable` / `'active`).
+*   **Simulation engine:** Full delta-cycle scheduler (`DeltaCycleEngine` + `SignalScheduler` + the statement executor `Execution/Executor`), signal history recording (`SignalHistory`) with VCD / CSV / Text export, `after` clause support, sensitivity-list driven process activation, IEEE attribute tracking (`'event` / `'last_value` / `'stable` / `'active`).
 *   **Synthesis pass (`Synthesis/` namespace):** Behavioral VHDL is lowered to a structural netlist (`Netlist`, `Net`, `Cell`, `Pin`, `PortPin`) by per-construct synthesizers and laid out via `LayeredLayout` for the schematic view in the Editor. This is independent from the simulation pipeline and feeds the Schematic component.
 *   **Run-loop façade (`SimulationRunner` + `SimulationConfig`):** Single entry point used by the Editor page to run a `SimulationConfig` (design in IR form + total ticks + auto-toggling `ClockConfig` list + `StimulusEvent` list), with `Pause` / `Resume` / `Stop`, `OnProgressChanged`, `OnSimulationEnded`, and `OnError` events.
 *   **Custom types:** `TypeDefinition` + `TypeRegistry` cover enumerations, arrays, records, and subtypes. `TypeRegistry` is consulted by `VariableSyntetizer`, `ExpressionCompiler`, `SubprogramBody`, and `Resources`.
@@ -120,10 +120,10 @@ ISControl (Interface) - Sequential control structures with async execution
 ├── ForLoopStructure         - for loop with ascending/descending ranges
 ├── WhileLoopStructure       - while loop with condition evaluation
 ├── SimpleLoopStructure      - infinite loop with exit conditions
-├── LoopControlStatement     - exit / next (ExitStatement, NextStatement): compiled `when` condition,
-│                              throws ExitException / NextException
+├── LoopControlStatement     - exit / next (ExitStatement, NextStatement): compiled `when` condition
+│                              (lowered to IrLoopControl)
 ├── NullStatement            - null no-op statement
-├── ReturnStatement          - return statement (throws ReturnException)
+├── ReturnStatement          - return statement (lowered to IrReturn)
 ├── ProcedureCallStatement   - procedure call: association list bound once, body run in an Activation
 ├── ReportStatement          - VHDL `report` statement, renders + emits via ReportBus
 ├── AssertStatement          - VHDL `assert` statement, emits on false condition via ReportBus
@@ -134,8 +134,7 @@ ISControl (Interface) - Sequential control structures with async execution
 ├── Process                  - VHDL process with sensitivity list (also IControl)
 ├── Architecture             - architecture synthesis and execution (also IControl)
 ├── Entity                   - entity synthesis and execution (also IControl)
-├── VariableSyntetizer       - variable/signal/port declaration parser
-└── Executer                 - task list orchestrator with pause/resume (also IDisposable)
+└── VariableSyntetizer       - variable/signal/port declaration parser
 
 IOperation (Interface) - Expression evaluation
 ├── IArithOperation
@@ -151,11 +150,9 @@ Utility / Singleton Services
 ├── ExpressionCompiler      - Compiles expression text once into an IrExpr (never splits on `<=`)
 ├── ShuntingYard            - Infix to postfix conversion (ISYard)
 ├── OperationDetector       - Operation type classification
-├── ScheduledOperation      - Delta cycle signal scheduling wrapper
 ├── StandardFunctions       - IEEE standard library functions (static)
 ├── SignalAttributeHandler  - Signal attribute tracking (singleton)
 ├── SignalScheduler         - Delta cycle signal update scheduling
-├── ProcessScheduler        - Process execution scheduling by sensitivity
 ├── DeltaCycleEngine        - Delta cycle simulation coordinator (IDisposable)
 ├── SignalHistory           - Signal value recording for waveforms
 ├── PackageRegistry         - Package constants/functions/procedures (singleton)
@@ -187,14 +184,11 @@ Models
 ├── DeferredAttribute       - Signal/array attribute resolved at run time (Tier 4.1)
 ├── DeferredIndex           - Deferred array/vector index resolution
 ├── DynamicIndex            - Run-time-computed index into an array/vector
-├── IProcessFrame           - Interface for the sequential-execution frame stack
-├── BranchFrame             - Frame for an in-flight if/elsif/case branch
-├── LoopFrame               - Frame for an in-flight for/while/loop iteration
-├── ProcedureFrame          - Frame for an in-flight procedure call (its Activation + resume point)
-├── ControlExceptions       - ExitException, NextException, ReturnException
-├── SimulationConfig        - IrDesign + ticks + clocks + stimuli (input to SimulationRunner)
-├── ClockConfig             - Auto-toggling clock spec (IrSignal port + half-period + initial state)
-├── StimulusEvent           - "set port (or Part of it) to Value at Tick" stimulus record
+├── SimTime                 - The engine's one time key: (Fs, Delta), ordered; Settled(fs) (v3.2.3)
+├── SimulationEndException  - The design asked the simulation to end (std.env.stop, severity failure)
+├── SimulationConfig        - IrDesign + DurationFs + clocks + stimuli (input to SimulationRunner)
+├── ClockConfig             - Auto-toggling clock spec (IrSignal port + HalfPeriodFs + initial state)
+├── StimulusEvent           - "set port (or Part of it, an IrPath) to Value at AtFs" stimulus record
 └── Constansts              - Operator precedence enums, operation regex (sic — historical typo)
 
 IR Namespace (Interpreter.Ir) - the language-neutral design the engine runs (Fase 2, v3.2.1)
@@ -206,12 +200,28 @@ IR Namespace (Interpreter.Ir) - the language-neutral design the engine runs (Fas
 ├── IrProcess               - One concurrent unit (written process or equivalent process of a
 │                             concurrent statement), generates unrolled: Label, SourceLine, Origin,
 │                             SensitivityKind (explicit/all/implicit/wait/every delta), Sensitivity,
-│                             Variables; its statements stay parsed objects until v3.2.2/v3.2.3
+│                             Variables, Body (IReadOnlyList<IrStatement>, v3.2.3)
 ├── IrExpr                  - A compiled expression: postfix operands/operators bound once,
 │                             evaluated against current values (v3.2.2); the single evaluator
-├── IrBinding               - Transitional IrSignal → Variable cell table (removed in v3.2.3)
+├── IrPath                  - A part of a port (v(3), v(7 downto 4), p.lo) resolved once (v3.2.3)
+├── SignalStore             - Internal, per design: IrSignal ↔ the cell holding its value (by
+│                             reference; replaced IrBinding in v3.2.3); Write, SignalOf, ResolvePort
+├── Statements/             - IrStatement and its kinds, each runs itself on the executor (v3.2.3):
+│                             IrAssign, IrIf/IrBranch, IrCase, IrLoop, IrLoopControl, IrWait,
+│                             IrReturn, IrCall, IrAction (report/assert/null/textio/end)
+├── Vhdl/VhdlStatementLowering - Lowers the parsed statements to IrStatement (v3.2.3)
 └── Vhdl/VhdlDesignAdapter  - Lowers an Entity + architecture to IrDesign (the VHDL front-end's
                               Lower; Kmila.Frontend exposes it as ParsedUnit.IrOf / DesignResult.Ir)
+
+Execution Namespace (Interpreter.Services.Execution) - the one statement executor (v3.2.3)
+├── Executor                - Runs a frame stack: Start, PushBlock, PushCall, Run (to a wait or
+│                             the end), RunFunction (a function call to its return), Reinstate
+├── Frames                  - BlockFrame (statements + pc), LoopFrame (runaway cap), CallFrame
+│                             (the call's Activation)
+├── Flow                    - What a statement asks next: Next, Suspend(wait), Exit/NextIter(label),
+│                             Return(value) — values, not control exceptions
+└── ProcessState            - The engine's run-time state of one IrProcess: executor, wait,
+                              timeout, wake flags (the parsed Process stays unchanged by a run)
 
 Synthesis Namespace (Interpreter.Synthesis) - behavioral → structural lowering
 ├── Synthesizer                  - Static façade: Synthesize(Entity) → Netlist
@@ -234,11 +244,10 @@ Façade
 └── SimulationRunner             - The run driver (IDisposable): RunAsync(SimulationConfig),
                                    Pause/Resume/Stop, OnProgressChanged/OnSimulationEnded/
                                    OnError/OnEngineReady/OnReport. Event-driven: jumps straight
-                                   to the next tick where something can happen (clock edge /
-                                   stimulus / scheduled update / process wake), so a run costs
-                                   its events, not its length. A tick is a whole number of fs
-                                   (SimulationConfig.TickFs, narrowed by StaticDelays.TickFs).
-                                   v3.2.0 removed FastSimulationRunner and ISimulationRunner.
+                                   to the next instant (fs) where something can happen (clock
+                                   edge / stimulus / scheduled update / process wake), so a run
+                                   costs its events, not its length. Time is exact in fs (v3.2.3:
+                                   no tick). v3.2.0 removed FastSimulationRunner and ISimulationRunner.
 
 Placeholder
 └── Services/DataStructure       - Reserved for future complex data-structure ops
@@ -252,8 +261,7 @@ Placeholder
 *   **`Program.cs`**: Test runner that processes test*.vhdl files, parses entities/architectures
 *   **`Entity.cs`**: Parses entity declarations (ports, generics), coordinates architecture and resource estimation
 *   **`Architecture.cs`**: Parses architecture declarations (signals) and behavioral region (processes, concurrent statements, generate blocks)
-*   **`Process.cs`**: Manages sequential processes with sensitivity lists, supports delta cycle execution via SignalScheduler
-*   **`Executer.cs`**: Orchestrates task execution with pause/resume/cancel support, integrates with TimeMachine
+*   **`Process.cs`**: A parsed process (sensitivity list or `wait`s); lowered to an `IrProcess` whose body runs on the executor (v3.2.3)
 
 **Control Structures (ISControl implementations):**
 *   **`IfStructure.cs`**: Handles if-elsif-else conditional statements with nested structures
@@ -273,7 +281,6 @@ Placeholder
 *   **`Operation.cs`**: An assignment: its target, its waveform and its value expression compiled once (`IrExpr`, via `ExpressionCompiler.cs`)
 *   **`ShuntingYard.cs`**: Implements Shunting-yard algorithm for operator precedence
 *   **`Operator.cs`**: Executes individual operations (arithmetic, logic, comparison, shift/rotate)
-*   **`ScheduledOperation.cs`**: Wraps Operation for delta cycle signal scheduling semantics
 *   **`LiteralsFinder.cs`**: Identifies and classifies literal values (integers, std_logic, vectors, hex, boolean) using regex
 *   **`OperationDetector.cs`**: Detects operation types (assignment, etc.) from raw string input
 
@@ -281,10 +288,9 @@ Placeholder
 *   **`VariableSyntetizer.cs`**: Parses variable/signal/port/generic/constant declarations with custom type support
 
 **Simulation Engine:**
-*   **`DeltaCycleEngine.cs`**: Coordinates VHDL delta cycle simulation with process scheduling, signal updates, and time advancement. Live-replay hooks: `OnFrameEmitted(FrameEmittedArgs)` (per-delta changed signals + their source lines), `Pause()`/`Resume()`/`StepOneDelta()`, `History`, and — 2026-05-27 — `OnConditionEvaluated(int line)` which fires when an `if`/`elsif` branch is taken or a `case` arm matches, so breakpoints can pause on a condition line that has no signal assignment.
+*   **`DeltaCycleEngine.cs`**: Coordinates the delta cycles over the IR: runs each unit's `ProcessState` on the executor, commits the drivers, records history and attributes, wakes by `IrSignal`. Time is a `SimTime` (fs, delta). Writes from outside the design go through `Deposit(IrSignal, value, IrPath?)` / `ToggleClock`, reads through `Read(IrSignal)` (v3.2.3). Live-replay hooks: `OnFrameEmitted(FrameEmittedArgs)` (per-delta changed signals + their source lines), `Pause()`/`Resume()`/`StepOneDelta()`, `History`, and — 2026-05-27 — `OnConditionEvaluated(int line)` which fires when an `if`/`elsif` branch is taken or a `case` arm matches, so breakpoints can pause on a condition line that has no signal assignment.
 *   **`SignalScheduler.cs`**: Manages signal update scheduling for current and future delta cycles (`after` clause support)
-*   **`ProcessScheduler.cs`**: Manages process execution scheduling based on sensitivity lists
-*   **`SignalHistory.cs`**: Records signal value changes over time for waveform export (VCD, CSV, Text). Timestamps are `long` (`tick*1000+delta`); widened from `int` on 2026-09-13 so seconds-scale runs no longer overflow at ~21 ms. Storage-only — the `SignalAttributeHandler` semantics path keeps its own `int` timestamp, so short-run output is byte-identical.
+*   **`SignalHistory.cs`**: Records each `IrSignal`'s changes at their `SimTime` (fs, delta) for waveform export (VCD, CSV, Text); the VCD reads its metadata from the IR. v3.2.3 replaced the packed `tick*1000+delta` key, which aliased a commit at delta 1000 with the next tick and overflowed past ~9.2 s at 1 fs.
 
 **Services and Registries:**
 *   **`StandardFunctions.cs`**: Implements IEEE standard library functions (edge detection, type conversions, vector operations)
@@ -300,9 +306,9 @@ Placeholder
 *   **`FunctionDefinition.cs`**: User-defined function/procedure signatures; `Bodies` holds the body compiled per shape (`SubprogramBody.cs`, run by `Activation.cs`)
 *   **`ParameterDefinition.cs`**: Represents function/procedure parameter metadata with mode (in/out/inout)
 *   **`DeferredFunction.cs`**: Represents function calls deferred to execution time (e.g., rising_edge)
-*   **`ControlExceptions.cs`**: ExitException, NextException, ReturnException for control flow
 *   **`Constansts.cs`**: Operator precedence enums and operation regex patterns (the file name keeps the historical typo)
-*   **`SimulationConfig.cs`**: Composition of `required IrDesign Design` (v3.2.1; before, `Entity Entity`), `ulong TotalTicks`, `long TickFs`, `List<ClockConfig> Clocks`, `List<StimulusEvent> Stimuli`, `List<StimulusEvent> PortInitials`, `InitialValues`. Plus the auxiliary `ClockConfig` (`IrSignal Signal`, `HalfPeriodTicks`, `InitialHigh`) and `StimulusEvent` (`Tick`, `IrSignal Signal`, `Value`, `Part`) types; the run binds each stimulus to the object that holds its port's value (`BoundStimulus`, until v3.2.3). The elaborated line map (G82) travels in `Design.LineMap`.
+*   **`SimulationConfig.cs`**: Composition of `required IrDesign Design` (v3.2.1; before, `Entity Entity`), `ulong DurationFs`, `List<ClockConfig> Clocks`, `List<StimulusEvent> Stimuli`, `List<StimulusEvent> PortInitials`, `InitialValues`. Plus the auxiliary `ClockConfig` (`IrSignal Signal`, `HalfPeriodFs`, `InitialHigh`) and `StimulusEvent` (`AtFs`, `IrSignal Signal`, `Value`, `IrPath? Part`) types (v3.2.3: time in fs, no tick; the run deposits each stimulus through the engine). The elaborated line map (G82) travels in `Design.LineMap`.
+*   **`SimTime.cs`**: `readonly record struct SimTime(ulong Fs, int Delta)` — the engine's single time key, ordered by instant then delta; `Settled(fs)` is the last moment of an instant (v3.2.3).
 
 **Run-loop Façade:**
 *   **`SimulationRunner.cs`** *(`Services/`)*: `IDisposable` façade with `RunAsync(SimulationConfig)`, `Pause()`, `Resume()`, `Stop()`, plus the `OnProgressChanged(double)`, `OnSimulationEnded(bool)`, and `OnError(string)` events. It is the entry point used by `Kmila.Shared.Services.SimulationCoordinator` (no other call site re-implements the pipeline).

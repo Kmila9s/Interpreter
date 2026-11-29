@@ -14,16 +14,13 @@ internal sealed class ProcessState
     public ProcessState(IrProcess unit, SignalScheduler scheduler, Action<int> conditionTaken)
     {
         Unit = unit;
-        Executor = new Executor(Frames, scheduler, conditionTaken);
+        Executor = new Executor(scheduler, conditionTaken);
     }
 
     /// <summary>The unit it runs.</summary>
     public IrProcess Unit { get; }
 
-    /// <summary>Its frames: where it is, kept while it waits.</summary>
-    public Stack<Frame> Frames { get; } = new();
-
-    /// <summary>Runs its frames.</summary>
+    /// <summary>Runs it: its frames are where it is, kept while it waits.</summary>
     public Executor Executor { get; }
 
     /// <summary>True for a process that suspends on its own <c>wait</c> statements.</summary>
@@ -39,7 +36,7 @@ internal sealed class ProcessState
     public WaitForStatement? ConditionWait { get; set; }
 
     /// <summary>The signals <see cref="ConditionWait"/> is registered under (a signal formal is its actual signal).</summary>
-    public List<IrSignal> ConditionKeys { get; set; } = [];
+    public List<IrSignal> ConditionKeys { get; } = [];
 
     /// <summary>The instant (fs) of the pending timeout of <c>wait … for</c>.</summary>
     public ulong? TimeoutFs { get; set; }

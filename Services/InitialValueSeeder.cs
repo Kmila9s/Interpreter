@@ -16,7 +16,7 @@ public static class InitialValueSeeder
     /// Seeds <paramref name="objects"/> under <paramref name="policy"/>; objects in
     /// <paramref name="driven"/> (clocks, stimulated ports) are left to their driver.
     /// </summary>
-    internal static void Apply(InitialValuePolicy policy, IEnumerable<Variable> objects, IReadOnlySet<Variable> driven)
+    private static void Apply(InitialValuePolicy policy, IEnumerable<Variable> objects, IReadOnlySet<Variable> driven)
     {
         if (policy == InitialValuePolicy.Lrm) return;
         foreach (var v in objects)
@@ -48,7 +48,7 @@ public static class InitialValueSeeder
     }
 
     /// <summary>The objects of <paramref name="design"/> a policy seeds: ports, body objects and process variables.</summary>
-    internal static IEnumerable<Variable> ObjectsOf(Ir.IrDesign design) =>
+    private static IEnumerable<Variable> ObjectsOf(Ir.IrDesign design) =>
         design.Objects.Concat(design.Processes.SelectMany(p => p.Variables)).Select(design.Store.Cell);
 
     /// <summary>The didactic start value of <paramref name="v"/>, or null to keep its declared one.</summary>

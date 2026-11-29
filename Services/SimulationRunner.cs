@@ -168,7 +168,7 @@ public class SimulationRunner : IDisposable
                     if (now == 0)
                         _engine.Deposit(clk.Signal, clk.InitialHigh ? "1" : "0");
                     else if (clk.HalfPeriodFs > 0 && now % clk.HalfPeriodFs == 0)
-                        _engine.Deposit(clk.Signal, _engine.Read(clk.Signal)?.ToString() == "1" ? "0" : "1");
+                        _engine.ToggleClock(clk.Signal);
                 }
                 foreach (var stim in stimuliAt.GetValueOrDefault(now) ?? [])
                     _engine.Deposit(stim.Signal, stim.Value, stim.Part);

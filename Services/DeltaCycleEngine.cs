@@ -83,7 +83,7 @@ public class DeltaCycleEngine : IDisposable
     /// process is dequeued and rescheduled for the current instant via
     /// <see cref="ScheduleProcessWake"/>.
     /// </summary>
-    private readonly Dictionary<IrSignal, List<(ProcessState process, WaitForStatement wait)>> _conditionBlocked = new();
+    private readonly Dictionary<IrSignal, List<ProcessState>> _conditionBlocked = new();
 
     /// <summary>Tells <see cref="OnConditionEvaluated"/> the line of each <c>if</c>/<c>case</c> branch taken.</summary>
     private readonly Action<int> _conditionTaken;
@@ -120,11 +120,12 @@ public class DeltaCycleEngine : IDisposable
         _pendingProcessWakes.Count > 0 ? _pendingProcessWakes.Keys.First() : (ulong?)null;
 
     /// <summary>
-    /// F-G-13b: register a condition-blocked process under each signal in
-    /// the wait's sensitivity set.
+    /// F-G-13b: <paramref name="process"/> blocks on <paramref name="wait"/>: it is registered
+    /// under each signal of the wait's sensitivity set.
     /// </summary>
     private void RegisterConditionBlocked(ProcessState process, WaitForStatement wait)
     {
+        process.ConditionWait = wait;
         // The signals themselves: a subprogram's signal formal forwards to its actual.
         process.ConditionKeys.Clear();
         foreach (var signal in wait.Sensitivity)
@@ -132,30 +133,26 @@ public class DeltaCycleEngine : IDisposable
         foreach (var sig in process.ConditionKeys)
         {
             if (!_conditionBlocked.TryGetValue(sig, out var list))
-            {
-                list = new List<(ProcessState, WaitForStatement)>();
-                _conditionBlocked[sig] = list;
-            }
-            list.Add((process, wait));
+                _conditionBlocked[sig] = list = [];
+            list.Add(process);
         }
     }
 
     /// <summary>
-    /// F-G-13b: drop all condition-blocked entries for the given (process,
-    /// wait) pair — called on wake so a resumed process isn't re-woken by
-    /// the same signal change on subsequent deltas within the same instant.
+    /// F-G-13b: drops <paramref name="process"/>'s condition-blocked entries — called on wake
+    /// so a resumed process isn't re-woken by the same signal change on later deltas.
     /// </summary>
-    private void UnregisterConditionBlocked(ProcessState process, WaitForStatement wait)
+    private void UnregisterConditionBlocked(ProcessState process)
     {
         foreach (var sig in process.ConditionKeys)
         {
             if (_conditionBlocked.TryGetValue(sig, out var list))
             {
-                list.RemoveAll(entry => ReferenceEquals(entry.process, process)
-                                      && ReferenceEquals(entry.wait, wait));
+                list.Remove(process);
                 if (list.Count == 0) _conditionBlocked.Remove(sig);
             }
         }
+        process.ConditionWait = null;
     }
 
     /// <summary>
@@ -165,14 +162,13 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private void CancelPendingWait(ProcessState process)
     {
-        if (process.ConditionWait is { } pending) UnregisterConditionBlocked(process, pending);
+        if (process.ConditionWait != null) UnregisterConditionBlocked(process);
         if (process.TimeoutFs is { } timeout && timeout > _nowFs && _pendingProcessWakes.TryGetValue(timeout, out var timed))
         {
             timed.Remove(process);
             if (timed.Count == 0) _pendingProcessWakes.Remove(timeout);
         }
         _deltaWakes.RemoveAll(w => ReferenceEquals(w.Process, process));
-        process.ConditionWait = null;
         process.TimeoutFs = null;
     }
 
@@ -183,28 +179,28 @@ public class DeltaCycleEngine : IDisposable
     /// <see cref="_conditionBlocked"/> and rescheduled at the current instant
     /// via <see cref="ScheduleProcessWake"/>.
     /// </summary>
-    private bool WakeConditionBlockedProcesses(HashSet<IrSignal> changedSignals)
+    private bool WakeConditionBlockedProcesses(IReadOnlyCollection<IrSignal> changedSignals)
     {
         if (_conditionBlocked.Count == 0 || changedSignals.Count == 0) return false;
 
-        List<(ProcessState, WaitForStatement)>? toWake = null;
+        // In order of discovery (the wake order), each once.
+        List<ProcessState>? toWake = null;
+        HashSet<ProcessState>? seen = null;
         foreach (var sig in changedSignals)
         {
             if (!_conditionBlocked.TryGetValue(sig, out var list)) continue;
-            foreach (var entry in list)
+            foreach (var process in list)
             {
-                if (entry.process.IsTerminated) continue;
+                if (process.IsTerminated || seen?.Contains(process) == true) continue;
                 // A wait inside a procedure reads its formals: its calls' cells first.
-                entry.process.Executor.Reinstate();
-                if (!entry.wait.EvaluateCondition()) continue;
-                toWake ??= new List<(ProcessState, WaitForStatement)>();
-                if (!toWake.Any(t => ReferenceEquals(t.Item1, entry.process)
-                                  && ReferenceEquals(t.Item2, entry.wait)))
-                    toWake.Add((entry.process, entry.wait));
+                process.Executor.Reinstate();
+                if (!process.ConditionWait!.EvaluateCondition()) continue;
+                (seen ??= []).Add(process);
+                (toWake ??= []).Add(process);
             }
         }
         if (toWake == null) return false;
-        foreach (var (p, _) in toWake)
+        foreach (var p in toWake)
         {
             CancelPendingWait(p);
             ScheduleProcessWake(p, _nowFs);
@@ -372,6 +368,9 @@ public class DeltaCycleEngine : IDisposable
         SignalAttributeHandler.Instance.OnDeposit(signal, old, at);
     }
 
+    /// <summary>A clock edge from outside the design: <paramref name="clock"/> goes to the other level.</summary>
+    public void ToggleClock(IrSignal clock) => Deposit(clock, Read(clock)?.ToString() == "1" ? "0" : "1");
+
     /// <summary>
     /// Initializes the engine with <paramref name="design"/>: its objects (ports and body
     /// signals) and its concurrent units, in declaration order.
@@ -462,6 +461,7 @@ public class DeltaCycleEngine : IDisposable
             throw new InvalidOperationException("DeltaCycleEngine must be initialized before running");
         }
 
+        await PauseGateAsync();
         _currentDelta = 0;
         SignalAttributeHandler.Instance.EnterTime(_nowFs);
 
@@ -516,7 +516,7 @@ public class DeltaCycleEngine : IDisposable
                     "Possible combinational loop in design.");
             }
         }
-        while (hasMoreWork && _isRunning && !_cts.IsCancellationRequested);
+        while (hasMoreWork && !_cts.IsCancellationRequested);
 
         // F-G-08 pass 3 diag (2026-07-16): bump counters after the instant settles.
         TotalTimeSteps++;
@@ -530,11 +530,11 @@ public class DeltaCycleEngine : IDisposable
 
         // `'event` is instant-scoped: the instant boundary clears it, so the next
         // instant's events start from a clean slate.
-        SignalAttributeHandler.Instance.ClearActiveFlagsAtTickBoundary();
+        SignalAttributeHandler.Instance.ClearEventsAtInstantEnd();
     }
 
     /// <summary>Marks the sensitivity-driven units an event on <paramref name="changedSignals"/> wakes.</summary>
-    private void Wake(HashSet<IrSignal> changedSignals)
+    private void Wake(IReadOnlyCollection<IrSignal> changedSignals)
     {
         foreach (var signal in changedSignals)
             if (_wakeBySignal.TryGetValue(signal, out var units))
@@ -562,8 +562,12 @@ public class DeltaCycleEngine : IDisposable
         // Tier 4.1 close-out: clear per-delta `'event` counters at the top of
         // every delta so `HadEventThisDelta` reads reflect only this delta's
         // transitions. Instant-scoped `_activeFlags` are untouched — end-of-instant
-        // clear stays in `ClearActiveFlagsAtTickBoundary`.
+        // clear stays in `ClearEventsAtInstantEnd`.
         SignalAttributeHandler.Instance.BeginDelta();
+
+        // A pause (a breakpoint hit in the previous delta's frame, or the user) holds the
+        // run here, between deltas: the instant's remaining deltas run after Resume.
+        await PauseGateAsync();
 
         // The sensitivity-driven units an event woke (every one at time 0, and the
         // ones that read 'stable/now on every delta), in declaration order.
@@ -572,12 +576,6 @@ public class DeltaCycleEngine : IDisposable
         foreach (var unit in _sensitive)
         {
             if (!runAll && !unit.Triggered && !unit.EveryDelta) continue;
-
-            if (!_isRunning)
-            {
-                await WaitForResumeAsync();
-            }
-
             if (_cts.IsCancellationRequested)
                 break;
 
@@ -614,7 +612,7 @@ public class DeltaCycleEngine : IDisposable
     /// resolved value, and the changes are recorded (history with source lines,
     /// signal attributes, frame event). Returns the signals that changed.
     /// </summary>
-    private HashSet<IrSignal> CommitDelta()
+    private IReadOnlyCollection<IrSignal> CommitDelta()
     {
         // Apply all scheduled updates, each change with the 1-based source line of the
         // operation that drove it (0 = unknown), and the value it had before (Tier 4.1).
@@ -627,26 +625,24 @@ public class DeltaCycleEngine : IDisposable
         var timeMoment = new SimTime(_nowFs, _currentDelta);
         var oldValues = new Dictionary<IrSignal, object?>(oldValuesThisDelta.Count);
         var lines = new Dictionary<IrSignal, int>(changedWithLines.Count);
+        // Phase B: the new values, for the per-frame event a live replay subscribes to.
+        var values = OnFrameEmitted != null ? new Dictionary<IrSignal, object?>(changedWithLines.Count) : null;
         foreach (var (cell, line) in changedWithLines)
         {
             if (_store.SignalOf(cell) is not { } signal) continue;
             _signalHistory.RecordChange(signal, timeMoment, cell.Value, line);
             lines[signal] = line;
             oldValues[signal] = oldValuesThisDelta.GetValueOrDefault(cell);
+            if (values != null) values[signal] = cell.Value;
         }
-        var changedSignals = new HashSet<IrSignal>(lines.Keys);
         SignalAttributeHandler.Instance.OnDeltaCommit(oldValues, timeMoment);
 
-        // Phase B: emit a single per-frame event the UI can subscribe to for
-        // live replay: the changed signals, the source line of each and their
-        // new values (a snapshot the caller can safely retain).
-        if (OnFrameEmitted != null)
-        {
-            var values = lines.Keys.ToDictionary(s => s, s => _store.Cell(s).Value);
-            OnFrameEmitted.Invoke(new FrameEmittedArgs(_nowFs, _currentDelta, [.. lines.Keys], lines, values));
-        }
+        // The changed signals, the source line of each and their new values (a snapshot
+        // the subscriber can safely retain: nothing here is reused).
+        if (values != null)
+            OnFrameEmitted?.Invoke(new FrameEmittedArgs(_nowFs, _currentDelta, [.. lines.Keys], lines, values));
 
-        return changedSignals;
+        return lines.Keys;
     }
 
     /// <summary>
@@ -671,7 +667,7 @@ public class DeltaCycleEngine : IDisposable
     private void RunWaitDriven(ProcessState process)
     {
         using var owner = _signalScheduler.OwnedBy(process);
-        if (process.Frames.Count == 0) process.Executor.Start(process.Unit.Body);
+        if (process.Executor.IsIdle) process.Executor.Start(process.Unit.Body);
         while (true)
         {
             if (process.Executor.Run() == RunOutcome.Suspended)
@@ -708,7 +704,6 @@ public class DeltaCycleEngine : IDisposable
         if (waitStmt.IsCondition)
         {
             RegisterConditionBlocked(process, waitStmt);
-            process.ConditionWait = waitStmt;
         }
         if (waitStmt.IsTimed)
         {
@@ -745,11 +740,11 @@ public class DeltaCycleEngine : IDisposable
             List<ProcessState> list;
             if (readyFs != null)
             {
-                list = _pendingProcessWakes[readyFs.Value];
-                _pendingProcessWakes.Remove(readyFs.Value);
+                _pendingProcessWakes.Remove(readyFs.Value, out list!);
             }
             else
             {
+                if (_deltaWakes.Count == 0) return;
                 list = [.. _deltaWakes.Where(w => w.Commit < _commits).Select(w => w.Process)];
                 if (list.Count == 0) return;
                 _deltaWakes.RemoveAll(w => w.Commit < _commits);
@@ -764,13 +759,18 @@ public class DeltaCycleEngine : IDisposable
     }
 
     /// <summary>
-    /// Waits for simulation to resume after pause.
+    /// The pause gate, at the start of every instant and every delta: while paused, waits
+    /// for <see cref="Resume"/> (or <see cref="Stop"/>). Every kind of process runs after
+    /// it, so a pause holds a design of wait-driven processes as well.
     /// </summary>
-    private async Task WaitForResumeAsync()
+    private async Task PauseGateAsync()
     {
+        // The token first: a Resume after this line cancels it, one before it set the flag.
+        var resumed = _pauseCts.Token;
+        if (_isRunning || _cts.IsCancellationRequested) return;
         try
         {
-            await Task.Delay(Timeout.Infinite, _pauseCts.Token);
+            await Task.Delay(Timeout.Infinite, resumed);
         }
         catch (TaskCanceledException)
         {
@@ -798,15 +798,15 @@ public class DeltaCycleEngine : IDisposable
     }
 
     /// <summary>
-    /// Phase B (2026-05-19): cooperative pause. Blocks the engine before its
-    /// next process run until <see cref="Resume"/> is called — used by the
+    /// Phase B (2026-05-19): cooperative pause. Blocks the engine at its next
+    /// delta (or instant) until <see cref="Resume"/> is called — used by the
     /// Editor's live-replay tab so the user can scrub mid-run.
     /// </summary>
     public void Pause() => _isRunning = false;
 
     /// <summary>
     /// Phase B (2026-05-19): cooperative resume — cancels the inner pause
-    /// gate so any <see cref="WaitForResumeAsync"/> in flight returns and
+    /// gate so any <see cref="PauseGateAsync"/> in flight returns and
     /// the engine continues from the next process step.
     /// </summary>
     public void Resume()
@@ -864,11 +864,16 @@ public class DeltaCycleEngine : IDisposable
         _isInitialized = false;
     }
 
+    private bool _disposed;
+
     /// <summary>
-    /// Disposes of resources.
+    /// Disposes of resources. Safe to call more than once: a Visual Run keeps its
+    /// engine readable after the run ends and disposes it again with the coordinator.
     /// </summary>
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         Stop();
 
         _cts.Dispose();

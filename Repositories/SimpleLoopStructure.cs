@@ -7,8 +7,6 @@ using static Parser.Models.Constants.TYPE;
 
 namespace Interpreter.Repositories;
 
-// Note: This file uses ExitException and NextException from ControlExceptions.cs
-
 /// <summary>
 /// Represents and manages the logic for a VHDL simple (infinite) loop statement.
 /// Parses and executes infinite loops that rely on exit statements to terminate.
@@ -43,17 +41,11 @@ namespace Interpreter.Repositories;
 /// <item>Exit statement support with optional 'when' condition</item>
 /// <item>Unconditional exit (just 'exit;') supported</item>
 /// <item>Nested control structures (if, case, loops) within body</item>
-/// <item>Maximum iteration limit (10,000) as safety fallback</item>
 /// </list>
 /// <para><strong>Exit Handling:</strong></para>
 /// <para>
-/// <c>exit</c>/<c>next</c> statements in the body throw <see cref="ExitException"/> /
-/// <see cref="NextException"/>, caught here when unlabeled or naming this loop.
-/// </para>
-/// <para><strong>Safety:</strong></para>
-/// <para>
-/// A maximum iteration count (MaxIterations = 10,000) prevents runaway loops
-/// during simulation if no exit condition is met. A warning is issued if reached.
+/// <c>exit</c>/<c>next</c> statements in the body end or restart the loop when unlabeled or
+/// naming it (the executor's <c>IrLoop</c>, which also stops a runaway loop with an error).
 /// </para>
 /// </remarks>
 public class SimpleLoopStructure : ILoopStructure
@@ -74,11 +66,6 @@ public class SimpleLoopStructure : ILoopStructure
     /// Gets or sets the optional loop label for targeted exit/next statements.
     /// </summary>
     public string? LoopLabel { get; set; }
-
-    /// <summary>
-    /// Maximum iterations to prevent infinite loops during simulation.
-    /// </summary>
-    private const int MaxIterations = 10000;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SimpleLoopStructure"/> class.

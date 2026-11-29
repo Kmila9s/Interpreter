@@ -323,7 +323,7 @@ class Program
             var design = Interpreter.Ir.Vhdl.VhdlDesignAdapter.From(entity);
 
             // This developer runner has no stimulus: inputs start at 0 (didactic policy).
-            InitialValueSeeder.Apply(InitialValuePolicy.Didactic, InitialValueSeeder.ObjectsOf(design), new HashSet<Variable>());
+            InitialValueSeeder.Seed(design, InitialValuePolicy.Didactic, [], []);
             Console.WriteLine("Setting up input signals:");
             foreach (var input in design.Ports.Where(p => p.PortMode == Interpreter.Ir.IrPortMode.In))
                 Console.WriteLine($"  {input.Name} = {design.Store.Cell(input).Value}");

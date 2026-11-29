@@ -68,17 +68,16 @@ public class SignalAttributeHandler
         _now = time;
         foreach (var (sig, oldVal) in oldValues)
         {
-            if (oldVal is not null) _previousValues[sig] = oldVal;
-            _lastChangeMoments[sig] = time;
-            _active.Add(sig);
+            OnDeposit(sig, oldVal, time);
             _deltaTransitionCount.TryGetValue(sig, out int c);
             _deltaTransitionCount[sig] = c + 1;
         }
     }
 
     /// <summary>
-    /// A write from outside the design (a clock edge, a stimulus, a Visual Run input) changed
-    /// <paramref name="signal"/> from <paramref name="oldValue"/> at <paramref name="time"/>.
+    /// <paramref name="signal"/> changed from <paramref name="oldValue"/> at <paramref name="time"/>:
+    /// a write from outside the design (a clock edge, a stimulus, a Visual Run input), or one
+    /// change of a delta's commit.
     /// </summary>
     internal void OnDeposit(IrSignal signal, object? oldValue, SimTime time)
     {
@@ -104,7 +103,7 @@ public class SignalAttributeHandler
     /// Instant boundary: clears `'event` so the next instant's wake-ups see it settle at
     /// false before the next event fires.
     /// </summary>
-    public void ClearActiveFlagsAtTickBoundary() => _active.Clear();
+    public void ClearEventsAtInstantEnd() => _active.Clear();
 
     /// <summary>The signal <paramref name="signal"/> refers to (its own, or a formal's actual), or null when it is not one of the run's.</summary>
     private IrSignal? SignalOf(Variable signal) => _store?.SignalOf(signal);

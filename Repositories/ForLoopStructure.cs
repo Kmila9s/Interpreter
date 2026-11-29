@@ -9,8 +9,6 @@ using Constants = Parser.Models.Constants;
 
 namespace Interpreter.Repositories;
 
-// Note: This file uses ExitException and NextException from ControlExceptions.cs
-
 /// <summary>
 /// Represents and manages the logic for a VHDL 'for' loop statement.
 /// Parses and executes for loops with ascending (to) or descending (downto) iteration.

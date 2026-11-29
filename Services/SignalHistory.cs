@@ -282,8 +282,15 @@ public class SignalHistory
     {
         lock (_lock)
         {
-            var entries = _history.Values.SelectMany(h => h).Select(e => e.Time).ToList();
-            return entries.Count == 0 ? default : (entries.Min(), entries.Max());
+            // Each signal's samples are in time order: its first and last bound the range.
+            SimTime? min = null, max = null;
+            foreach (var h in _history.Values)
+            {
+                if (h.Count == 0) continue;
+                if (min is not { } lo || h[0].Time < lo) min = h[0].Time;
+                if (max is not { } hi || h[^1].Time > hi) max = h[^1].Time;
+            }
+            return min is { } first ? (first, max!.Value) : default;
         }
     }
 

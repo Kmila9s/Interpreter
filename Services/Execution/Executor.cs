@@ -27,22 +27,24 @@ internal sealed class Executor
     // one depth for procedures (frames) and functions (nested runs) alike.
     [ThreadStatic] private static int t_depth;
 
-    private readonly Stack<Frame> _frames;
+    // Its frames: where it is, kept while a process waits.
+    private readonly Stack<Frame> _frames = new();
     private readonly Action<int>? _conditionTaken;
 
-    /// <summary>Creates an executor over <paramref name="frames"/> (a process keeps them across waits).</summary>
-    /// <param name="frames">The frame stack it runs.</param>
+    /// <summary>Creates an executor with an empty frame stack.</summary>
     /// <param name="scheduler">Where signal assignments go; null in a function body (every write immediate).</param>
     /// <param name="conditionTaken">Told the source line of each <c>if</c>/<c>case</c> branch taken (breakpoints).</param>
-    public Executor(Stack<Frame> frames, SignalScheduler? scheduler, Action<int>? conditionTaken)
+    public Executor(SignalScheduler? scheduler, Action<int>? conditionTaken)
     {
-        _frames = frames;
         Scheduler = scheduler;
         _conditionTaken = conditionTaken;
     }
 
     /// <summary>Where signal assignments go; null in a function body.</summary>
     public SignalScheduler? Scheduler { get; }
+
+    /// <summary>True when no frame is left: a process body ended (or never started).</summary>
+    public bool IsIdle => _frames.Count == 0;
 
     /// <summary>The <c>wait</c> the last <see cref="Run"/> suspended on.</summary>
     public WaitForStatement? SuspendedOn { get; private set; }
@@ -82,8 +84,12 @@ internal sealed class Executor
     /// </summary>
     public void Reinstate()
     {
-        foreach (var frame in _frames.Reverse())
-            if (frame is CallFrame call) call.Activation.Reinstate();
+        bool anyCall = false;
+        foreach (var frame in _frames) anyCall |= frame is CallFrame;
+        if (!anyCall) return;
+        var frames = _frames.ToArray(); // top first
+        for (int i = frames.Length - 1; i >= 0; i--)
+            if (frames[i] is CallFrame call) call.Activation.Reinstate();
     }
 
     /// <summary>
@@ -111,7 +117,7 @@ internal sealed class Executor
     /// </summary>
     public static object? RunFunction(Activation activation, int line)
     {
-        var x = new Executor(new Stack<Frame>(), scheduler: null, conditionTaken: null);
+        var x = new Executor(scheduler: null, conditionTaken: null);
         int saved = t_depth;
         try
         {
