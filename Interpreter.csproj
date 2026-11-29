@@ -37,7 +37,6 @@
 
   <ItemGroup>
     <ProjectReference Include="../Parser/Parser.csproj" />
-    <ProjectReference Include="../TimeMachine/TimeMachine.csproj" />
     <ProjectReference Include="../LibraryCompiler/LibraryCompiler.csproj" />
   </ItemGroup>
 </Project>
