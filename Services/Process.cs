@@ -71,8 +71,8 @@ public partial class Process : ISControl
     /// </summary>
     internal List<Variable> ConditionKeys { get; set; } = [];
 
-    /// <summary>The tick of the pending timeout of <c>wait … for</c> (cancelled when the condition fires first).</summary>
-    internal ulong? TimeoutTick { get; set; }
+    /// <summary>The instant (fs) of the pending timeout of <c>wait … for</c> (cancelled when the condition fires first).</summary>
+    internal ulong? TimeoutFs { get; set; }
 
     /// <summary>1-based source line of the <c>process</c> keyword (0 for an equivalent process).</summary>
     public int SourceLine { get; private set; }

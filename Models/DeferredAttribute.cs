@@ -29,11 +29,9 @@ public class DeferredAttribute
     /// <summary>Result data type. BOOLEAN for event/stable; signal.Type for last_value.</summary>
     public DATATYPES ResultType { get; }
     /// <summary>
-    /// Time argument for `'stable(T)`, in femtoseconds. Scaling to the
-    /// tick*1000+delta units used by <see cref="SignalHistory"/> and
-    /// <see cref="SignalAttributeHandler.OnDeltaCommit"/> happens inside
-    /// <see cref="SignalAttributeHandler.GetStable(Variable, long)"/> using
-    /// the engine's tick (<c>TickFs</c>). Null for no-arg forms.
+    /// Time argument for `'stable(T)`, in femtoseconds, compared with the time since
+    /// the signal's last change by <see cref="SignalAttributeHandler.GetStable(Variable, long)"/>.
+    /// Null for no-arg forms.
     /// </summary>
     public long? TimeArgFs { get; }
 

@@ -503,10 +503,8 @@ internal sealed class ExpressionCompiler
 
     /// <summary>
     /// Tier 4.1: peek at tokens following a `'stable` attribute and consume
-    /// `(T)` if present, returning T in femtoseconds. The scale conversion into
-    /// the tick*1000+delta units used by <see cref="SignalHistory"/> and
-    /// <see cref="SignalAttributeHandler.OnDeltaCommit"/> happens inside
-    /// <c>SignalAttributeHandler.GetStable(sig, fs)</c> using the engine's tick.
+    /// `(T)` if present, returning T in femtoseconds (what
+    /// <c>SignalAttributeHandler.GetStable(sig, fs)</c> compares with).
     /// </summary>
     private long? TryConsumeStableTimeArg()
     {
@@ -538,7 +536,6 @@ internal sealed class ExpressionCompiler
         // attribute token itself, so we need to skip (bodyLen + 2) more.
         _currentSyntetizeIndex += bodyLen + 2;
 
-        // The scale to tick*1000+delta happens inside SignalAttributeHandler.GetStable.
         return fs;
     }
 

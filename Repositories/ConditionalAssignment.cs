@@ -53,7 +53,7 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement
     /// <summary>The variables in scope during condition and value evaluation.</summary>
     private readonly HashSet<Variable> _variables;
 
-    /// <summary>Each branch's compiled assignment (what <see cref="StaticDelays"/> reads its delays from).</summary>
+    /// <summary>Each branch's compiled assignment.</summary>
     internal IEnumerable<Operation> Assignments => _target.Assignments;
 
     /// <summary>The target and each branch's assignment.</summary>

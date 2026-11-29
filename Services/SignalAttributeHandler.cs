@@ -32,9 +32,8 @@ public class SignalAttributeHandler
     private readonly Dictionary<string, Variable> _byName = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Signals that had a value change since the last tick-boundary reset (tick-scoped).</summary>
     private readonly Dictionary<Variable, bool> _activeFlags = new(Variable.ByCell);
-    /// <summary>Timestamp (tick*1000+delta) of each signal's most recent transition, for `'stable(T)`.
-    /// <c>long</c> so it survives runs past ~21 ms (tick*1000 overflows int at tick ≈ 2.147M).</summary>
-    private readonly Dictionary<Variable, long> _lastChangeMoments = new(Variable.ByCell);
+    /// <summary>The moment of each signal's most recent transition, for `'stable(T)`.</summary>
+    private readonly Dictionary<Variable, SimTime> _lastChangeMoments = new(Variable.ByCell);
     /// <summary>
     /// Tier 4.1 close-out: number of value transitions the signal has undergone in the
     /// current delta only. Populated by <see cref="OnDeltaCommit"/> and cleared at the
@@ -45,29 +44,19 @@ public class SignalAttributeHandler
     /// <c>rising_edge</c> depend on the flag surviving the whole tick.
     /// </summary>
     private readonly Dictionary<Variable, int> _deltaTransitionCount = new(Variable.ByCell);
-    /// <summary>Current commit timestamp, updated by <see cref="OnDeltaCommit"/>. Used by GetStable(T).
-    /// <c>long</c> to match <see cref="_lastChangeMoments"/> — see the overflow note there.</summary>
-    private long _currentTimeMoment;
+    /// <summary>
+    /// The current moment: the instant entered (<see cref="EnterTime"/>, delta 0) or the
+    /// last commit in it (<see cref="OnDeltaCommit"/>). Used by GetStable(T).
+    /// </summary>
+    private SimTime _now;
     /// <summary>Shadow of each signal's last-known value — updated in OnValueChange so we can
     /// recover the pre-transition value even for stimulus writes that bypass SignalScheduler.</summary>
     private readonly Dictionary<Variable, object> _shadowValues = new(Variable.ByCell);
-    /// <summary>Length of a tick in femtoseconds, used by <see cref="GetStable(Variable, long)"/> to
-    /// scale a caller-supplied duration into the tick*1000+delta scale used internally and by
-    /// <see cref="EnterTime"/> for <see cref="NowFs"/>. Set by the engine; defaults to 1 ns so
-    /// unit tests that don't touch a full engine still round-trip 1 ns per tick.</summary>
-    private long _tickFs = PhysicalTime.FsPerNs;
-    /// <summary>Length of a tick in femtoseconds (minimum 1).</summary>
-    public long TickFs
-    {
-        get => _tickFs;
-        set => _tickFs = Math.Max(1, value);
-    }
-
     /// <summary>The current simulation time in femtoseconds (VHDL <c>now</c>), set by the engine at each time step.</summary>
-    public long NowFs { get; private set; }
+    public long NowFs => (long)_now.Fs;
 
-    /// <summary>Enters time step <paramref name="tick"/> (<see cref="NowFs"/> = tick × resolution).</summary>
-    public void EnterTime(ulong tick) => NowFs = (long)tick * _tickFs;
+    /// <summary>Enters the instant <paramref name="fs"/> (its delta 0): <c>now</c> and the moment `'stable(T)` measures from (G117).</summary>
+    public void EnterTime(ulong fs) => _now = new SimTime(fs, 0);
 
     private static SignalAttributeHandler? _instance;
     /// <summary>Lazily-created process-wide singleton instance.</summary>
@@ -83,7 +72,7 @@ public class SignalAttributeHandler
         _previousValues[signal] = signal.Value!;
         _shadowValues[signal] = signal.Value!;
         _activeFlags[signal] = false;
-        _lastChangeMoments[signal] = 0;
+        _lastChangeMoments[signal] = default;
         if (!string.IsNullOrEmpty(signal.Name))
             _byName[signal.Name] = signal;
 
@@ -126,14 +115,14 @@ public class SignalAttributeHandler
     /// results. Does NOT touch <c>_activeFlags</c> — that's the OnValueChange path.
     /// </summary>
     /// <param name="oldValues">signal → value-immediately-before-this-delta.</param>
-    /// <param name="timeMoment">tick*1000+delta (<c>long</c>, overflow-safe); same units as SignalHistory.</param>
-    public void OnDeltaCommit(IReadOnlyDictionary<Variable, object?> oldValues, long timeMoment)
+    /// <param name="time">The moment of the commit (as recorded in the history).</param>
+    public void OnDeltaCommit(IReadOnlyDictionary<Variable, object?> oldValues, SimTime time)
     {
-        _currentTimeMoment = timeMoment;
+        _now = time;
         foreach (var (sig, oldVal) in oldValues)
         {
             if (oldVal is not null) _previousValues[sig] = oldVal;
-            _lastChangeMoments[sig] = timeMoment;
+            _lastChangeMoments[sig] = time;
             // Bump the per-delta counter so `HadEventThisDelta` can catch
             // 0→1→0-within-a-tick pathological cases that collapse under the
             // tick-scoped `_activeFlags`.
@@ -163,12 +152,12 @@ public class SignalAttributeHandler
     /// <c>DeltaCycleEngine.RunTimeStepAsync</c> once per tick, after
     /// <c>AdvanceTime</c>, with the set of stimulus-changed signals.
     /// </summary>
-    public void StampStimulusChanges(IEnumerable<Variable> signals, long timeMoment)
+    public void StampStimulusChanges(IEnumerable<Variable> signals, SimTime time)
     {
-        _currentTimeMoment = timeMoment;
+        _now = time;
         foreach (var sig in signals)
         {
-            _lastChangeMoments[sig] = timeMoment;
+            _lastChangeMoments[sig] = time;
         }
     }
 
@@ -227,15 +216,17 @@ public class SignalAttributeHandler
 
     /// <summary>
     /// Tier 4.1: signal'stable(T) — true iff the signal has NOT changed for
-    /// at least <paramref name="elapsedFs"/> femtoseconds. The comparison happens in
-    /// the tick*1000+delta scale used by <see cref="OnDeltaCommit"/>, so the
-    /// argument is scaled by <see cref="TickFs"/> here.
+    /// at least <paramref name="elapsedFs"/> femtoseconds: the time since its last
+    /// change is more than T, or exactly T and the current delta is not before the
+    /// change's (the moments compare as instant, then delta).
     /// </summary>
     public bool GetStable(Variable signal, long elapsedFs)
     {
-        long last = _lastChangeMoments.GetValueOrDefault(signal, 0L);
-        long elapsedRawUnits = elapsedFs * 1000L / _tickFs;
-        return (_currentTimeMoment - last) >= elapsedRawUnits;
+        var last = _lastChangeMoments.GetValueOrDefault(signal);
+        if (_now.Fs < last.Fs) return false;
+        ulong since = _now.Fs - last.Fs;
+        ulong t = (ulong)Math.Max(0, elapsedFs);
+        return since > t || (since == t && _now.Delta >= last.Delta);
     }
 
     /// <summary>signal'active — treated as an alias for 'event today (no driver-transaction model yet).</summary>
@@ -268,8 +259,6 @@ public class SignalAttributeHandler
         _lastChangeMoments.Clear();
         _deltaTransitionCount.Clear();
         _byName.Clear();
-        _currentTimeMoment = 0;
-        NowFs = 0;
-        _tickFs = PhysicalTime.FsPerNs;
+        _now = default;
     }
 }

@@ -11,17 +11,11 @@ public class SimulationConfig
     public required Ir.IrDesign Design { get; init; }
 
     /// <summary>
-    /// The last tick of the run (the stop time): ticks 0..TotalTicks are simulated,
-    /// events at the stop time included, as GHDL's <c>--stop-time</c>.
+    /// The stop time, in femtoseconds: instants 0..DurationFs are simulated, events at
+    /// the stop time included, as GHDL's <c>--stop-time</c>. Every time in a run is an
+    /// exact number of femtoseconds (v3.2.3: there is no tick to round to).
     /// </summary>
-    public ulong TotalTicks { get; init; }
-
-    /// <summary>
-    /// Femtoseconds per tick: what every tick count in this configuration is in,
-    /// and what the engine converts <c>after</c>/<c>wait for</c> delays with
-    /// (<see cref="Services.StaticDelays.TickFs"/> picks one that lands every static delay).
-    /// </summary>
-    public long TickFs { get; init; } = PhysicalTime.DefaultTickFs;
+    public ulong DurationFs { get; init; }
 
     /// <summary>
     /// Clock signal configurations (auto-toggling clocks).
@@ -29,7 +23,7 @@ public class SimulationConfig
     public List<ClockConfig> Clocks { get; init; } = new();
 
     /// <summary>
-    /// Stimulus events (value changes at specific ticks).
+    /// Stimulus events (value changes at specific instants).
     /// </summary>
     public List<StimulusEvent> Stimuli { get; init; } = new();
 
@@ -63,10 +57,8 @@ public class ClockConfig
     /// <summary>The clock port.</summary>
     public required Ir.IrSignal Signal { get; init; }
 
-    /// <summary>
-    /// Number of ticks per half-period (e.g., 1 means toggle every tick).
-    /// </summary>
-    public ulong HalfPeriodTicks { get; init; } = 1;
+    /// <summary>The half period, in femtoseconds: the clock toggles at every multiple of it.</summary>
+    public ulong HalfPeriodFs { get; init; } = PhysicalTime.FsPerNs;
 
     /// <summary>
     /// Initial state of the clock ('0' or '1').
@@ -75,14 +67,12 @@ public class ClockConfig
 }
 
 /// <summary>
-/// A stimulus event: set a signal to a value at a specific tick.
+/// A stimulus event: set a signal to a value at a specific instant.
 /// </summary>
 public class StimulusEvent
 {
-    /// <summary>
-    /// The tick at which to apply this stimulus.
-    /// </summary>
-    public ulong Tick { get; init; }
+    /// <summary>The instant at which to apply this stimulus, in femtoseconds.</summary>
+    public ulong AtFs { get; init; }
 
     /// <summary>The port to change.</summary>
     public required Ir.IrSignal Signal { get; init; }

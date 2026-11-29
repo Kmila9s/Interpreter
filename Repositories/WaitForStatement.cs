@@ -16,7 +16,7 @@ namespace Interpreter.Repositories;
 /// <item><description><c>wait for X fs|ps|ns|us|ms|sec;</c> — F-G-13. Set
 /// <see cref="DelayFs"/> from the source, <see cref="IsTimed"/> = true,
 /// <see cref="IsTerminal"/> = false. Engine reschedules the process at
-/// <c>current_tick + DelayTicks</c>.</description></item>
+/// <c>now + delay</c> (a zero delay: the next delta cycle).</description></item>
 /// <item><description>bare <c>wait;</c> — <see cref="IsTerminal"/> = true,
 /// process yields and never resumes (used by testbench-end idiom).</description></item>
 /// <item><description><c>wait until &lt;cond&gt;;</c> — F-G-13b (Session 23,
@@ -46,16 +46,13 @@ public sealed class WaitForStatement : ISControl
 
     /// <summary>
     /// Delay in femtoseconds when it is known before the run (over literals and constants);
-    /// 0 for a bare wait or a delay read when the wait runs (<see cref="IsStaticDelay"/>).
+    /// 0 for a bare wait or a delay read when the wait runs.
     /// </summary>
     public long DelayFs { get; private set; } = 0;
 
     // The compiled delay of `wait for`, read each time the wait runs when it reads a
     // signal or a variable (G112); null otherwise.
     private Interpreter.Models.TimeExpr? _delay;
-
-    /// <summary>True when the delay is fixed before the run (<see cref="DelayFs"/>).</summary>
-    public bool IsStaticDelay => _delay is null;
 
     /// <summary>The delay of this execution, in femtoseconds.</summary>
     public long CurrentDelayFs() =>
@@ -176,8 +173,9 @@ public sealed class WaitForStatement : ISControl
         if (delay is null || !delay.TryEvaluateFs(out long fs))
             throw new ParserException($"time expression '{text}' is not supported in a wait statement yet", tokens[0]);
         DelayFs = fs;
-        IsTimed = DelayFs > 0;
-        IsTerminal = !IsTimed;
+        // `wait for 0 ns` resumes in the next delta cycle (G116): timed, never terminal.
+        IsTimed = true;
+        IsTerminal = false;
     }
 
     /// <summary><c>wait on … [until …];</c> / <c>wait until …;</c>.</summary>

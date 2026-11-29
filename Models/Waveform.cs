@@ -95,13 +95,6 @@ public sealed partial class Waveform
 
     private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 
-    /// <summary>
-    /// The delays of the elements known before the run, in fs: literals, and time
-    /// expressions over constants or package constants (<c>after HALF</c>,
-    /// <c>after PERIOD/2</c>). Delays reading signals or variables are left out.
-    /// </summary>
-    public IEnumerable<long> StaticDelaysFs() => _folded.OfType<long>();
-
     /// <summary>The delay in fs of element <paramref name="index"/>: folded, else evaluated now.</summary>
     public long ElementDelayFs(int index, int line) =>
         _folded[index] ?? Evaluate(_delays[index], Elements[index].After!, line);

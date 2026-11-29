@@ -341,27 +341,28 @@ class Program
                 s.Name.Equals("clk", StringComparison.OrdinalIgnoreCase) ||
                 s.Name.Equals("clock", StringComparison.OrdinalIgnoreCase));
 
-            // Run simulation for specified cycles. NOTE: use `is not null`
+            // Each half cycle lasts 10 ns. NOTE: use `is not null`
             // (pattern match) — Variable's overloaded `operator !=(Variable, string)`
             // wrongly returns true when both operands are null because of an
             // implicit string-conversion path picked up by overload resolution.
+            const ulong StepFs = 10 * (ulong)Interpreter.Models.PhysicalTime.FsPerNs;
             for (int cycle = 0; cycle < cycles; cycle++)
             {
                 if (clk is not null)
                 {
                     // Rising edge
                     clk.Value = "1";
-                    engine.AdvanceTime((ulong)(cycle * 2));
+                    engine.AdvanceTime((ulong)(cycle * 2) * StepFs);
                     await engine.RunTimeStepAsync();
 
                     // Falling edge
                     clk.Value = "0";
-                    engine.AdvanceTime((ulong)(cycle * 2 + 1));
+                    engine.AdvanceTime((ulong)(cycle * 2 + 1) * StepFs);
                     await engine.RunTimeStepAsync();
                 }
                 else
                 {
-                    engine.AdvanceTime((ulong)cycle);
+                    engine.AdvanceTime((ulong)cycle * StepFs);
                     await engine.RunTimeStepAsync();
                 }
 
@@ -375,7 +376,7 @@ class Program
 
             // Export to VCD
             Console.WriteLine($"\nExporting waveform to: {vcdOutput}");
-            engine.History.SaveToVcd(vcdOutput, entity.Name, engine.TickFs);
+            engine.History.SaveToVcd(vcdOutput, entity.Name);
 
             Console.WriteLine("Simulation complete!");
             Console.WriteLine($"\nTo view waveforms:");

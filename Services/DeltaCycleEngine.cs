@@ -79,9 +79,9 @@ public class DeltaCycleEngine : IDisposable
     private readonly HashSet<object> _pendingStatementsScratch = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
-    /// F-G-13 MVP (2026-07-18): time-scheduled process wakes. Populated at
-    /// Initialize (tick 0 for every process containing `wait`) and each
-    /// time a WaitForStatement yields (current tick + delay ticks).
+    /// F-G-13 MVP (2026-07-18): time-scheduled process wakes, keyed by the instant
+    /// (fs). Populated at Initialize (time 0 for every process containing `wait`)
+    /// and each time a WaitForStatement yields (now + its delay).
     /// Consumed at the start of <see cref="RunTimeStepAsync"/>: any
     /// processes with keys &lt;= current tick are executed from their PC
     /// until the next wait or end of body. Legacy sensitivity-driven
@@ -89,6 +89,16 @@ public class DeltaCycleEngine : IDisposable
     /// <see cref="_processScheduler"/>'s queue.
     /// </summary>
     private readonly SortedDictionary<ulong, List<Process>> _pendingProcessWakes = new();
+
+    /// <summary>
+    /// Processes that suspended on a <c>wait for</c> of zero (or a negative run-time
+    /// delay): they resume in the next delta cycle of this instant (LRM 10.2), so each
+    /// waits for a commit after the one counted when it suspended (G116).
+    /// </summary>
+    private readonly List<(Process Process, long Commit)> _deltaWakes = new();
+
+    /// <summary>The commits made so far: what a <see cref="_deltaWakes"/> entry waits to pass.</summary>
+    private long _commits;
 
     /// <summary>
     /// F-G-13b (Session 23, 2026-07-18): condition-blocked processes. When
@@ -109,30 +119,30 @@ public class DeltaCycleEngine : IDisposable
         _conditionBlocked = new();
 
     /// <summary>
-    /// F-G-13 MVP: queue a wait-driven process for execution at a specific
-    /// tick. Called from Initialize (tick 0) and from
+    /// F-G-13 MVP: queue a wait-driven process for execution at the instant
+    /// <paramref name="atFs"/>. Called from Initialize (time 0) and from
     /// <see cref="ExecuteProcessSegmentAsync"/> when a WaitForStatement
     /// yields.
     /// </summary>
-    private void ScheduleProcessWake(Process process, ulong atTick)
+    private void ScheduleProcessWake(Process process, ulong atFs)
     {
-        if (!_pendingProcessWakes.TryGetValue(atTick, out var list))
+        if (!_pendingProcessWakes.TryGetValue(atFs, out var list))
         {
             list = new List<Process>();
-            _pendingProcessWakes[atTick] = list;
+            _pendingProcessWakes[atFs] = list;
         }
         list.Add(process);
     }
 
     /// <summary>
-    /// Read-only: the earliest tick at which a wait-driven process is queued to
+    /// Read-only: the earliest instant (fs) at which a wait-driven process is queued to
     /// wake, or <c>null</c> when none are pending. Mirrors
-    /// <see cref="SignalScheduler.NextScheduledTick"/> so an event-driven driver
-    /// (<see cref="SimulationRunner"/>) can jump straight to the next interesting tick
+    /// <see cref="SignalScheduler.NextScheduledFs"/> so an event-driven driver
+    /// (<see cref="SimulationRunner"/>) can jump straight to the next interesting instant
     /// without skipping a <c>wait for</c>. Pure accessor — advances nothing and
     /// changes no simulation state, so engine behaviour/output is unaffected.
     /// </summary>
-    public ulong? NextProcessWakeTick =>
+    public ulong? NextProcessWakeFs =>
         _pendingProcessWakes.Count > 0 ? _pendingProcessWakes.Keys.First() : (ulong?)null;
 
     /// <summary>
@@ -197,13 +207,14 @@ public class DeltaCycleEngine : IDisposable
     private void CancelPendingWait(Process process)
     {
         if (process.ConditionWait is { } pending) UnregisterConditionBlocked(process, pending);
-        if (process.TimeoutTick is { } timeout && timeout > _currentTick && _pendingProcessWakes.TryGetValue(timeout, out var timed))
+        if (process.TimeoutFs is { } timeout && timeout > _nowFs && _pendingProcessWakes.TryGetValue(timeout, out var timed))
         {
             timed.Remove(process);
             if (timed.Count == 0) _pendingProcessWakes.Remove(timeout);
         }
+        _deltaWakes.RemoveAll(w => ReferenceEquals(w.Process, process));
         process.ConditionWait = null;
-        process.TimeoutTick = null;
+        process.TimeoutFs = null;
     }
 
     /// <summary>
@@ -237,7 +248,7 @@ public class DeltaCycleEngine : IDisposable
         foreach (var (p, w) in toWake)
         {
             CancelPendingWait(p);
-            ScheduleProcessWake(p, _currentTick);
+            ScheduleProcessWake(p, _nowFs);
         }
         return true;
     }
@@ -252,7 +263,7 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private bool _truncateOnDeltaCap = false;
 
-    /// <summary>F-G-08 pass 3 diag: total <see cref="RunTimeStepAsync"/> calls (== ticks driven).</summary>
+    /// <summary>F-G-08 pass 3 diag: total <see cref="RunTimeStepAsync"/> calls (== instants driven).</summary>
     public long TotalTimeSteps { get; private set; } = 0;
     /// <summary>F-G-08 pass 3 diag: cumulative delta cycles across all ticks.</summary>
     public long TotalDeltaCycles { get; private set; } = 0;
@@ -261,7 +272,7 @@ public class DeltaCycleEngine : IDisposable
     /// <summary>F-G-08 pass 3 diag: high-water mark of deltas observed in a single tick.</summary>
     public int MaxDeltasInAnyTick { get; private set; } = 0;
     /// <summary>F-G-08 pass 3 diag: 1-based tick index of the first cap hit (0 = no cap hit yet).</summary>
-    public ulong FirstCapHitTick { get; private set; } = 0;
+    public ulong FirstCapHitFs { get; private set; } = 0;
     /// <summary>F-G-08 pass 3 diag: elaboration-time size of <see cref="_concurrentTasks"/>.</summary>
     public int InitialConcurrentTaskCount { get; private set; } = 0;
     /// <summary>F-G-08 pass 3 diag: elaboration-time size of <see cref="_alwaysRunStatements"/>.</summary>
@@ -289,7 +300,7 @@ public class DeltaCycleEngine : IDisposable
         double avgDeltas = TotalTimeSteps > 0 ? (double)TotalDeltaCycles / TotalTimeSteps : 0.0;
         return $"ticks={TotalTimeSteps} deltas={TotalDeltaCycles} " +
                $"avgDeltas/tick={avgDeltas:F1} maxDeltas/tick={MaxDeltasInAnyTick} " +
-               $"capHitTicks={CapHitTicks} firstCapHit={FirstCapHitTick} " +
+               $"capHitTicks={CapHitTicks} firstCapHit={FirstCapHitFs} " +
                $"initSignals={InitialSignalCount} initTasks={InitialConcurrentTaskCount} " +
                $"initAlwaysRunOps={InitialAlwaysRunOpsCount} initReverseIdxKeys={InitialSignalToOpsKeys} " +
                $"truncateMode={_truncateOnDeltaCap}";
@@ -298,7 +309,7 @@ public class DeltaCycleEngine : IDisposable
     /// <summary>
     /// Current simulation tick.
     /// </summary>
-    private ulong _currentTick = 0;
+    private ulong _nowFs = 0;
 
     /// <summary>
     /// Current delta cycle within the current tick.
@@ -394,24 +405,6 @@ public class DeltaCycleEngine : IDisposable
     public SignalScheduler SignalScheduler => _signalScheduler;
 
     /// <summary>
-    /// Length of a tick in femtoseconds. Forwarded to `SignalScheduler` so
-    /// `after T` assignments convert to the right future-tick offset.
-    /// Default <see cref="Models.PhysicalTime.DefaultTickFs"/>; the runner sets it from
-    /// <see cref="Models.SimulationConfig.TickFs"/> when it creates the engine.
-    /// </summary>
-    public long TickFs
-    {
-        get => _signalScheduler.TickFs;
-        set
-        {
-            _signalScheduler.TickFs = value;
-            // Keep the attribute handler's copy in step so `'stable(T)` and `now`
-            // scale correctly regardless of when the caller sets the tick.
-            SignalAttributeHandler.Instance.TickFs = value;
-        }
-    }
-
-    /// <summary>
     /// Gets the process scheduler for external access.
     /// </summary>
     public ProcessScheduler ProcessScheduler => _processScheduler;
@@ -421,10 +414,8 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     public SignalHistory History => _signalHistory;
 
-    /// <summary>
-    /// Gets the current simulation tick.
-    /// </summary>
-    public ulong CurrentTick => _currentTick;
+    /// <summary>The current instant, in femtoseconds.</summary>
+    public ulong NowFs => _nowFs;
 
     /// <summary>
     /// Gets the current delta cycle.
@@ -482,8 +473,6 @@ public class DeltaCycleEngine : IDisposable
 
         // Register all signals with the attribute handler
         var handler = SignalAttributeHandler.Instance;
-        // The handler's tick follows the engine's, so `'stable(T)` and `now` scale correctly.
-        handler.TickFs = _signalScheduler.TickFs;
         foreach (var signal in signals)
         {
             handler.RegisterSignal(signal);
@@ -508,7 +497,7 @@ public class DeltaCycleEngine : IDisposable
         }
 
         // Register all signals with the history recorder
-        _signalHistory.RegisterSignals(signals, initialTime: 0, recordInitial: true);
+        _signalHistory.RegisterSignals(signals, recordInitial: true);
 
         // Register processes. F-G-13 MVP (2026-07-18): time-driven
         // processes (with any `wait` statement) skip the sensitivity-list
@@ -521,7 +510,7 @@ public class DeltaCycleEngine : IDisposable
             {
                 if (process.HasWait)
                 {
-                    ScheduleProcessWake(process, atTick: 0);
+                    ScheduleProcessWake(process, atFs: 0);
                 }
                 else if (!process.HasSensitivityList && !process.IsEquivalent)
                 {
@@ -598,12 +587,12 @@ public class DeltaCycleEngine : IDisposable
         }
 
         _currentDelta = 0;
-        SignalAttributeHandler.Instance.EnterTime(_currentTick);
+        SignalAttributeHandler.Instance.EnterTime(_nowFs);
 
         // Transactions maturing at this time update their signals before any
         // process resumes (LRM §14.7.5.3): a process woken now reads them. The
         // changes count as this time's external events below.
-        if (_currentTick > 0 && _signalScheduler.HasPendingUpdates)
+        if (_nowFs > 0 && _signalScheduler.HasPendingUpdates)
         {
             CommitDelta();
             _currentDelta++;
@@ -616,7 +605,7 @@ public class DeltaCycleEngine : IDisposable
         await DrainReadyProcessWakesAsync();
 
         // For the first time step, initialize all processes
-        if (_currentTick == 0 && _currentDelta == 0)
+        if (_nowFs == 0 && _currentDelta == 0)
         {
             _processScheduler.InitializeAllProcesses();
             // Phase H.3: clean slate — run every concurrent task on the
@@ -646,9 +635,8 @@ public class DeltaCycleEngine : IDisposable
                 // OnDeltaCommit only covers scheduler-driven writes; stimulus
                 // signals (clocks, external ports) bypass that path but flip
                 // `_activeFlags` via OnValueChange. Attribute the change to
-                // the tick just entered (delta 0).
-                long stimulusTimeMoment = (long)_currentTick * 1000;
-                handler.StampStimulusChanges(changedSignals, stimulusTimeMoment);
+                // the instant just entered (delta 0).
+                handler.StampStimulusChanges(changedSignals, new SimTime(_nowFs, 0));
 
                 // A process blocked in `wait on`/`wait until` on an input also wakes
                 // on an external (stimulus/clock) event, like on a scheduled one.
@@ -687,7 +675,7 @@ public class DeltaCycleEngine : IDisposable
                     break;
                 }
                 throw new InvalidOperationException(
-                    $"Delta cycle limit ({MAX_DELTA_CYCLES}) exceeded at tick {_currentTick}. " +
+                    $"Delta cycle limit ({MAX_DELTA_CYCLES}) exceeded at {_nowFs} fs. " +
                     "Possible combinational loop in design.");
             }
         }
@@ -700,7 +688,7 @@ public class DeltaCycleEngine : IDisposable
         if (capHitThisTick)
         {
             CapHitTicks++;
-            if (FirstCapHitTick == 0) FirstCapHitTick = _currentTick + 1;
+            if (FirstCapHitFs == 0) FirstCapHitFs = _nowFs + 1;
         }
 
         // Simulation is stable at this time point
@@ -726,7 +714,7 @@ public class DeltaCycleEngine : IDisposable
         {
             Console.Error.WriteLine(
                 $"[kmila-diag t={_diagStopwatch.ElapsedMilliseconds}ms] " +
-                $"tick={_currentTick} delta={_currentDelta} " +
+                $"fs={_nowFs} delta={_currentDelta} " +
                 $"cumDeltas={TotalDeltaCycles + _currentDelta} " +
                 $"maxDeltas/tick={MaxDeltasInAnyTick} capHits={CapHitTicks}");
         }
@@ -844,7 +832,7 @@ public class DeltaCycleEngine : IDisposable
         // 8b. F-G-13b (Session 23, 2026-07-18): wake any wait-until process
         // whose sensitivity set intersects the changed signals AND whose
         // stored condition now evaluates true. Newly-woken processes are
-        // queued at _currentTick; drain them now so their signal writes
+        // queued at the current instant; drain them now so their signal writes
         // enter SignalScheduler and get applied on the NEXT delta cycle
         // (same tick). Runs AFTER the sensitivity-driven notify so
         // combinational fanout is already visible; if the condition holds
@@ -870,7 +858,8 @@ public class DeltaCycleEngine : IDisposable
         // Bench Phase E bug #7 fix (2026-06-02).
         return _processScheduler.HasPendingProcesses
             || _signalScheduler.HasPendingUpdates
-            || changedSignals.Count > 0;
+            || changedSignals.Count > 0
+            || _deltaWakes.Count > 0;
     }
 
     /// <summary>
@@ -888,17 +877,10 @@ public class DeltaCycleEngine : IDisposable
         var (changedWithLines, oldValuesThisDelta) =
             _signalScheduler.ApplyCurrentUpdatesWithLinesAndOldValues();
         var changedSignals = new HashSet<Variable>(changedWithLines.Keys);
+        _commits++;
 
-        // 5. Record signal changes in history with source-line metadata.
-        // Time moment = tick * 1000 + delta (allows for up to 1000 delta cycles per tick).
-        //
-        // Both the history AND the attribute path use a `long` timestamp: on
-        // seconds-scale runs `tick*1000` overflows a 32-bit int (~21 ms at
-        // 10 ns/tick). History was widened 2026-09-13; the attribute path is
-        // widened now (2026-09-13 follow-up) so `'stable(T)` / `'last_value` /
-        // `'event` timing stays correct past 21 ms instead of aliasing on the
-        // wrapped int. Runs under 21 ms are unaffected (identical values).
-        long timeMoment = (long)_currentTick * 1000 + _currentDelta;
+        // 5. Record signal changes in history with source-line metadata, at (instant, delta).
+        var timeMoment = new SimTime(_nowFs, _currentDelta);
         _signalHistory.RecordChangesWithLines(changedWithLines, timeMoment);
 
         // 5b. Tier 4.1: refresh signal-attribute state at delta granularity.
@@ -914,7 +896,7 @@ public class DeltaCycleEngine : IDisposable
         }
 
         // 7. Fire delta cycle complete event
-        OnDeltaCycleComplete?.Invoke(_currentTick, _currentDelta);
+        OnDeltaCycleComplete?.Invoke(_nowFs, _currentDelta);
 
         // Phase B: emit a single per-frame event the UI can subscribe to for
         // live replay. Fires after the signal-change burst so subscribers see
@@ -925,7 +907,7 @@ public class DeltaCycleEngine : IDisposable
         {
             var snapshot = new List<Variable>(changedSignals);
             var linesCopy = new Dictionary<Variable, int>(changedWithLines);
-            OnFrameEmitted.Invoke(new FrameEmittedArgs(_currentTick, _currentDelta, snapshot, linesCopy));
+            OnFrameEmitted.Invoke(new FrameEmittedArgs(_nowFs, _currentDelta, snapshot, linesCopy));
         }
 
         return changedSignals;
@@ -1077,9 +1059,16 @@ public class DeltaCycleEngine : IDisposable
         }
         if (waitStmt.IsTimed)
         {
-            ulong delayTicks = _signalScheduler.DelayTicks(waitStmt.CurrentDelayFs());
-            ScheduleProcessWake(process, _currentTick + delayTicks);
-            process.TimeoutTick = _currentTick + delayTicks;
+            long delayFs = waitStmt.CurrentDelayFs();
+            if (delayFs <= 0)
+            {
+                // Zero: the next delta cycle of this instant, not a later instant (G116).
+                _deltaWakes.Add((process, _commits));
+                process.TimeoutFs = _nowFs;
+                return;
+            }
+            ScheduleProcessWake(process, _nowFs + (ulong)delayFs);
+            process.TimeoutFs = _nowFs + (ulong)delayFs;
         }
     }
 
@@ -1480,7 +1469,8 @@ public class DeltaCycleEngine : IDisposable
 
     /// <summary>
     /// F-G-13 MVP (2026-07-18): pop and run all wait-driven processes
-    /// scheduled to wake at ticks &lt;= <see cref="_currentTick"/>. Called
+    /// scheduled to wake at or before <see cref="_nowFs"/>, and those resuming from a
+    /// zero wait after a commit since they suspended (<see cref="_deltaWakes"/>). Called
     /// at the top of each time step, BEFORE the sensitivity-driven
     /// process pass and the concurrent-task pass, so any signal writes
     /// from the newly-executed segments propagate through the same
@@ -1493,13 +1483,21 @@ public class DeltaCycleEngine : IDisposable
             ulong? readyTick = null;
             foreach (var kv in _pendingProcessWakes)
             {
-                if (kv.Key <= _currentTick) { readyTick = kv.Key; break; }
+                if (kv.Key <= _nowFs) { readyTick = kv.Key; break; }
                 else break; // SortedDictionary — no later key would qualify.
             }
-            if (readyTick == null) return;
-
-            var list = _pendingProcessWakes[readyTick.Value];
-            _pendingProcessWakes.Remove(readyTick.Value);
+            List<Process> list;
+            if (readyTick != null)
+            {
+                list = _pendingProcessWakes[readyTick.Value];
+                _pendingProcessWakes.Remove(readyTick.Value);
+            }
+            else
+            {
+                list = [.. _deltaWakes.Where(w => w.Commit < _commits).Select(w => w.Process)];
+                if (list.Count == 0) return;
+                _deltaWakes.RemoveAll(w => w.Commit < _commits);
+            }
             foreach (var process in list)
             {
                 if (process.IsTerminated) continue;
@@ -1753,12 +1751,12 @@ public class DeltaCycleEngine : IDisposable
     /// <summary>
     /// Advances simulation time.
     /// </summary>
-    /// <param name="newTick">The new tick value.</param>
-    public void AdvanceTime(ulong newTick)
+    /// <param name="nowFs">The new instant, in femtoseconds.</param>
+    public void AdvanceTime(ulong nowFs)
     {
-        _currentTick = newTick;
-        _signalScheduler.AdvanceTime(newTick);
-        OnTimeAdvance?.Invoke(newTick);
+        _nowFs = nowFs;
+        _signalScheduler.AdvanceTime(nowFs);
+        OnTimeAdvance?.Invoke(nowFs);
     }
 
     /// <summary>
@@ -1841,8 +1839,10 @@ public class DeltaCycleEngine : IDisposable
 
         _cts = new CancellationTokenSource();
         _pauseCts = new CancellationTokenSource();
-        _currentTick = 0;
+        _nowFs = 0;
         _currentDelta = 0;
+        _deltaWakes.Clear();
+        _commits = 0;
         _isRunning = true;
 
         _signalScheduler.Clear();
@@ -1874,9 +1874,9 @@ public class DeltaCycleEngine : IDisposable
 /// </summary>
 public sealed class FrameEmittedArgs
 {
-    /// <summary>Simulation tick this frame was emitted at.</summary>
-    public ulong Tick { get; }
-    /// <summary>Delta-cycle index within the tick.</summary>
+    /// <summary>The instant this frame was emitted at, in femtoseconds.</summary>
+    public ulong Fs { get; }
+    /// <summary>Delta-cycle index within the instant.</summary>
     public int Delta { get; }
     /// <summary>Signals that changed during this delta cycle (defensive copy).</summary>
     public IReadOnlyList<Variable> ChangedSignals { get; }
@@ -1894,14 +1894,14 @@ public sealed class FrameEmittedArgs
     /// <summary>
     /// Initializes a new instance of the <see cref="FrameEmittedArgs"/> class.
     /// </summary>
-    /// <param name="tick">Simulation tick this frame was emitted at.</param>
-    /// <param name="delta">Delta-cycle index within the tick.</param>
+    /// <param name="fs">The instant this frame was emitted at, in femtoseconds.</param>
+    /// <param name="delta">Delta-cycle index within the instant.</param>
     /// <param name="changed">Signals that changed during this delta cycle.</param>
     /// <param name="sourceLines">Optional per-signal source lines; empty when omitted.</param>
-    public FrameEmittedArgs(ulong tick, int delta, IReadOnlyList<Variable> changed,
+    public FrameEmittedArgs(ulong fs, int delta, IReadOnlyList<Variable> changed,
         IReadOnlyDictionary<Variable, int>? sourceLines = null)
     {
-        Tick = tick;
+        Fs = fs;
         Delta = delta;
         ChangedSignals = changed;
         SourceLines = sourceLines ?? new Dictionary<Variable, int>();

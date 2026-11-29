@@ -11,20 +11,10 @@ namespace Interpreter.Services;
 public class SignalHistory
 {
     /// <summary>
-    /// The raw signal history data.
-    /// Key: Variable (signal)
-    /// Value: List of (timeMoment, value) tuples
-    ///
-    /// timeMoment is <c>long</c> (widened from <c>int</c>, 2026-09-13): the
-    /// engine encodes it as <c>tick*1000 + delta</c>, which overflows a 32-bit
-    /// int past tick ~2.1M (~21 ms at 10 ns/tick), corrupting waveform/VCD
-    /// timestamps on long (seconds-scale) runs. This is a storage/observability
-    /// width change only — it does NOT touch simulation semantics: the
-    /// SignalAttributeHandler path (<c>'stable(T)</c>, <c>'last_value</c>) keeps
-    /// its own int timestamp untouched, so on short runs (no overflow) every
-    /// exported value and timestamp is byte-identical to before.
+    /// The raw signal history: per signal, its (moment, value) samples in time order,
+    /// delta cycles included (<see cref="SimTime"/>).
     /// </summary>
-    private readonly Dictionary<Variable, List<Tuple<long, object>>> _history = new();
+    private readonly Dictionary<Variable, List<(SimTime Time, object Value)>> _history = new();
 
     /// <summary>
     /// Phase B+ Deep AST (2026-05-19): parallel list of 1-based source
@@ -78,13 +68,13 @@ public class SignalHistory
     /// Optional spill sink for the <see cref="MaxSamplesPerSignal"/> cap (long-run
     /// Phase 2, 2026-11-08). When set, every batch of samples about to be FIFO-evicted
     /// is handed to this callback FIRST — in time order, per signal, as
-    /// (timeMoment, value, sourceLine) — so a host can persist it (e.g. a per-run
+    /// (moment, value, sourceLine) — so a host can persist it (e.g. a per-run
     /// on-disk trace store) instead of losing it. Invoked on the recording thread
     /// while the history lock is held: the sink must be fast and non-blocking
     /// (enqueue and return) and must not call back into this instance. Null (the
     /// default) = eviction simply drops, exactly as before.
     /// </summary>
-    public Action<Variable, IReadOnlyList<(long TimeMoment, object Value, int SourceLine)>>? OnEvicting { get; set; }
+    public Action<Variable, IReadOnlyList<(SimTime Time, object Value, int SourceLine)>>? OnEvicting { get; set; }
 
     /// <summary>
     /// Read-only view of the raw history dictionary. Returns the live
@@ -93,7 +83,7 @@ public class SignalHistory
     /// previous version cloned the entire map (multi-MB on long sims) on
     /// every property read.
     /// </summary>
-    public IReadOnlyDictionary<Variable, List<Tuple<long, object>>> RawHistory
+    public IReadOnlyDictionary<Variable, List<(SimTime Time, object Value)>> RawHistory
     {
         get
         {
@@ -108,20 +98,20 @@ public class SignalHistory
     /// Registers a signal for tracking. Optionally records its initial value.
     /// </summary>
     /// <param name="signal">The signal to track.</param>
-    /// <param name="initialTime">The initial time moment (default 0).</param>
+    /// <param name="initialTime">The moment of the initial value (default: 0 fs, delta 0).</param>
     /// <param name="recordInitial">Whether to record the initial value.</param>
-    public void RegisterSignal(Variable signal, long initialTime = 0, bool recordInitial = true)
+    public void RegisterSignal(Variable signal, SimTime initialTime = default, bool recordInitial = true)
     {
         lock (_lock)
         {
             if (!_history.ContainsKey(signal))
             {
-                _history[signal] = new List<Tuple<long, object>>();
+                _history[signal] = [];
                 _sourceLines[signal] = new List<int>();
 
                 if (recordInitial)
                 {
-                    _history[signal].Add(Tuple.Create(initialTime, signal.Value));
+                    _history[signal].Add((initialTime, signal.Value));
                     _sourceLines[signal].Add(0); // initial value has no source line
                 }
             }
@@ -132,9 +122,9 @@ public class SignalHistory
     /// Registers multiple signals for tracking.
     /// </summary>
     /// <param name="signals">The signals to track.</param>
-    /// <param name="initialTime">The initial time moment.</param>
+    /// <param name="initialTime">The moment of the initial values.</param>
     /// <param name="recordInitial">Whether to record initial values.</param>
-    public void RegisterSignals(IEnumerable<Variable> signals, long initialTime = 0, bool recordInitial = true)
+    public void RegisterSignals(IEnumerable<Variable> signals, SimTime initialTime = default, bool recordInitial = true)
     {
         foreach (var signal in signals)
         {
@@ -146,11 +136,11 @@ public class SignalHistory
     /// Records a value change for a signal at the specified time.
     /// </summary>
     /// <param name="signal">The signal that changed.</param>
-    /// <param name="timeMoment">The time moment (tick * 1000 + delta, or custom scheme).</param>
+    /// <param name="time">The moment of the change.</param>
     /// <param name="value">The new value.</param>
-    public void RecordChange(Variable signal, long timeMoment, object value)
+    public void RecordChange(Variable signal, SimTime time, object value)
     {
-        RecordChange(signal, timeMoment, value, sourceLine: 0);
+        RecordChange(signal, time, value, sourceLine: 0);
     }
 
     /// <summary>
@@ -158,7 +148,7 @@ public class SignalHistory
     /// 1-based source line of the operation that produced it. <c>sourceLine
     /// = 0</c> means unknown; the back-compat overload above forwards 0.
     /// </summary>
-    public void RecordChange(Variable signal, long timeMoment, object value, int sourceLine)
+    public void RecordChange(Variable signal, SimTime time, object value, int sourceLine)
     {
         if (!IsRecording) return;
 
@@ -166,11 +156,11 @@ public class SignalHistory
         {
             if (!_history.ContainsKey(signal))
             {
-                _history[signal] = new List<Tuple<long, object>>();
+                _history[signal] = [];
                 _sourceLines[signal] = new List<int>();
             }
 
-            _history[signal].Add(Tuple.Create(timeMoment, value));
+            _history[signal].Add((time, value));
             _sourceLines[signal].Add(sourceLine);
 
             // Long-run safety cap (2026-11-06): bound per-signal retention so a
@@ -191,9 +181,9 @@ public class SignalHistory
                     if (spill != null)
                     {
                         // Hand the batch to the spill sink before it is dropped.
-                        var batch = new (long, object, int)[remove];
+                        var batch = new (SimTime, object, int)[remove];
                         for (int i = 0; i < remove; i++)
-                            batch[i] = (list[i].Item1, list[i].Item2,
+                            batch[i] = (list[i].Time, list[i].Value,
                                         sl != null && i < sl.Count ? sl[i] : 0);
                         spill(signal, batch);
                     }
@@ -213,22 +203,22 @@ public class SignalHistory
     /// Records the current value of a signal at the specified time.
     /// </summary>
     /// <param name="signal">The signal to record.</param>
-    /// <param name="timeMoment">The time moment.</param>
-    public void RecordCurrentValue(Variable signal, long timeMoment)
+    /// <param name="time">The moment.</param>
+    public void RecordCurrentValue(Variable signal, SimTime time)
     {
-        RecordChange(signal, timeMoment, signal.Value);
+        RecordChange(signal, time, signal.Value);
     }
 
     /// <summary>
     /// Records value changes for multiple signals at the specified time.
     /// </summary>
     /// <param name="signals">The signals that changed.</param>
-    /// <param name="timeMoment">The time moment.</param>
-    public void RecordChanges(IEnumerable<Variable> signals, long timeMoment)
+    /// <param name="time">The moment.</param>
+    public void RecordChanges(IEnumerable<Variable> signals, SimTime time)
     {
         foreach (var signal in signals)
         {
-            RecordCurrentValue(signal, timeMoment);
+            RecordCurrentValue(signal, time);
         }
     }
 
@@ -239,7 +229,7 @@ public class SignalHistory
     /// dictionary value. Used by <see cref="DeltaCycleEngine"/> after each
     /// delta when it knows which operation produced each change.
     /// </summary>
-    public void RecordChangesWithLines(IReadOnlyDictionary<Variable, int> signalsWithLines, long timeMoment)
+    public void RecordChangesWithLines(IReadOnlyDictionary<Variable, int> signalsWithLines, SimTime time)
     {
         // F-G-08 pass 2 (2026-07-16): hoist the per-entry IsRecording check
         // out of the loop. Pass 1's KMILA_SIM_NO_HISTORY=1 opt-out flipped
@@ -249,7 +239,7 @@ public class SignalHistory
 
         foreach (var kv in signalsWithLines)
         {
-            RecordChange(kv.Key, timeMoment, kv.Key.Value, kv.Value);
+            RecordChange(kv.Key, time, kv.Key.Value, kv.Value);
         }
     }
 
@@ -259,17 +249,17 @@ public class SignalHistory
     /// extended with the source-line column. Returns an empty list when the
     /// signal isn't tracked.
     /// </summary>
-    public List<(long TimeMoment, object Value, int SourceLine)> GetSignalHistoryDetailed(Variable signal)
+    public List<(SimTime Time, object Value, int SourceLine)> GetSignalHistoryDetailed(Variable signal)
     {
         lock (_lock)
         {
             if (!_history.TryGetValue(signal, out var hist)) return new();
             _sourceLines.TryGetValue(signal, out var lines);
-            var result = new List<(long, object, int)>(hist.Count);
+            var result = new List<(SimTime, object, int)>(hist.Count);
             for (int i = 0; i < hist.Count; i++)
             {
                 int line = (lines != null && i < lines.Count) ? lines[i] : 0;
-                result.Add((hist[i].Item1, hist[i].Item2, line));
+                result.Add((hist[i].Time, hist[i].Value, line));
             }
             return result;
         }
@@ -280,15 +270,11 @@ public class SignalHistory
     /// </summary>
     /// <param name="signal">The signal to query.</param>
     /// <returns>List of (time, value) tuples, or empty list if not tracked.</returns>
-    public List<Tuple<long, object>> GetSignalHistory(Variable signal)
+    public List<(SimTime Time, object Value)> GetSignalHistory(Variable signal)
     {
         lock (_lock)
         {
-            if (_history.TryGetValue(signal, out var history))
-            {
-                return new List<Tuple<long, object>>(history);
-            }
-            return new List<Tuple<long, object>>();
+            return _history.TryGetValue(signal, out var history) ? [.. history] : [];
         }
     }
 
@@ -299,7 +285,7 @@ public class SignalHistory
     /// Returns the new high-water index (i.e. the current Count) so the
     /// caller can pass it back next time.
     /// </summary>
-    public int ReadSince(Variable signal, int fromIndex, Action<long, object> onEntry)
+    public int ReadSince(Variable signal, int fromIndex, Action<SimTime, object> onEntry)
     {
         lock (_lock)
         {
@@ -315,7 +301,7 @@ public class SignalHistory
             for (int i = (int)localStart; i < h.Count; i++)
             {
                 var e = h[i];
-                onEntry(e.Item1, e.Item2);
+                onEntry(e.Time, e.Value);
             }
             return (int)(baseOff + h.Count);
         }
@@ -326,30 +312,23 @@ public class SignalHistory
     /// Returns the most recent value at or before the specified time.
     /// </summary>
     /// <param name="signal">The signal to query.</param>
-    /// <param name="timeMoment">The time moment.</param>
+    /// <param name="time">The moment.</param>
     /// <returns>The value at that time, or null if not found.</returns>
-    public object? GetValueAtTime(Variable signal, long timeMoment)
+    public object? GetValueAtTime(Variable signal, SimTime time)
     {
         lock (_lock)
         {
             if (!_history.TryGetValue(signal, out var history))
                 return null;
 
-            // Find the most recent value at or before the specified time
-            Tuple<long, object>? result = null;
+            // The most recent value at or before the moment (the history is in time order).
+            object? result = null;
             foreach (var entry in history)
             {
-                if (entry.Item1 <= timeMoment)
-                {
-                    result = entry;
-                }
-                else
-                {
-                    break; // Assuming history is ordered by time
-                }
+                if (entry.Time > time) break;
+                result = entry.Value;
             }
-
-            return result?.Item2;
+            return result;
         }
     }
 
@@ -368,27 +347,13 @@ public class SignalHistory
     /// <summary>
     /// Gets the time range of recorded data.
     /// </summary>
-    /// <returns>Tuple of (minTime, maxTime), or (0, 0) if no data.</returns>
-    public (long minTime, long maxTime) GetTimeRange()
+    /// <returns>The first and last recorded moments, or (0, 0) if no data.</returns>
+    public (SimTime MinTime, SimTime MaxTime) GetTimeRange()
     {
         lock (_lock)
         {
-            long minTime = long.MaxValue;
-            long maxTime = long.MinValue;
-
-            foreach (var history in _history.Values)
-            {
-                foreach (var entry in history)
-                {
-                    if (entry.Item1 < minTime) minTime = entry.Item1;
-                    if (entry.Item1 > maxTime) maxTime = entry.Item1;
-                }
-            }
-
-            if (minTime == long.MaxValue)
-                return (0, 0);
-
-            return (minTime, maxTime);
+            var entries = _history.Values.SelectMany(h => h).Select(e => e.Time).ToList();
+            return entries.Count == 0 ? default : (entries.Min(), entries.Max());
         }
     }
 
@@ -451,7 +416,7 @@ public class SignalHistory
                 sb.AppendLine($"Signal: {kvp.Key.Name} ({kvp.Key.Type})");
                 foreach (var entry in kvp.Value)
                 {
-                    sb.AppendLine($"  t={entry.Item1}: {entry.Item2}");
+                    sb.AppendLine($"  t={entry.Time}: {entry.Value}");
                 }
                 sb.AppendLine();
             }
@@ -463,23 +428,23 @@ public class SignalHistory
     /// <summary>
     /// Exports history to CSV format for external analysis.
     /// </summary>
-    /// <returns>CSV string with time in first column, signals in subsequent columns.</returns>
+    /// <returns>CSV string with the instant (fs) and delta in the first columns, signals in subsequent columns.</returns>
     public string ExportToCsv()
     {
         lock (_lock)
         {
             var sb = new System.Text.StringBuilder();
 
-            // Get all unique time points
+            // Get all unique moments
             var allTimes = _history.Values
-                .SelectMany(h => h.Select(e => e.Item1))
+                .SelectMany(h => h.Select(e => e.Time))
                 .Distinct()
-                .OrderBy(t => t)
+                .Order()
                 .ToList();
 
             // Header
             var signals = _history.Keys.OrderBy(k => k.Name).ToList();
-            sb.Append("Time");
+            sb.Append("TimeFs,Delta");
             foreach (var signal in signals)
             {
                 sb.Append($",{signal.Name}");
@@ -489,7 +454,7 @@ public class SignalHistory
             // Data rows
             foreach (var time in allTimes)
             {
-                sb.Append(time);
+                sb.Append(time.Fs).Append(',').Append(time.Delta);
                 foreach (var signal in signals)
                 {
                     var value = GetValueAtTime(signal, time);
@@ -506,23 +471,20 @@ public class SignalHistory
     /// Exports history to VCD (Value Change Dump) format for GTKWave visualization.
     /// </summary>
     /// <param name="moduleName">The name of the module/entity.</param>
-    /// <param name="tickFs">The run's tick in femtoseconds (what the internal tick counter is in).</param>
     /// <returns>VCD formatted string.</returns>
-    public string ExportToVcd(string moduleName, long tickFs)
+    public string ExportToVcd(string moduleName)
     {
         lock (_lock)
         {
-            // One sample per real instant: the value settled after its last delta
-            // (internal time is tick*1000 + delta), like GHDL's dump.
+            // One sample per real instant: the value settled after its last delta, like GHDL's dump.
             var allTimes = _history.Values
-                .SelectMany(h => h.Select(e => SettledMoment(e.Item1 / 1000)))
+                .SelectMany(h => h.Select(e => SimTime.Settled(e.Time.Fs)))
                 .Distinct()
-                .OrderBy(t => t)
+                .Order()
                 .ToList();
-            // 1ps when every instant lands on a whole picosecond, else 1fs (G103): the
-            // unit follows the instants, not the tick, so a finer tick alone changes nothing.
-            bool wholePs = allTimes.All(t => t / 1000 * tickFs % PhysicalTime.FsPerPs == 0);
-            var (unit, fsPerUnit) = wholePs ? ("1ps", PhysicalTime.FsPerPs) : ("1fs", 1L);
+            // 1ps when every instant lands on a whole picosecond, else 1fs (G103).
+            bool wholePs = allTimes.All(t => t.Fs % PhysicalTime.FsPerPs == 0);
+            var (unit, fsPerUnit) = wholePs ? ("1ps", (ulong)PhysicalTime.FsPerPs) : ("1fs", 1UL);
 
             var sb = new System.Text.StringBuilder();
 
@@ -563,9 +525,9 @@ public class SignalHistory
 
             // A record's columns are consecutive: read each signal's history once per instant.
             Variable? lastSignal = null;
-            long lastTime = -1;
+            SimTime? lastTime = null;
             object? lastRaw = null;
-            object? ValueOnce(Variable signal, long time)
+            object? ValueOnce(Variable signal, SimTime time)
             {
                 if (!ReferenceEquals(signal, lastSignal) || time != lastTime)
                     (lastSignal, lastTime, lastRaw) = (signal, time, GetValueAtTime(signal, time));
@@ -600,8 +562,7 @@ public class SignalHistory
                     {
                         if (!hasChanges)
                         {
-                            // Internal time is tick * 1000 + delta; the VCD shows the instant in its unit.
-                            long vcdTime = time / 1000 * tickFs / fsPerUnit;
+                            ulong vcdTime = time.Fs / fsPerUnit;
                             sb.AppendLine($"#{vcdTime}");
                             hasChanges = true;
                         }
@@ -745,15 +706,7 @@ public class SignalHistory
         return 1;
     }
 
-    /// <summary>
-    /// Formats a value for VCD output.
-    /// </summary>
-    /// <summary>
-    /// The internal time (tick*1000 + delta) at which tick <paramref name="tick"/>'s values have
-    /// settled after all its deltas: the moment a VCD sample or a waveform probe reads.
-    /// </summary>
-    public static long SettledMoment(long tick) => tick * 1000 + 999;
-
+    /// <summary>Formats a value for VCD output.</summary>
     private static string FormatVcdValue(object? value, int width)
     {
         if (value == null)
@@ -784,10 +737,9 @@ public class SignalHistory
     /// </summary>
     /// <param name="filePath">The path to save the VCD file.</param>
     /// <param name="moduleName">The name of the module/entity.</param>
-    /// <param name="tickFs">The run's tick in femtoseconds.</param>
-    public void SaveToVcd(string filePath, string moduleName, long tickFs)
+    public void SaveToVcd(string filePath, string moduleName)
     {
-        string vcdContent = ExportToVcd(moduleName, tickFs);
+        string vcdContent = ExportToVcd(moduleName);
         System.IO.File.WriteAllText(filePath, vcdContent);
     }
 }
