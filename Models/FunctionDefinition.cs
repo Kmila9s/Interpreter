@@ -64,10 +64,6 @@ public class FunctionDefinition
     /// </summary>
     public string BodyRaw { get; set; } = string.Empty;
 
-    /// <summary>
-    /// Gets or sets the synthesized body tasks (null until first call).
-    /// </summary>
-    public List<object>? SynthesizedBody { get; set; }
 
     /// <summary>
     /// Gets or sets the local variable declarations for the function.
@@ -75,13 +71,11 @@ public class FunctionDefinition
     public List<Variable> LocalVariables { get; set; } = new();
 
     /// <summary>
-    /// Bench bug #19 perf follow-up: the synthesised body and the scope its
-    /// Operations are bound to, one per shape of the unconstrained formals
-    /// (<see cref="ParameterDefinition.ShapeKey"/>; G101: a body synthesised for an
-    /// 8-bit actual must not serve a 16-bit one). Later calls of the same shape
-    /// update the formals' values in place instead of re-synthesising (20× slower).
+    /// The body compiled for each shape of the unconstrained formals (v3.2.2): key = the
+    /// formals' shapes (empty when none is unconstrained). Every call runs one of these with
+    /// its own <see cref="Activation"/>.
     /// </summary>
-    public Dictionary<string, (HashSet<Variable> Scope, List<object> Body)> ShapeCache { get; } = new();
+    public Dictionary<string, SubprogramBody> Bodies { get; } = new();
 
     /// <summary>
     /// Phase 3 (Session 26, 2026-07-22): per-call-site cached bound
@@ -107,10 +101,6 @@ public class FunctionDefinition
     /// </summary>
     public bool IsPure { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets whether this function has been synthesized.
-    /// </summary>
-    public bool IsSynthesized => SynthesizedBody != null;
 
     /// <summary>
     /// Creates a unique signature for the function (for overload resolution).

@@ -95,6 +95,12 @@ public class ParameterDefinition
             TypeMark = TypeMark,
         };
 
+        // A composite formal (record, array of records) takes its actual object's shape (LRM).
+        if (Type != Constants.DATATYPES.STD_LOGIC_VECTOR && actual is { } shaped && (shaped.Layout != null || shaped.ElementShape != null))
+        {
+            variable.CopyShapeFrom(shaped);
+            variable.Size = shaped.Size;
+        }
         if (Type != Constants.DATATYPES.STD_LOGIC_VECTOR) return variable;
 
         // Set once: the Size setter fits the value to it.

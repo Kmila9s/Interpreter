@@ -53,8 +53,12 @@ public class DeferredUserFunction
     /// <summary>Raw argument expression strings, in caller order.</summary>
     public IReadOnlyList<string> ArgExpressions { get; }
 
-    // The argument expressions, compiled once (v3.2.2); each evaluation re-reads live values.
-    private readonly Ir.IrExpr[] _args;
+    // The function and, per formal, its actual compiled once (v3.2.2): positional, named
+    // or default (ParameterAssociation); null for a formal without one.
+    private readonly FunctionDefinition? _definition;
+    private readonly Ir.IrExpr?[] _args;
+    // The body, compiled when the call is read unless a formal takes its shape from the actual.
+    private readonly SubprogramBody? _body;
 
     /// <summary>Return type declared by the function signature. Copied
     /// into the produced <see cref="Variable"/> so downstream operators
@@ -92,31 +96,47 @@ public class DeferredUserFunction
         ReturnType = returnType;
         ReturnTypeSize = returnTypeSize;
         Variables = variables;
-        _args = [.. argExpressions.Select(a => ExpressionCompiler.Compile(a, variables))];
+        _definition = PackageRegistry.Instance.GetFunction(functionName);
+        if (_definition is null)
+        {
+            _args = [.. argExpressions.Select(a => ExpressionCompiler.Compile(a, variables))];
+            return;
+        }
+        _args = [.. ParameterAssociation.Bind(_definition.Parameters, argExpressions, functionName, 0)
+            .Select(a => a is null ? null : ExpressionCompiler.Compile(a, variables))];
+        // Compiled now when the formals' shapes are fixed; a body that does not compile fails when called.
+        if (!_definition.Parameters.Any(p => p.IsUnconstrained))
+        {
+            try { _body = SubprogramBody.For(_definition, i => _definition.Parameters[i].CreateVariable(), variables); }
+            catch (Exception e) when (e is not SimulationRuntimeException) { _body = null; }
+        }
     }
 
     /// <summary>
-    /// Re-parse each argument expression, execute it against the live
-    /// scope, hand the resolved values to
-    /// <see cref="FunctionExecutor.ExecuteFunction"/>, and return the
-    /// fresh result as a <see cref="Variable"/>. Runs on every
-    /// <c>Operation.Execute</c> — the whole point of the deferral.
+    /// Evaluates each actual now (copy-in), runs the function's compiled body in a fresh
+    /// <see cref="Activation"/> and returns its result as a new <see cref="Variable"/>.
+    /// Runs on every evaluation of the enclosing expression.
     /// </summary>
     public Variable Evaluate()
     {
-        var argValues = new object[ArgExpressions.Count];
-        for (int i = 0; i < ArgExpressions.Count; i++)
+        object? rv = "0";
+        if (_definition is not null)
         {
-            // A fresh result per call, as a stand-alone expression yields it.
-            var argResult = new Variable("ConditionResult", "false", DATATYPES.BOOLEAN) { PortType = PortType.OUT, Value = _args[i].Evaluate() };
-            // The actual itself (not only its value), so an unconstrained formal takes its shape (G101).
-            argValues[i] = argResult is Variable av
-                ? (av.Value is null ? "0" : av)
-                : (argResult ?? "0");
+            var values = new object?[_args.Length];
+            var actuals = new Variable?[_args.Length];
+            for (int i = 0; i < _args.Length; i++)
+            {
+                if (_args[i] is not { } arg) continue;
+                // A fresh result per call, as a stand-alone expression yields it: an unconstrained
+                // formal takes its shape from it (G101).
+                actuals[i] = new Variable("ConditionResult", "false", DATATYPES.BOOLEAN) { PortType = PortType.OUT, Value = arg.Evaluate() };
+                values[i] = actuals[i]!.Value;
+            }
+            var definition = _definition;
+            var body = _body ?? SubprogramBody.For(definition, i => definition.Parameters[i].CreateVariable(values[i], actuals[i]), Variables);
+            var call = new Activation(body, i => Activation.CopyIn(body, i, values[i]), []);
+            rv = call.Run(body.RunSync, 0);
         }
-
-        var executor = new FunctionExecutor();
-        var rv = executor.ExecuteFunction(FunctionName, argValues, Variables);
 
         var resultType = ReturnType == DATATYPES.UNKNOWN
             ? DATATYPES.STD_LOGIC_VECTOR

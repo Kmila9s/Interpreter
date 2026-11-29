@@ -759,11 +759,9 @@ internal static class ConcurrentAssignSynthesizer
         if (!ctx.BeginInline(duf.FunctionName)) return null;
         try
         {
-            // Ensure the body is parsed. ParseFunctionBodyStatic is pure — safe
-            // to call at synth time without a live simulation. Cache the parse
-            // on the FunctionDefinition so the runtime path can reuse it.
-            var body = fdef.SynthesizedBody;
-            if (body == null)
+            // The body read for synthesis against the inlining scope (pure, no live
+            // simulation; never shared with the run, which uses its own compiled body).
+            List<object>? body;
             {
                 try
                 {
@@ -773,10 +771,7 @@ internal static class ConcurrentAssignSynthesizer
                         : fdef.BodyRaw.Split('\n');
                     var streamer = Parser.Repositories.TokenStream.FromLines(sourceLines);
                     if (streamer.Current == null) return null;
-                    body = Interpreter.Services.FunctionExecutor.ParseFunctionBodyStatic(streamer, parseScope);
-                    // Do NOT cache back onto fdef.SynthesizedBody — the runtime
-                    // path binds it against its own scope; sharing that pointer
-                    // would leak synth-time Variables into runtime evaluation.
+                    body = SubprogramBody.ParseStatements(streamer, parseScope);
                 }
                 catch { return null; }
             }
@@ -892,7 +887,8 @@ internal static class ConcurrentAssignSynthesizer
                             HashSet<Variable>? boundScope;
                             try
                             {
-                                bound = pcall.ResolveBoundBody(null, out boundScope);
+                                bound = ProcedureInliner.Inline(pcall, out var inlinedScope);
+                                boundScope = inlinedScope;
                             }
                             catch { return null; }
                             if (bound == null || bound.Count == 0 || boundScope == null) continue;

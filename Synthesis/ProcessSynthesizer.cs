@@ -159,8 +159,7 @@ internal static class ProcessSynthesizer
                 case ProcedureCallStatement pcall:
                     // Tier 4.3 B2 (2026-07-28): resolve the procedure's bound
                     // body (formals textually substituted with actuals via
-                    // ProcedureCallStatement.ResolveBoundBody — same cache the
-                    // runtime uses) and walk it inline. Bound-body assignments
+                    // ProcedureInliner) and walk it inline. Bound-body assignments
                     // to signal actuals thread directly into the caller's
                     // `running` map because the formal→actual rename already
                     // resolved to caller-scope Variable names. Runs against
@@ -171,7 +170,7 @@ internal static class ProcessSynthesizer
                     // through this same branch.
                     try
                     {
-                        var bound = pcall.ResolveBoundBody(null, out var boundScope);
+                        var bound = ProcedureInliner.Inline(pcall, out var boundScope);
                         if (bound != null && bound.Count > 0)
                         {
                             WalkTasks(bound, boundScope, ctx, running, sourceLine);
@@ -609,7 +608,7 @@ internal static class ProcessSynthesizer
                     // BoundBodyCache) — same output the runtime consumes.
                     try
                     {
-                        var bound = pcall.ResolveBoundBody(null, out _);
+                        var bound = ProcedureInliner.Inline(pcall, out _);
                         if (bound == null || bound.Count == 0) return false;
                         if (!CanWalk(bound)) return false;
                     }

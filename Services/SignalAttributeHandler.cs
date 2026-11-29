@@ -19,20 +19,22 @@ namespace Interpreter.Services;
 /// </summary>
 public class SignalAttributeHandler
 {
+    // Keyed by the object that holds the value (Variable.ByCell): a subprogram's
+    // signal formal is its actual signal (v3.2.2).
     // F-G-08 (2026-07-15): keyed by Variable reference (identity hash). String
     // keys did case-folding hash on every read/write and were a leading
     // contributor to O(N)-per-tick cost on the 196-signal capstone design.
     // Kept the name-lookup overloads (via _byName) for the EvaluateAttribute
     // path called by expression eval from source strings.
     /// <summary>Value the signal held immediately BEFORE its most recent transition (per-write granularity).</summary>
-    private readonly Dictionary<Variable, object> _previousValues = new();
+    private readonly Dictionary<Variable, object> _previousValues = new(Variable.ByCell);
     /// <summary>Name → Variable index kept in sync so EvaluateAttribute-by-name still resolves.</summary>
     private readonly Dictionary<string, Variable> _byName = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Signals that had a value change since the last tick-boundary reset (tick-scoped).</summary>
-    private readonly Dictionary<Variable, bool> _activeFlags = new();
+    private readonly Dictionary<Variable, bool> _activeFlags = new(Variable.ByCell);
     /// <summary>Timestamp (tick*1000+delta) of each signal's most recent transition, for `'stable(T)`.
     /// <c>long</c> so it survives runs past ~21 ms (tick*1000 overflows int at tick ≈ 2.147M).</summary>
-    private readonly Dictionary<Variable, long> _lastChangeMoments = new();
+    private readonly Dictionary<Variable, long> _lastChangeMoments = new(Variable.ByCell);
     /// <summary>
     /// Tier 4.1 close-out: number of value transitions the signal has undergone in the
     /// current delta only. Populated by <see cref="OnDeltaCommit"/> and cleared at the
@@ -42,13 +44,13 @@ public class SignalAttributeHandler
     /// <c>DeltaCycleEngine.RunTimeStepAsync</c> and cross-delta re-reads of
     /// <c>rising_edge</c> depend on the flag surviving the whole tick.
     /// </summary>
-    private readonly Dictionary<Variable, int> _deltaTransitionCount = new();
+    private readonly Dictionary<Variable, int> _deltaTransitionCount = new(Variable.ByCell);
     /// <summary>Current commit timestamp, updated by <see cref="OnDeltaCommit"/>. Used by GetStable(T).
     /// <c>long</c> to match <see cref="_lastChangeMoments"/> — see the overflow note there.</summary>
     private long _currentTimeMoment;
     /// <summary>Shadow of each signal's last-known value — updated in OnValueChange so we can
     /// recover the pre-transition value even for stimulus writes that bypass SignalScheduler.</summary>
-    private readonly Dictionary<Variable, object> _shadowValues = new();
+    private readonly Dictionary<Variable, object> _shadowValues = new(Variable.ByCell);
     /// <summary>Length of a tick in femtoseconds, used by <see cref="GetStable(Variable, long)"/> to
     /// scale a caller-supplied duration into the tick*1000+delta scale used internally and by
     /// <see cref="EnterTime"/> for <see cref="NowFs"/>. Set by the engine; defaults to 1 ns so

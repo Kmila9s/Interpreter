@@ -136,12 +136,26 @@ public class DeltaCycleEngine : IDisposable
         _pendingProcessWakes.Count > 0 ? _pendingProcessWakes.Keys.First() : (ulong?)null;
 
     /// <summary>
+    /// Points the slots of every procedure call <paramref name="process"/> is suspended in at
+    /// that call's cells, outermost first (v3.2.2): another process may have run the same
+    /// procedures while it waited.
+    /// </summary>
+    private static void ReinstateActivations(Process process)
+    {
+        if (process.Frames.Count == 0) return;
+        foreach (var frame in process.Frames.Reverse())
+            if (frame is Interpreter.Models.ProcedureFrame call) call.Activation.Reinstate();
+    }
+
+    /// <summary>
     /// F-G-13b: register a condition-blocked process under each signal in
     /// the wait's sensitivity set.
     /// </summary>
     private void RegisterConditionBlocked(Process process, Interpreter.Repositories.WaitForStatement wait)
     {
-        foreach (var sig in wait.Sensitivity)
+        // The signals themselves: a subprogram's signal formal forwards to its actual.
+        process.ConditionKeys = [.. wait.Sensitivity.Select(s => s.Cell)];
+        foreach (var sig in process.ConditionKeys)
         {
             if (!_conditionBlocked.TryGetValue(sig, out var list))
             {
@@ -159,7 +173,7 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private void UnregisterConditionBlocked(Process process, Interpreter.Repositories.WaitForStatement wait)
     {
-        foreach (var sig in wait.Sensitivity)
+        foreach (var sig in process.ConditionKeys)
         {
             if (_conditionBlocked.TryGetValue(sig, out var list))
             {
@@ -205,6 +219,8 @@ public class DeltaCycleEngine : IDisposable
             foreach (var entry in list)
             {
                 if (entry.process.IsTerminated) continue;
+                // A wait inside a procedure reads its formals: its calls' cells first.
+                ReinstateActivations(entry.process);
                 if (!entry.wait.EvaluateCondition()) continue;
                 toWake ??= new List<(Process, Interpreter.Repositories.WaitForStatement)>();
                 if (!toWake.Any(t => ReferenceEquals(t.Item1, entry.process)
@@ -949,6 +965,8 @@ public class DeltaCycleEngine : IDisposable
     private async Task ExecuteProcessSegmentAsync(Process process)
     {
         using var owner = _signalScheduler.OwnedBy(process);
+        // Back inside its procedure calls (another process may have called them meanwhile).
+        ReinstateActivations(process);
         // F-G-13c (Session 23, 2026-07-18): resume any suspended loop
         // frames first. If the process paused mid-loop on a wait, the
         // stack still holds its iteration state; drain it deepest-first
@@ -1413,22 +1431,17 @@ public class DeltaCycleEngine : IDisposable
         Process process,
         Interpreter.Repositories.ProcedureCallStatement call)
     {
-        var tasks = call.ResolveBoundBody(_signalScheduler, out var boundScope);
-        if (tasks.Count == 0)
-        {
-            // Legacy fallback — procedure isn't registered in FunctionRegistry
-            // (only in PackageRegistry) OR has an empty BodyRaw. The
-            // pre-Phase-3 walker handles report + signal-assign textually.
-            await call.ExecuteAsync(_signalScheduler);
-            return false;
-        }
-
+        // A procedure without a body (a package procedure known only by its signature) does nothing.
+        if (call.Activate() is not { } activation) return false;
+        if (process.Frames.Count(f => f is Interpreter.Models.ProcedureFrame) >= Interpreter.Models.Activation.MaxDepth)
+            throw new SimulationRuntimeException(
+                $"procedure calls nested deeper than {Interpreter.Models.Activation.MaxDepth} (\"{call.ProcedureName}\")", call.SourceLine);
+        activation.Enter();
         var frame = new Interpreter.Models.ProcedureFrame
         {
-            Tasks = tasks,
+            Activation = activation,
             InnerPc = 0,
             CallRef = call,
-            BoundScope = boundScope,
         };
         return await RunFramedAsync(process, frame);
     }
@@ -1437,24 +1450,31 @@ public class DeltaCycleEngine : IDisposable
         Process process,
         Interpreter.Models.ProcedureFrame frame)
     {
+        var tasks = frame.Activation.Body.Tasks;
+        bool suspended = false;
         try
         {
-            for (int idx = frame.InnerPc; idx < frame.Tasks.Count; idx++)
+            for (int idx = frame.InnerPc; idx < tasks.Count; idx++)
             {
-                var task = frame.Tasks[idx];
+                var task = tasks[idx];
                 if (task is Interpreter.Repositories.WaitForStatement w)
                 {
                     frame.InnerPc = idx + 1;
                     YieldOnWait(process, w);
-                    return true;
+                    return suspended = true;
                 }
-                if (await RunNestedTaskAsync(process, task)) { frame.InnerPc = idx + 1; return true; }
+                if (await RunNestedTaskAsync(process, task)) { frame.InnerPc = idx + 1; return suspended = true; }
             }
         }
         catch (Interpreter.Models.ReturnException)
         {
             // Early `return;` inside the procedure — treat as normal
             // completion so the frame pops.
+        }
+        finally
+        {
+            // The call ends (completed, returned or failed): back to the caller's cells, copy-out.
+            if (!suspended) frame.Activation.Leave(frame.CallRef.SourceLine);
         }
 
         return false;
@@ -1533,12 +1553,18 @@ public class DeltaCycleEngine : IDisposable
         }
         else if (control is Interpreter.Repositories.ProcedureCallStatement procCall)
         {
-            // F-G-14 (Session 23, 2026-07-18): procedure body may contain
-            // `S <= …` on signal-class formals — route through the
-            // scheduler-aware overload so writes enter the delta cycle
-            // rather than a local shadow Variable. Reports still emit
-            // via ReportBus per F-G-12/12a/15.
-            await procCall.ExecuteAsync(_signalScheduler);
+            // A call in a process with a sensitivity list (or a concurrent call): the
+            // procedure's compiled body, scheduled like the process's own statements, in a
+            // fresh activation (G108: the whole body — variables, if/case, loops — runs).
+            if (procCall.Activate() is { } call)
+                await call.RunAsync(async () =>
+                {
+                    foreach (var task in call.Body.Tasks)
+                    {
+                        if (task is Operation op) GetScheduledOperation(op).Execute();
+                        else if (task is ISControl ctrl) await ExecuteControlWithSchedulingAsync(ctrl);
+                    }
+                }, procCall.SourceLine);
         }
         else
         {
