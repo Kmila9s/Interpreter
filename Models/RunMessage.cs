@@ -42,6 +42,7 @@ public sealed record RunMessage(string Text, string? Severity, ulong AtFs, int L
         {
             SimulationRuntimeException e => new RunMessage(e.Reason, "error", atFs, e.Line, 0, e.File).Format(designFile),
             Parser.Models.ParserException e => new RunMessage(e.Reason, "error", atFs, e.Line, 0, e.File).Format(designFile),
+            DeltaLimitExceededException e => new RunMessage(e.Message, "error", atFs).Format(designFile),
             _ => new RunMessage($"{located.GetType().Name}: {located.Message}", "internal error", atFs).Format(designFile),
         };
     }
