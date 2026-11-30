@@ -33,6 +33,18 @@ internal static class ValueSetter
     }
 
     /// <summary>
+    /// The value and width of a vector object built without a width (<see cref="As"/>) and then
+    /// given <paramref name="size"/>: Variable's Size setter truncates (keeping the right) or pads
+    /// with 'U' a value of another length, except a lone "U", which keeps its width of 1.
+    /// </summary>
+    public static (string Value, int Size) Sized(string stored, int size)
+    {
+        if (size != 0 && stored.Length != size && stored != "U")
+            return (stored.Length > size ? stored[^size..] : stored.PadLeft(size, 'U'), size);
+        return (stored, size == 0 ? 0 : stored.Length);
+    }
+
+    /// <summary>
     /// The packed value and form of a new <c>Variable(name, value, type)</c> with no width and no
     /// type mark (what an indexed read builds).
     /// </summary>

@@ -270,7 +270,7 @@ public partial class Operator
     private static bool HasMeta(IrValue v, OperandForm f) =>
         f.Type == DATATYPES.STD_LOGIC_VECTOR && StdLogic.IsX(StripLiteralQuotes(Text(v)));
 
-    private static bool TryInteger(IrValue v, out BigInteger value)
+    internal static bool TryInteger(IrValue v, out BigInteger value)
     {
         switch (v.Kind)
         {

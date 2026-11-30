@@ -137,6 +137,23 @@ public sealed class IrExpr
     private Values.OperandCache?[]? _operands;
 
     /// <summary>
+    /// The value of this expression as a function argument (v3.2.5 C5): what
+    /// <see cref="EvaluateResult"/> gives, packed — a lone operand or an expression kept in infix
+    /// form through it, anything else by <see cref="EvaluateValue"/> with the same error line.
+    /// </summary>
+    internal IrValue EvaluateArgument(out Values.OperandForm form)
+    {
+        if (Infix is not null || Postfix.Length == 1)
+        {
+            var result = EvaluateResult();
+            form = Values.OperandForm.Of(result);
+            return IrValues.Of(result.Value, form.Kind, result.EnumLiterals);
+        }
+        try { return EvaluateValue(null, out form); }
+        catch (SimulationRuntimeException e) { throw e.At(SourceLine); }
+    }
+
+    /// <summary>
     /// The current value, packed, and its form (v3.2.5 C3): the operator kernels
     /// (<see cref="Operator.Apply(IrValue, Values.OperandForm, IrValue, Values.OperandForm, out Values.OperandForm)"/>)
     /// over the operands' values, in postfix order.
@@ -189,12 +206,17 @@ public sealed class IrExpr
                     value = nested.EvaluateValue(null, out f);
                     values = t_values!; forms = t_forms!;   // a nested evaluation may have grown the stack
                 }
+                else if (item is Models.DeferredFunction call)
+                {
+                    t_top = sp;
+                    value = call.EvaluateValue(out f);
+                    values = t_values!; forms = t_forms!;   // its expression arguments are evaluated on this stack
+                }
                 else
                 {
                     t_top = sp;
                     var result = item switch
                     {
-                        Models.DeferredFunction df => df.Evaluate(),
                         Models.DeferredAttribute da => da.Evaluate(),
                         Models.DeferredUserFunction du => du.Evaluate(),
                         Models.IDeferredOperand deferred => deferred.Evaluate(),

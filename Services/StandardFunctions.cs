@@ -29,7 +29,7 @@ namespace Interpreter.Services;
 /// Operation class for use in signal assignments and conditions.
 /// </para>
 /// </remarks>
-public static class StandardFunctions
+public static partial class StandardFunctions
 {
     /// <summary>IEEE <c>rising_edge(s)</c> (see <see cref="SignalAttributeHandler.IsRisingEdge"/>).</summary>
     public static bool RisingEdge(Variable signal) => SignalAttributeHandler.Instance.IsRisingEdge(signal);
