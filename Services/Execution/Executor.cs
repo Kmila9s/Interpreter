@@ -33,6 +33,11 @@ internal sealed class Executor
     private readonly Stack<Frame> _frames = new();
     private readonly Action<int>? _conditionTaken;
 
+    // The outermost call on the stack into a subprogram body of another file (a package
+    // body read from its own file), or null: while it runs, the lines this run reports
+    // (branches taken, transactions) are its line — the parsed text's — not the body's.
+    private CallFrame? _callSite;
+
     /// <summary>Creates an executor with an empty frame stack.</summary>
     /// <param name="scheduler">Where signal assignments go; null in a function body (every write immediate).</param>
     /// <param name="conditionTaken">Told the source line of each <c>if</c>/<c>case</c> branch taken (breakpoints).</param>
@@ -84,11 +89,24 @@ internal sealed class Executor
                 $"subprogram calls nested deeper than {Activation.MaxDepth} (\"{activation.Body.Definition.Name}\")", line);
         t_depth++;
         activation.Enter();
-        _frames.Push(new CallFrame { Body = activation.Body.Statements, Activation = activation, Line = line });
+        var call = new CallFrame { Body = activation.Body.Statements, Activation = activation, Line = line };
+        _frames.Push(call);
+        if (_callSite is null && activation.Body.Definition.SourceFile is not null) SetCallSite(call);
     }
 
-    /// <summary>A branch of an <c>if</c>/<c>case</c> at <paramref name="line"/> was taken.</summary>
-    public void ConditionTaken(int line) => _conditionTaken?.Invoke(line);
+    /// <summary>
+    /// A branch of an <c>if</c>/<c>case</c> at <paramref name="line"/> was taken. Inside a body
+    /// of another file the line of the call to it is reported instead (breakpoints and the
+    /// active line are lines of the parsed text).
+    /// </summary>
+    public void ConditionTaken(int line) => _conditionTaken?.Invoke(_callSite?.Line ?? line);
+
+    /// <summary>Makes <paramref name="call"/> (or none) the call whose line this run reports, for the scheduler too.</summary>
+    private void SetCallSite(CallFrame? call)
+    {
+        _callSite = call;
+        if (Scheduler is not null) Scheduler.CallSiteLine = call?.Line;
+    }
 
     /// <summary>
     /// Points every suspended call on the stack at its activation's cells again, outermost
@@ -117,10 +135,15 @@ internal sealed class Executor
             else if (frame is LoopFrame loop) loop.Spins = 0; // it suspended: not a runaway
         }
         if (t_depth > saved) Reinstate();
+        if (Scheduler is not null) Scheduler.CallSiteLine = _callSite?.Line; // a resume inside such a call
         try { return Loop(); }
         catch (FunctionEndedRun e) { Unwind(); Ended = e.End; return RunOutcome.Ended; }
         catch { Unwind(); throw; }
-        finally { t_depth = saved; }
+        finally
+        {
+            t_depth = saved;
+            if (Scheduler is not null) Scheduler.CallSiteLine = null; // the next process reports its own lines
+        }
     }
 
     /// <summary>
@@ -136,6 +159,7 @@ internal sealed class Executor
             return wait.EvaluateCondition();
         }
         catch (FunctionEndedRun e) { Ended = e.End; return false; }
+        catch (SimulationRuntimeException e) when (!e.Located) { throw Locate(e); } // the wait may be in a body of another file
     }
 
     /// <summary>
@@ -161,7 +185,41 @@ internal sealed class Executor
         finally { t_depth = saved; }
     }
 
+    /// <summary>
+    /// Runs the frames (<see cref="Steps"/>). A run-time error leaves located where it
+    /// happened, while the stack still shows where that was (<see cref="Locate"/>).
+    /// </summary>
     private RunOutcome Loop()
+    {
+        try { return Steps(); }
+        catch (SimulationRuntimeException e) when (!e.Located) { throw Locate(e); }
+    }
+
+    /// <summary>
+    /// <paramref name="error"/> located by the stack at the moment it was thrown (still intact):
+    /// without a line it takes the line of the statement that was running (the top frame's last
+    /// one), and a line of a subprogram body of another file is moved to that file. Located
+    /// once: the executor of a procedure that called the failing function leaves it as it is.
+    /// Returns the moved copy to throw (the original is its inner exception); when nothing
+    /// moved, throws the same exception here, with its own stack trace.
+    /// </summary>
+    private SimulationRuntimeException Locate(SimulationRuntimeException error)
+    {
+        var located = error;
+        if (_frames.Count > 0)
+        {
+            var top = _frames.Peek();
+            if (top.Pc > 0 && top.Pc <= top.Body.Count) located = located.At(top.Body[top.Pc - 1].SourceLine);
+            CallFrame? call = null;
+            foreach (var frame in _frames) // top first: the innermost call holds the failing statement
+                if (frame is CallFrame c) { call = c; break; }
+            located = located.LocatedIn(call?.Activation.Body.Definition.SourceFile);
+        }
+        if (ReferenceEquals(located, error)) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+        return located;
+    }
+
+    private RunOutcome Steps()
     {
         _returned = null;
         while (_frames.Count > 0)
@@ -225,6 +283,7 @@ internal sealed class Executor
         if (frame is CallFrame call)
         {
             t_depth--;
+            if (ReferenceEquals(call, _callSite)) SetCallSite(null);
             call.Activation.Leave(call.Line); // back to the caller's cells, copy-out
         }
         return frame;
@@ -236,5 +295,6 @@ internal sealed class Executor
         while (_frames.Count > 0)
             if (_frames.Pop() is CallFrame call)
                 call.Activation.Unbind();
+        SetCallSite(null);
     }
 }

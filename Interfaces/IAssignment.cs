@@ -15,4 +15,7 @@ public interface IAssignment
     /// scheduler (a function body) every write is immediate.
     /// </summary>
     void Assign(SignalScheduler? scheduler);
+
+    /// <summary>1-based source line of the statement (0 when unknown).</summary>
+    int SourceLine { get; }
 }

@@ -105,6 +105,9 @@ public sealed class ReportStatement : ISControl, ISimpleStatement
     // 1-based line of the `report` keyword (the end of a `severity failure` cites it).
     private int _line;
 
+    /// <inheritdoc/>
+    public int SourceLine => _line;
+
     /// <summary>
     /// Fires the report to <see cref="ReportBus"/>. Best-effort renders the
     /// captured tokens: string literals lose their quotes, bare identifiers

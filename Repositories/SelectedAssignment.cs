@@ -60,6 +60,9 @@ public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
     /// <summary>1-based source line of the statement (errors in its condition/selector report it).</summary>
     private int _line;
 
+    /// <inheritdoc/>
+    public int SourceLine => _line;
+
     /// <summary>The token stream used for parsing the selected assignment, or null if constructed explicitly.</summary>
     private readonly TokenStream? _streamer;
     /// <summary>The target and each choice's assignment.</summary>

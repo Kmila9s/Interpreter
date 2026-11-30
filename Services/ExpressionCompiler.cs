@@ -962,14 +962,15 @@ internal sealed class ExpressionCompiler
         try
         {
             var def = PackageRegistry.Instance.GetFunction(functionName);
-            if (def != null && !string.IsNullOrEmpty(def.BodyRaw))
+            if (def is { HasBody: true })
             {
                 var deferred = new Models.DeferredUserFunction(
                     functionName,
                     argExpressions,
                     def.ReturnType,
                     def.ReturnTypeSize,
-                    Variables);
+                    Variables,
+                    SourceLine);
                 return (true, deferred);
             }
         }

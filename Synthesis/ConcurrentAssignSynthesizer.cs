@@ -752,7 +752,7 @@ internal static class ConcurrentAssignSynthesizer
         try { fdef = PackageRegistry.Instance.GetFunction(duf.FunctionName); }
         catch { return null; }
 
-        if (fdef == null || string.IsNullOrEmpty(fdef.BodyRaw)) return null;
+        if (fdef is not { HasBody: true }) return null;
         if (duf.ArgExpressions.Count != fdef.Parameters.Count) return null;
 
         // Self-recursion / mutual re-entry guard.
@@ -766,12 +766,7 @@ internal static class ConcurrentAssignSynthesizer
                 try
                 {
                     var parseScope = BuildInliningScope(fdef, duf.Variables);
-                    var sourceLines = fdef.BodyLines != null && fdef.BodyLines.Length > 0
-                        ? fdef.BodyLines
-                        : fdef.BodyRaw.Split('\n');
-                    var streamer = Parser.Repositories.TokenStream.FromLines(sourceLines);
-                    if (streamer.Current == null) return null;
-                    body = SubprogramBody.ParseStatements(streamer, parseScope);
+                    body = SubprogramBody.ParseStatements(new Parser.Repositories.TokenStream([.. fdef.Body]), parseScope);
                 }
                 catch { return null; }
             }

@@ -67,6 +67,9 @@ public class SimpleLoopStructure : ILoopStructure
     /// </summary>
     public string? LoopLabel { get; set; }
 
+    /// <summary>1-based source line of the statement (0 when unknown).</summary>
+    public int SourceLine { get; init; }
+
     /// <summary>
     /// Initializes a new instance of the <see cref="SimpleLoopStructure"/> class.
     /// </summary>

@@ -81,7 +81,7 @@ public static class VhdlDesignAdapter
                 var reads = ImplicitSensitivity.OfStatement(statement, objects);
                 return new IrProcess
                 {
-                    SourceLine = (statement as Operation)?.SourceLine ?? 0,
+                    SourceLine = (statement as IAssignment)?.SourceLine ?? 0,
                     Origin = IrProcessOrigin.Equivalent,
                     SensitivityKind = reads is null ? IrSensitivityKind.EveryDelta : IrSensitivityKind.Implicit,
                     Sensitivity = reads is null ? [] : named(reads),

@@ -33,6 +33,9 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     private readonly AssignmentTarget? _target;
     private readonly int _sourceLine;
 
+    /// <inheritdoc/>
+    public int SourceLine => _sourceLine;
+
     private TextioCall(string procedure, Variable line, string? literal, Operation? value,
         Variable? file = null, AssignmentTarget? target = null, int sourceLine = 0)
     {
@@ -72,7 +75,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
         {
             if (!args[0][0].Value.Equals("output", StringComparison.OrdinalIgnoreCase))
                 throw new ParserException("writeline is only supported on the standard 'output' file", args[0][0]);
-            return new TextioCall(name, LineVariable(args[1][0], scope), null, null);
+            return new TextioCall(name, LineVariable(args[1][0], scope), null, null, sourceLine: line);
         }
         var value = args[1];
         if (value.Any(t => t.IsStringLiteral))
@@ -80,12 +83,12 @@ public sealed class TextioCall : ISControl, ISimpleStatement
             // string'("…") or "…" [& …]: rendered once by the shared report renderer.
             var literal = value.SkipWhile(t => !t.IsStringLiteral).Select(t => t.Value).ToList();
             if (literal.Count > 0 && literal[^1] == ")") literal.RemoveAt(literal.Count - 1);
-            return new TextioCall(name, LineVariable(args[0][0], scope), ReportMessage.Compile(literal, scope).Render(), null);
+            return new TextioCall(name, LineVariable(args[0][0], scope), ReportMessage.Compile(literal, scope).Render(), null, sourceLine: line);
         }
         if (value.Count == 1 && value[0].Value is { Length: 3 } c && c[0] == '\'' && c[2] == '\'')
-            return new TextioCall(name, LineVariable(args[0][0], scope), c[1].ToString(), null);
+            return new TextioCall(name, LineVariable(args[0][0], scope), c[1].ToString(), null, sourceLine: line);
         return new TextioCall(name, LineVariable(args[0][0], scope), null,
-            new Operation(string.Join(' ', value.Select(t => t.Value)), scope));
+            new Operation(string.Join(' ', value.Select(t => t.Value)), scope), sourceLine: line);
     }
 
     private static Variable LineVariable(Token name, HashSet<Variable> scope) =>

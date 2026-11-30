@@ -13,6 +13,9 @@ public sealed class EndSimulationStatement(string procedure) : ISControl, ISimpl
     /// <summary>The called procedure (<c>stop</c> or <c>finish</c>).</summary>
     public string Procedure { get; } = procedure;
 
+    /// <inheritdoc/>
+    public int SourceLine { get; init; }
+
     /// <summary>Nothing to read: the call was parsed by <see cref="SimpleStatement"/>.</summary>
     public void Syntetize() { }
 

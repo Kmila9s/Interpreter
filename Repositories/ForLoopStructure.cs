@@ -125,6 +125,9 @@ public class ForLoopStructure : ILoopStructure
     /// </summary>
     public string? LoopLabel { get; set; }
 
+    /// <summary>1-based source line of the statement (0 when unknown).</summary>
+    public int SourceLine { get; init; }
+
     /// <summary>
     /// Synthesizes the for loop structure from the token stream.
     /// </summary>

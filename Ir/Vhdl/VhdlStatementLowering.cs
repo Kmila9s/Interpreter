@@ -16,7 +16,7 @@ internal static class VhdlStatementLowering
     private static IrStatement One(object task) => task switch
     {
         Services.Operation op => new IrAssign(op) { SourceLine = op.SourceLine },
-        IAssignment assignment => new IrAssign(assignment),
+        IAssignment assignment => new IrAssign(assignment) { SourceLine = assignment.SourceLine },
         IfStructure ifs => new IrIf
         {
             SourceLine = ifs.Branches.FirstOrDefault()?.ConditionLine ?? 0,
@@ -28,14 +28,14 @@ internal static class VhdlStatementLowering
             Selection = cs,
             Bodies = [.. cs.Branches.Select(b => Lower(b.Tasks))],
         },
-        ForLoopStructure f => new IrLoop { Kind = IrLoopKind.For, Label = f.LoopLabel, Range = f, Body = Lower(f.Tasks) },
-        WhileLoopStructure w => new IrLoop { Kind = IrLoopKind.While, Label = w.LoopLabel, Condition = w.Condition, Body = Lower(w.Tasks) },
-        SimpleLoopStructure s => new IrLoop { Kind = IrLoopKind.Plain, Label = s.LoopLabel, Body = Lower(s.Tasks) },
-        LoopControlStatement c => new IrLoopControl { IsExit = c is ExitStatement, Label = c.Label, Condition = c.Condition },
+        ForLoopStructure f => new IrLoop { SourceLine = f.SourceLine, Kind = IrLoopKind.For, Label = f.LoopLabel, Range = f, Body = Lower(f.Tasks) },
+        WhileLoopStructure w => new IrLoop { SourceLine = w.SourceLine, Kind = IrLoopKind.While, Label = w.LoopLabel, Condition = w.Condition, Body = Lower(w.Tasks) },
+        SimpleLoopStructure s => new IrLoop { SourceLine = s.SourceLine, Kind = IrLoopKind.Plain, Label = s.LoopLabel, Body = Lower(s.Tasks) },
+        LoopControlStatement c => new IrLoopControl { SourceLine = c.SourceLine, IsExit = c is ExitStatement, Label = c.Label, Condition = c.Condition },
         WaitForStatement w => new IrWait(w) { SourceLine = w.SourceLine },
-        ReturnStatement r => new IrReturn { Value = r.Expression },
+        ReturnStatement r => new IrReturn { SourceLine = r.SourceLine, Value = r.Expression },
         ProcedureCallStatement call => new IrCall(call) { SourceLine = call.SourceLine },
-        ISimpleStatement simple => new IrAction(simple),
+        ISimpleStatement simple => new IrAction(simple) { SourceLine = simple.SourceLine },
         _ => throw new InvalidOperationException($"no IR form for the statement {task.GetType().Name}"),
     };
 }

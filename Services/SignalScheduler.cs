@@ -101,6 +101,15 @@ public class SignalScheduler
         public void Dispose() => scheduler.CurrentOwner = previous;
     }
 
+    /// <summary>
+    /// The line every transaction records instead of its statement's own while a subprogram
+    /// body of another file runs (v3.2.4): the line of the outermost call to it in the parsed
+    /// text, set by the executor. The lines a run reports (breakpoints, the active line)
+    /// are lines of the parsed text; a body of another file has its own. Null otherwise.
+    /// Errors keep the statement's line (the executor locates them in that file).
+    /// </summary>
+    internal int? CallSiteLine { get; set; }
+
     private readonly Dictionary<Variable, int> _changedScratch = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Variable, object?> _oldValuesScratch = new(ReferenceEqualityComparer.Instance);
 
@@ -141,7 +150,7 @@ public class SignalScheduler
                     AtFs = e.AfterFs <= 0 ? _nowFs : _nowFs + (ulong)e.AfterFs,
                     Span = span,
                     Value = e.Value,
-                    Line = sourceLine,
+                    Line = CallSiteLine ?? sourceLine,
                     Seq = ++_seq,
                 };
                 if (i == 0) Preempt(driver, t, mechanism, rejectFs < 0 ? e.AfterFs : rejectFs);
