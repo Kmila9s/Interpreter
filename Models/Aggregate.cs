@@ -78,8 +78,8 @@ public sealed class Aggregate : IDeferredOperand
         return new Aggregate(shape, elements, scope);
     }
 
-    /// <inheritdoc/>
-    public int Width => _shape?.Layout?.Width ?? Math.Max(_shape?.Size ?? 0, 0);
+    /// <summary>The aggregate's width in bits (its record layout or vector size), for the IR description.</summary>
+    private int Width => _shape?.Layout?.Width ?? Math.Max(_shape?.Size ?? 0, 0);
 
     /// <summary>Evaluates every element now and returns the packed bits.</summary>
     public string Bits()
@@ -128,9 +128,6 @@ public sealed class Aggregate : IDeferredOperand
         IndexChoice i => new Ir.Expressions.IrChoiceExpression(index(i.Left)),
         _ => throw new InvalidOperationException($"internal: aggregate choice {c.GetType().Name} has no IR form"),
     };
-
-    /// <inheritdoc/>
-    public IEnumerable<Variable>? Inputs => _elements.All(e => e.Literal is not null) ? [] : null;
 
     private string RecordBits(RecordLayout layout)
     {

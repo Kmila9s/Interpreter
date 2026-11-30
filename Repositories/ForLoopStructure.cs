@@ -281,41 +281,12 @@ public class ForLoopStructure : ILoopStructure
         if (int.TryParse(expr, out int simpleResult))
             return (simpleResult, null);
 
-        // A bound over a signal or a variable is evaluated when the loop is entered (G113).
-        var compiled = ExpressionCompiler.Compile(expr, _variables, _streamer.Current?.SourceLine ?? 0);
-        return (ParsedRangeValue(expr), compiled is { ReadsState: true } ? compiled : null);
-    }
-
-    /// <summary>The bound's value when parsed (what synthesis unrolls with).</summary>
-    private int ParsedRangeValue(string expr)
-    {
-
-        // Try single variable lookup
-        if (!expr.Contains(' '))
-        {
-            var variable = _variables.FirstOrDefault(v => v.Name.Equals(expr, StringComparison.OrdinalIgnoreCase));
-            if (variable is not null && int.TryParse(variable.Value?.ToString(), out int varValue))
-                return varValue;
-        }
-
-        // Try to evaluate as expression (may contain undeclared identifiers)
-        try
-        {
-            Operation op = new(expr, _variables);
-            var result = op.Execute();
-            if (result is Variable v && int.TryParse(v.Value?.ToString(), out int opResult))
-                return opResult;
-            if (result is int intResult)
-                return intResult;
-            if (int.TryParse(result?.ToString(), out int parsedResult))
-                return parsedResult;
-        }
-        catch
-        {
-            // Expression evaluation failed - return default
-        }
-
-        return 0;
+        // A bound over a signal or a variable is evaluated when the loop is entered (G113): its
+        // value is read there, not now. A static bound is fixed here (v3.2.4 I).
+        int line = _streamer.Current?.SourceLine ?? 0;
+        var compiled = ExpressionCompiler.Compile(expr, _variables, line);
+        if (compiled.ReadsState) return (0, compiled);
+        return (Models.ElaborationValue.Int(expr, _variables, line, $"a bound of loop '{LoopVariableName}'", requireStatic: false), null);
     }
 
     /// <summary>Consumes the <c>loop</c> that ends the iteration scheme (required).</summary>

@@ -10,10 +10,4 @@ public sealed class NowOperand : IDeferredOperand
 {
     /// <inheritdoc/>
     public Variable Evaluate() => PhysicalTime.Value(Services.SignalAttributeHandler.Instance.NowFs, "now");
-
-    /// <inheritdoc/>
-    public IEnumerable<Variable>? Inputs => null;
-
-    /// <inheritdoc/>
-    public int Width => 64;
 }

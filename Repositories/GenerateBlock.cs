@@ -200,53 +200,24 @@ public class GenerateBlock : ISControl
         ConsumeEndGenerate();
     }
 
-    /// <summary>
-    /// Parses a range value.
-    /// </summary>
-    /// <returns>The parsed integer value, or 0 if parsing fails.</returns>
+    /// <summary>One bound of the for-generate range: a static integer (v3.2.4 I: <see cref="Models.ElaborationValue"/>).</summary>
+    /// <exception cref="Parser.Models.ParserException">The bound is missing, is not an integer or is not static.</exception>
     private int ParseRangeValue()
     {
-        StringBuilder exprBuilder = new();
-        while (_streamer!.Current != null)
+        int line = _streamer!.Current?.SourceLine ?? 0;
+        var bound = new List<string>();
+        while (_streamer.Current != null)
         {
             string currentVal = _streamer.Current.Value.ToLower();
             if (currentVal == "to" || currentVal == "downto" || currentVal == "generate")
                 break;
-
-            exprBuilder.Append(_streamer.Current.Value + " ");
+            bound.Add(_streamer.Current.Value);
             _streamer.MoveNext();
         }
-
-        string expr = exprBuilder.ToString().Trim();
-        if (string.IsNullOrEmpty(expr))
-            return 0;
-
-        if (int.TryParse(expr, out int simpleResult))
-            return simpleResult;
-
-        // Try single variable lookup
-        if (!expr.Contains(' '))
-        {
-            var variable = _variables.FirstOrDefault(v => v.Name.Equals(expr, StringComparison.OrdinalIgnoreCase));
-            if (variable is not null && int.TryParse(variable.Value?.ToString(), out int varValue))
-                return varValue;
-        }
-
-        // Try to evaluate as expression
-        try
-        {
-            Operation op = new(expr, _variables);
-            var result = op.Execute();
-            if (result is Variable v && int.TryParse(v.Value?.ToString(), out int opResult))
-                return opResult;
-            if (result is int intResult)
-                return intResult;
-            if (int.TryParse(result?.ToString(), out int parsedResult))
-                return parsedResult;
-        }
-        catch { }
-
-        return 0;
+        string expr = string.Join(" ", bound);
+        if (expr.Length == 0)
+            throw new Parser.Models.ParserException($"generate \"{Label}\": a bound of its range is missing", line, 0, Label);
+        return Models.ElaborationValue.Int(expr, _variables, line, $"the range of generate \"{Label}\"");
     }
 
     /// <summary>
@@ -459,7 +430,8 @@ public class GenerateBlock : ISControl
     /// </summary>
     private void SyntetizeIfGenerate()
     {
-        _streamer!.MoveNext(); // consume 'if'
+        int line = _streamer!.Current?.SourceLine ?? 0;
+        _streamer.MoveNext(); // consume 'if'
 
         // Parse condition until 'generate'
         var conditionBuilder = new StringBuilder();
@@ -477,7 +449,7 @@ public class GenerateBlock : ISControl
         }
 
         // Evaluate condition at synthesis time
-        bool conditionTrue = EvaluateCondition();
+        bool conditionTrue = EvaluateCondition(line);
 
         if (conditionTrue)
         {
@@ -486,7 +458,7 @@ public class GenerateBlock : ISControl
             if (bodyTokens.Count > 0)
             {
                 TokenStream bodyStream = new(bodyTokens);
-                ParseGenerateBody(bodyStream, _variables);
+                ParseGenerateBody(bodyStream, [.. _variables]);
             }
         }
         else
@@ -499,23 +471,37 @@ public class GenerateBlock : ISControl
         ConsumeEndGenerate();
     }
 
-    /// <summary>
-    /// Evaluates the if-generate condition.
-    /// </summary>
-    /// <returns>True if the condition evaluates to a truthy value.</returns>
-    private bool EvaluateCondition()
+    /// <summary>The if-generate condition, static (v3.2.4 I, G122: <c>if N &lt;= 4 generate</c> is a comparison).</summary>
+    /// <exception cref="Parser.Models.ParserException">The condition is missing, does not compile or is not static.</exception>
+    private bool EvaluateCondition(int line)
     {
         if (string.IsNullOrEmpty(ConditionExpression))
-            return false;
+            throw new Parser.Models.ParserException($"generate \"{Label}\": its condition is missing", line, 0, Label);
+        return Models.ElaborationValue.Bool(ConditionExpression, _variables, line, $"the condition of generate \"{Label}\"");
+    }
 
-        try
+    /// <summary>
+    /// A signal or constant declared in the generate's own region (v3.2.4 I, G57): parsed like an
+    /// architecture's and visible in this copy of the body only (each iteration has its own).
+    /// </summary>
+    private static void DeclareLocal(TokenStream stream, HashSet<Variable> variables)
+    {
+        var declaration = new List<Token>();
+        while (stream.Current is not null && stream.Current.Value != ";")
         {
-            Operation condOp = new(ConditionExpression, _variables);
-            return Truth.Of(condOp.Execute());
+            declaration.Add(stream.Current);
+            stream.MoveNext();
         }
-        catch (Exception e) when (e is not SimulationRuntimeException) { }
-
-        return false;
+        if (stream.Current is not null) declaration.Add(stream.Current);
+        stream.MoveNext();
+        var parser = new Services.VariableSyntetizer(new TokenStream([.. declaration, new Token("begin", KEYWORDS)]), variables,
+            IsSignal: declaration[0].Value.Equals("signal", StringComparison.OrdinalIgnoreCase));
+        parser.Syntetize();
+        foreach (var local in parser.Variables)
+        {
+            variables.RemoveWhere(v => v.Name.Equals(local.Name, StringComparison.OrdinalIgnoreCase));
+            variables.Add(local);
+        }
     }
 
     /// <summary>
@@ -582,8 +568,11 @@ public class GenerateBlock : ISControl
                 case "begin":
                     stream.MoveNext(); // end of the generate's declarative part
                     break;
-                case "signal" or "constant" or "variable" or "type" or "subtype" or "attribute" or "alias" or "component":
-                    // Generate-local declarations are not modelled yet (G57): skip the
+                case "signal" or "constant":
+                    DeclareLocal(stream, variables);
+                    break;
+                case "variable" or "type" or "subtype" or "attribute" or "alias" or "component":
+                    // Other generate-local declarations are not modelled yet (G57): skip the
                     // declaration as a whole instead of reading its pieces as statements.
                     while (stream.Current is not null && stream.Current.Value != ";") stream.MoveNext();
                     stream.MoveNext();

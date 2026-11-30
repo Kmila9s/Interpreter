@@ -14,13 +14,4 @@ public sealed class FieldRead(ValuePath path) : IDeferredOperand
 
     /// <inheritdoc/>
     public Variable Evaluate() => Path.Read();
-
-    /// <inheritdoc/>
-    public IEnumerable<Variable>? Inputs { get; } =
-        path.Indices.Any(i => i.Expression != null)
-            ? null
-            : [path.Base, .. path.Indices.Select(i => i.Source).OfType<Variable>()];
-
-    /// <inheritdoc/>
-    public int Width => Path.Resolve()?.Width ?? 1;
 }

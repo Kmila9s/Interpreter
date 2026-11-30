@@ -27,9 +27,6 @@ internal sealed class ExpressionCompiler
     // The type an aggregate without a typed partner takes: the assignment target's shape.
     private readonly Variable? _shape;
 
-    /// <summary>True when the expression has a relational operator (read by assignments).</summary>
-    public bool HasComparison { get; private set; }
-
     private readonly string _text;
 
     /// <param name="text">The expression as written.</param>
@@ -106,7 +103,6 @@ internal sealed class ExpressionCompiler
     /// <returns>The synthesized operation.</returns>
     private object[] Syntetize(){
         List<object> items = new();
-        bool isComparation = false;
         int iterations = 0;
         const int maxIterations = 5000;
         while (_currentSyntetizeIndex < _data.Length && iterations < maxIterations)
@@ -231,7 +227,6 @@ internal sealed class ExpressionCompiler
 
             if (_operators.IsMatch(currentItem.ToLower()))
             {
-                isComparation = true;
                 item = new Operator(currentItem);
             }
             else if (_arithOperators.IsMatch(currentItem) || _logicOperators.IsMatch(currentItem.ToLower()))
@@ -404,18 +399,6 @@ internal sealed class ExpressionCompiler
 
             items.Add(item);
             _currentSyntetizeIndex++;
-        }
-        if (isComparation)
-        {
-            HasComparison = true;
-            List<object> newItems = new();
-            foreach (var item in items)
-            {
-                if (item is Variable vari && vari.Name.Contains("Literal"))
-                    vari.PortType = Constants.PortType.OUT;
-                newItems.Add(item);
-            }
-            items = newItems;
         }
         return items.ToArray();
     }
@@ -1263,13 +1246,19 @@ internal sealed class ExpressionCompiler
                     // index; one over a signal or variable
                     // (`to_integer(unsigned(sel)) + 1`) stays a run-time index
                     // (below) instead of freezing the operands' parse-time values.
+                    // v3.2.4 I: compiled here (never an Operation without a target). Best effort: a
+                    // bound that does not compile here stays a run-time index, and the log says why.
                     try
                     {
-                        Operation op = new(expr, Variables);
-                        if (op.Items.All(IsConstantOperand))
-                            startIndex = Convert.ToInt32(op.Evaluate());
+                        var bound = Compile(expr, Variables, SourceLine);
+                        if (bound.Postfix.All(IsConstantOperand))
+                            startIndex = Convert.ToInt32(bound.Evaluate(), System.Globalization.CultureInfo.InvariantCulture);
                     }
-                    catch { /* ignore errors */ }
+                    catch (Exception e) when (e is ParserException or FormatException or InvalidCastException or OverflowException)
+                    {
+                        SkipDiagnosticLog.Instance.AddInfo("VHD-INDEX-RUNTIME", expr,
+                            $"line {SourceLine}: the index '{expr}' of '{variable.Name}' is not folded when analysed ({e.Message}); it is read while running");
+                    }
                 }
                 else if (!expr.Contains(' '))
                 {
