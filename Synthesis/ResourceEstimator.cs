@@ -42,6 +42,11 @@ public static class ResourceEstimator
         // also written at fixed indexes is registers (as ghdl synth), and its reads are not a RAM.
         var rams = netlist.Cells.Where(c => c.Kind == CellKind.DFF && c.Attrs?.GetValueOrDefault("Memory") == "true")
             .Select(c => c.Attrs!.GetValueOrDefault("Source")).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A register loaded straight from a RAM read is the memory's registered read port (block
+        // RAM has its output register inside, and ghdl synth folds it into the memory): not flip-flops.
+        var ramReadNets = netlist.Cells
+            .Where(c => c.Kind == CellKind.RAM_READ && c.Attrs?.GetValueOrDefault("Source") is { } src && rams.Contains(src))
+            .SelectMany(c => c.Outputs).Select(p => p.NetId).ToHashSet(StringComparer.Ordinal);
         foreach (var cell in netlist.Cells)
         {
             int width = cell.Outputs.Count > 0 ? widthOf.GetValueOrDefault(cell.Outputs[0].NetId, 1) : 1;
@@ -50,7 +55,9 @@ public static class ResourceEstimator
             {
                 case CellKind.DFF:
                     if (cell.Inputs.FirstOrDefault(p => p.Name == "CLK") is { } clk) clocks.Add(nameOf.GetValueOrDefault(clk.NetId, clk.NetId));
-                    if (cell.Attrs?.GetValueOrDefault("Memory") != "true") flipFlops += width;
+                    if (cell.Attrs?.GetValueOrDefault("Memory") != "true"
+                        && !(cell.Inputs.FirstOrDefault(p => p.Name == "D") is { } d && ramReadNets.Contains(d.NetId)))
+                        flipFlops += width;
                     break;
                 case CellKind.AND or CellKind.NAND or CellKind.OR or CellKind.NOR or CellKind.XOR or CellKind.XNOR or CellKind.MUX:
                     luts += width;

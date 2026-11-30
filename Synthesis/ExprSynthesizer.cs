@@ -235,6 +235,9 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             return bit;
         var a = Of(node.Left);
         var b = Of(node.Right);
+        // A concatenation of constants is one constant (its bits side by side).
+        if (node.Op == IrOp.Concat && ConstantBits(a) is { } left && ConstantBits(b) is { } right)
+            return ctx.Constant(left + right, left.Length + right.Length);
         var kind = Kind(node.Op);
         // S15: a concatenation is as wide as its parts together (the IR's one width rule).
         int width = Math.Max(1, IrOps.ResultWidth(node.Op, a.Width, b.Width,
@@ -242,7 +245,12 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         return ctx.Gate(kind, node.Symbol, a, b, width, SourceLine);
     }
 
-    /// <summary>The cell of a two-operand operator (a concatenation is a BUF joining its inputs, attribute <c>Op=&amp;</c>).</summary>
+    /// <summary>The bits of a constant net as written, exactly as wide as the net; null for anything else.</summary>
+    private static string? ConstantBits(Net net) =>
+        net.Origin == NetOrigin.Constant && net.ConstValue?.Trim('"', '\'') is { } bits
+        && bits.Length == net.Width && Models.StdLogic.IsVector(bits) ? bits : null;
+
+    /// <summary>The cell of a two-operand operator (a concatenation is a CONCAT joining its inputs, attribute <c>Op=&amp;</c>).</summary>
     internal static CellKind Kind(IrOp op) => op switch
     {
         IrOp.And => CellKind.AND,
@@ -267,7 +275,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         IrOp.Le => CellKind.LTE,
         IrOp.Gt => CellKind.GT,
         IrOp.Ge => CellKind.GTE,
-        IrOp.Concat => CellKind.BUF,
+        IrOp.Concat => CellKind.CONCAT,
         _ => throw new InvalidOperationException($"internal: the operator {op} has no two-operand cell"),
     };
 

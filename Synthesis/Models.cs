@@ -123,7 +123,10 @@ public enum CellKind {
     /// rectangle with one pin per port-map binding; the label carries the
     /// referenced entity name so students see the hierarchy without the
     /// synth pass having to inline every sub-module.</summary>
-    BLACKBOX_COMPONENT
+    BLACKBOX_COMPONENT,
+    /// <summary>Concatenation <c>a &amp; b</c> (v3.2.5): its inputs side by side, the first one
+    /// most significant; as wide as all of them together. Wiring, not logic (no LUTs).</summary>
+    CONCAT
 }
 
 /// <summary>
