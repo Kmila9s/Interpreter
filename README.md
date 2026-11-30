@@ -16,6 +16,8 @@ The engine runs a language-neutral design (`Interpreter.Ir`: `IrDesign`, `IrSign
 
 Every process, concurrent statement and subprogram body is a list of IR statements (`IrStatement`) run by one executor (`Services.Execution.Executor`) over a frame stack: a `wait` suspends it and the process resumes where it was, with control flow (`exit`, `next`, `return`) as values rather than exceptions. Time is exact in femtoseconds, keyed by `SimTime` (instant, delta); there is no simulation tick. The engine's tables (drivers, history, attributes, wake-ups) are keyed by `IrSignal`, and writes from outside the design (clocks, stimuli, interactive inputs) go through `DeltaCycleEngine.Deposit`.
 
+Synthesis, resource estimation and flow diagrams read a public, read-only description of the same IR — the expression tree `IrNode`, statement views and `IrWalk` — with no reflection or text parsing; resources are counted from the synthesized netlist (`ResourceEstimator`). Run-time errors and `report`/`assert` messages use GHDL's format (`file:line:@time:(severity): text`).
+
 <p align="center"><img src="docs/assets/screenshot.png" alt="" width="90%"></p>
 
 ## Quick start

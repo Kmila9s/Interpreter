@@ -1441,6 +1441,43 @@ while (_streamer.Current != null)
 
 ## 10. Changelog
 
+### Version 3.2.4 (2026-11-30) — synthesis, resources and flow over a descriptive IR; clear errors
+
+*   **Descriptive IR (public, read-only):** the expression tree `IrNode`
+    (`IrExpr.Root`, built lazily and never during simulation), read-only views of
+    every statement (`IrAssign`, `IrCase`, `IrLoop`, `IrWait`, `IrCall`,
+    `IrAction`), `IrWalk` (descendants, expressions, nodes, writes),
+    `IrSubprogram` and `IrInstance`/`IrActual` (`Bind(child)`). A unit without
+    an architecture lowers to its interface.
+*   **Simulation end is a result** (`SimulationEnd`, no exception). G123: an
+    instant whose delta cycles do not complete is not dumped, as in GHDL.
+*   **Source lines inside subprograms:** bodies keep their tokens with line and
+    file; errors are located at the `Executor` boundary.
+*   **`wait` rules in the front-end** (`Ir.Vhdl.VhdlWaitRules`, transitive):
+    R1/R2 are analysis errors at GHDL's line, R3 a warning; G120 (concurrent
+    call to a procedure that waits). Deferred compile errors became analysis
+    errors (`SubprogramBody.ForAnalysis`).
+*   **Synthesis over the IR:** `Synthesizer.Synthesize(IrDesign)` with
+    `ExprSynthesizer`, `AssignSynthesizer`, `ChoiceMatcher`, `ClockDetector`,
+    `SubprogramInliner`, components by `IrInstance`, bounded by
+    `SynthesisBudget`. The text/reflection synthesizers, `Resources.cs` and
+    `Entity.ResourceUsage` were removed; resources come from the netlist
+    (`ResourceEstimator`, `ResourceUsage`).
+*   **`Operation` requires a target**; elaboration values go through
+    `ElaborationValue` (G122 `if N <= 4 generate`).
+*   **Clear errors (rule 25):** run-time messages in GHDL style (`RunMessage`:
+    `file:line:@time:(severity): text`, no stack trace), index and bound-check
+    errors name the object, value and declared range, the delta limit lists the
+    oscillating signals; `Diagnostic.Format`/`Describe`; best-effort catches
+    carry their reason and log what they ignore.
+
+### Version 3.2.3 (2026-11-28) — the engine dispatches on the IR
+
+*   `SimTime(Fs, Delta)` is the only time key (no tick, no `StaticDelays`);
+    IR statements (`Ir/Statements`) run by one `Services.Execution.Executor`
+    without control exceptions; engine tables keyed by `IrSignal`
+    (`SignalStore`, `Deposit`/`Read`, `IrPath`).
+
 ### Version 3.2.2 (2026-11-28) — compile once; subprogram activations
 
 *   **Nothing is parsed while simulating.** `Ir.IrExpr` is the compiled expression
