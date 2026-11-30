@@ -218,6 +218,25 @@ public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
 
     private bool _choicesCompiled;
 
+    /// <summary>The compiled selector (null when there is none).</summary>
+    internal Ir.IrExpr? CompiledSelector => _selector;
+
+    /// <summary>The choices with their compiled values (compiled now if added after construction).</summary>
+    internal IReadOnlyList<SelectionChoice> CompiledChoices()
+    {
+        if (!_choicesCompiled) CompileChoices();
+        return Choices;
+    }
+
+    /// <summary>The compiled assignment of <paramref name="choice"/>, or null when it did not compile.</summary>
+    internal Operation? AssignmentOf(SelectionChoice choice) => _target.CompiledFor(choice);
+
+    /// <summary>An aggregate target <c>(a, b) &lt;= …</c>, or null.</summary>
+    internal AggregateTarget? AggregateDestination => _target.Aggregate;
+
+    /// <summary>True for a VHDL-2008 selected variable assignment (<c>:=</c>).</summary>
+    internal bool IsVariableAssignment => _target.Operator == ":=";
+
     /// <summary>Resolves every choice once (literals, constants, enumeration literals, ranges).</summary>
     private void CompileChoices()
     {

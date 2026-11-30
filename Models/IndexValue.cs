@@ -58,6 +58,9 @@ public sealed class IndexValue
         return named is not null ? Of(named) : Of(text, scope);
     }
 
+    /// <summary>The compiled index expression, in expression mode (null when it did not compile).</summary>
+    internal Ir.IrExpr? Compiled => _expression;
+
     /// <summary>The literal value, when the index is fixed.</summary>
     public int? StaticValue => _literal;
 

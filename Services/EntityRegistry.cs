@@ -79,6 +79,18 @@ public class ComponentInstance
     /// </summary>
     public Dictionary<string, string> PortMap { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The port map's associations as written (<c>formal =&gt; actual</c> or a positional actual), in order.</summary>
+    public List<string> PortAssociations { get; } = [];
+
+    /// <summary>The generic map's associations as written, in order.</summary>
+    public List<string> GenericAssociations { get; } = [];
+
+    /// <summary>The architecture named in <c>entity lib.e(arch)</c>, or null.</summary>
+    public string? ArchitectureName { get; set; }
+
+    /// <summary>1-based line of the instantiation (0 when unknown).</summary>
+    public int SourceLine { get; set; }
+
     /// <summary>
     /// Gets or sets the resolved entity info (after lookup).
     /// </summary>

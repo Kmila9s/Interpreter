@@ -18,6 +18,9 @@ public abstract class CompiledChoice
     /// <param name="numeric">Compare as integers when both sides are numbers (expression selector).</param>
     public abstract bool Matches(string selector, bool matching, bool numeric);
 
+    /// <summary>This choice in the IR (v3.2.4 D): a value, an object read while simulating, or a range.</summary>
+    internal abstract Ir.Expressions.IrChoice View(Ir.IrScope scope);
+
     /// <summary>
     /// Resolves <paramref name="text"/>, one choice as written, against <paramref name="scope"/>:
     /// literal bits first, then an object in scope, then a package constant, else the text.
@@ -80,17 +83,23 @@ public abstract class CompiledChoice
     {
         public override bool Matches(string selector, bool matching, bool numeric) =>
             CaseChoice.Matches(value, selector, matching, numeric);
+
+        internal override Ir.Expressions.IrChoice View(Ir.IrScope scope) => new Ir.Expressions.IrChoiceValue(value);
     }
 
     private sealed class LiveChoice(Variable obj) : CompiledChoice
     {
         public override bool Matches(string selector, bool matching, bool numeric) =>
             CaseChoice.Matches(ValueText(obj), selector, matching, numeric);
+
+        internal override Ir.Expressions.IrChoice View(Ir.IrScope scope) => new Ir.Expressions.IrChoiceObject(scope.Resolve(obj), obj.Name);
     }
 
     private sealed class RangeChoice(long low, long high) : CompiledChoice
     {
         public override bool Matches(string selector, bool matching, bool numeric) =>
             HdlLiteral.TryParseInt(CaseChoice.Clean(selector), out long v) && v >= low && v <= high;
+
+        internal override Ir.Expressions.IrChoice View(Ir.IrScope scope) => new Ir.Expressions.IrChoiceRange(low, high);
     }
 }

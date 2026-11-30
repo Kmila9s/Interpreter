@@ -1,3 +1,5 @@
+using Interpreter.Ir.Expressions;
+using Interpreter.Ir.Vhdl;
 using Interpreter.Models;
 using Interpreter.Repositories;
 using Interpreter.Services.Execution;
@@ -32,6 +34,44 @@ public sealed class IrLoop : IrStatement
 
     /// <summary>A <c>while</c> loop's condition (null: never true, as before v3.2.3).</summary>
     public IrExpr? Condition { get; init; }
+
+    /// <summary>A <c>for</c> loop's parameter (null for while/plain loops).</summary>
+    public IrSignal? Parameter => Range?.LoopVar is { } v ? BoundScope.Resolve(v) : null;
+
+    /// <summary>A <c>for</c> loop's first bound (null for while/plain loops).</summary>
+    public IrNode? First => Range is null ? null : Range.StartExpression?.RootIn(BoundScope) ?? VhdlExpressionTree.Number(Range.RangeStart);
+
+    /// <summary>A <c>for</c> loop's last bound (null for while/plain loops).</summary>
+    public IrNode? Last => Range is null ? null : Range.EndExpression?.RootIn(BoundScope) ?? VhdlExpressionTree.Number(Range.RangeEnd);
+
+    /// <summary>True when a <c>for</c> loop counts up (<c>to</c>).</summary>
+    public bool Ascending => Range?.IsAscending ?? true;
+
+    /// <summary>
+    /// A <c>for</c> loop's range when both bounds were fixed when parsed (as <see cref="IrRange"/>:
+    /// first, last, downto); null when a bound reads an object (evaluated on entry) or for while/plain loops.
+    /// </summary>
+    public IrRange? StaticRange => Range is { StartExpression: null, EndExpression: null } r
+        ? new IrRange(r.RangeStart, r.RangeEnd, !r.IsAscending) : null;
+
+    /// <inheritdoc />
+    public override string Text => Kind switch
+    {
+        IrLoopKind.For => $"for {Range!.LoopVariableName} in {Range.StartExpression?.Text ?? Range.RangeStart.ToString(System.Globalization.CultureInfo.InvariantCulture)} {(Range.IsAscending ? "to" : "downto")} {Range.EndExpression?.Text ?? Range.RangeEnd.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
+        IrLoopKind.While => $"while {Condition?.Text}",
+        _ => "loop",
+    };
+
+    /// <inheritdoc />
+    public override T Accept<T>(IIrStatementVisitor<T> visitor) => visitor.Visit(this);
+
+    internal override IEnumerable<IReadOnlyList<IrStatement>> Blocks => [Body];
+
+    internal override IEnumerable<IrExpr> OwnExpressions =>
+        new[] { Condition, Range?.StartExpression, Range?.EndExpression }.OfType<IrExpr>();
+
+    internal override IEnumerable<IrNode> Nodes() =>
+        Kind == IrLoopKind.For ? [First!, Last!] : Condition is { } c ? [c.RootIn(BoundScope)] : [];
 
     internal override Flow Execute(Executor x)
     {

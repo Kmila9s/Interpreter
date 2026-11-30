@@ -1,0 +1,75 @@
+using Interpreter.Services;
+using Parser.Models;
+using static Parser.Models.Constants;
+
+namespace Interpreter.Ir.Vhdl;
+
+/// <summary>
+/// How a parsed VHDL object reads in the IR: its language-neutral type and its description as
+/// an <see cref="IrSignal"/>. One place for the design objects, subprogram parameters, loop
+/// parameters and expression operands (v3.2.4 D).
+/// </summary>
+internal static class VhdlTypes
+{
+    /// <summary>The IR description of <paramref name="v"/> as a <paramref name="kind"/> (its shape, never its value).</summary>
+    public static IrSignal SignalOf(Variable v, IrObjectKind kind, IrPortMode? mode = null) => new()
+    {
+        Name = v.Name,
+        Kind = kind,
+        PortMode = kind == IrObjectKind.Port ? ModeOf(v.PortType) : mode,
+        Type = KindOf(v),
+        Width = v.Size,
+        Range = v.HasDeclaredRange ? new IrRange(v.LeftBound!.Value, v.RightBound!.Value, v.IsDownto) : null,
+        Signed = TypeMarks.SignednessOf(v.TypeMark) == Signedness.Signed,
+        Layout = v.Layout,
+        EnumLiterals = v.EnumLiterals,
+        ElementWidth = v.ElementSize,
+        Length = v.ElementSize > 0 ? v.ArrayLength : 0,
+        StaticValue = kind is IrObjectKind.Constant or IrObjectKind.Generic ? v.Value?.ToString() : null,
+    };
+
+    /// <summary>The IR port mode of a VHDL port.</summary>
+    public static IrPortMode ModeOf(PortType mode) => mode switch
+    {
+        PortType.OUT => IrPortMode.Out,
+        PortType.INOUT => IrPortMode.InOut,
+        PortType.BUFFER => IrPortMode.Buffer,
+        _ => IrPortMode.In,
+    };
+
+    /// <summary>The direction of a subprogram formal.</summary>
+    public static IrPortMode ModeOf(Models.ParameterMode mode) => mode switch
+    {
+        Models.ParameterMode.Out => IrPortMode.Out,
+        Models.ParameterMode.InOut => IrPortMode.InOut,
+        _ => IrPortMode.In,
+    };
+
+    /// <summary>The class of a subprogram formal: a signal, else a constant (<c>in</c>) or a variable.</summary>
+    public static IrParameterClass ClassOf(Models.ParameterDefinition formal) =>
+        formal.IsSignal ? IrParameterClass.Signal
+        : formal.Mode == Models.ParameterMode.In ? IrParameterClass.Constant
+        : IrParameterClass.Variable;
+
+    /// <summary>The language-neutral type of <paramref name="v"/>.</summary>
+    public static IrTypeKind KindOf(Variable v)
+    {
+        if (v.EnumLiterals is not null || v.EnumTypeName is not null) return IrTypeKind.Enum;
+        if (v.Layout is not null) return IrTypeKind.Record;
+        if (v.ElementSize > 0 || v.ElementShape is not null) return IrTypeKind.Array;   // array of vectors/records (memories)
+        return KindOf(v.Type);
+    }
+
+    /// <summary>The language-neutral type of a VHDL data type.</summary>
+    public static IrTypeKind KindOf(DATATYPES type) => type switch
+    {
+        DATATYPES.STD_LOGIC => IrTypeKind.Logic,
+        DATATYPES.STD_LOGIC_VECTOR => IrTypeKind.LogicVector,
+        DATATYPES.BIT => IrTypeKind.Bit,
+        DATATYPES.BOOLEAN => IrTypeKind.Boolean,
+        DATATYPES.INTEGER or DATATYPES.NATURAL or DATATYPES.RANGE => IrTypeKind.Integer,
+        DATATYPES.CHARACTER => IrTypeKind.Character,
+        DATATYPES.STRING => IrTypeKind.String,
+        _ => IrTypeKind.Unknown,
+    };
+}

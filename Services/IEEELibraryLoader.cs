@@ -90,7 +90,7 @@ public sealed class IEEELibraryLoader
                         {
                             Name        = sym.Name,
                             PackageName = lib.LibraryName,
-                            IsPure      = sym.Kind == LibrarySymbolKind.Function
+                            IsFunction      = sym.Kind == LibrarySymbolKind.Function
                         });
                     }
                 }
@@ -145,7 +145,7 @@ public sealed class IEEELibraryLoader
             {
                 Name        = name,
                 PackageName = "std_logic_1164/numeric_std (fallback)",
-                IsPure      = true
+                IsFunction      = true
             });
         }
     }

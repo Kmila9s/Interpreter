@@ -98,7 +98,7 @@ internal sealed class ExpressionCompiler
         {
             bool prefix = result.Count == 0 || result[^1] is Operator { OperatorName: not ")" };
             if (prefix && item is Operator { OperatorName: "-" or "+" })
-                result.Add(new Variable($"Literal-{Interlocked.Increment(ref _literalCounter)}", "0", Constants.DATATYPES.INTEGER) { IsConstant = true });
+                result.Add(new SignZero($"Literal-{Interlocked.Increment(ref _literalCounter)}"));
             else if (prefix && item is Operator op && StdLogic.Binary(op.OperatorName) is not null && !op.OperatorName.StartsWith('?'))
             {
                 result.Add(new Operator(op.OperatorName).AsReduction());
@@ -476,8 +476,7 @@ internal sealed class ExpressionCompiler
         // 'ascending is a BOOLEAN attribute — type the result accordingly.
         if (attributeName == "ascending")
         {
-            var ascVar = new Variable(
-                $"Attribute-{signalName}'ascending",
+            var ascVar = new StaticAttributeValue(signalName, "ascending",
                 effDownto ? "false" : "true",
                 Constants.DATATYPES.BOOLEAN);
             ascVar.PortType = Constants.PortType.OUT;
@@ -493,8 +492,7 @@ internal sealed class ExpressionCompiler
             "right"  => effRight,
             _        => 0
         };
-        var resultVar = new Variable(
-            $"Attribute-{signalName}'{attributeName}",
+        var resultVar = new StaticAttributeValue(signalName, attributeName,
             attributeValue.ToString() ?? "0",
             Constants.DATATYPES.INTEGER);
         resultVar.PortType = Constants.PortType.OUT;
@@ -995,13 +993,8 @@ internal sealed class ExpressionCompiler
 
         // Return a stub variable representing an unresolved function result
         // (black-box / package-header / unknown-name path).
-        var resultVar = new Variable(
-            $"UserFunction-{functionName}",
-            "0",
-            Constants.DATATYPES.STD_LOGIC_VECTOR
-        );
+        var resultVar = new UnresolvedCallResult(functionName);
         resultVar.PortType = Constants.PortType.OUT;
-        resultVar.HasPlaceholderType = true; // black-box result: the real type is unknown
 
         return (true, resultVar);
     }

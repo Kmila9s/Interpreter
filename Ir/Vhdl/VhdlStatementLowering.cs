@@ -26,7 +26,7 @@ internal static class VhdlStatementLowering
         {
             SourceLine = cs.Branches.FirstOrDefault()?.ConditionLine ?? 0,
             Selection = cs,
-            Bodies = [.. cs.Branches.Select(b => Lower(b.Tasks))],
+            BranchBodies = [.. cs.Branches.Select(b => Lower(b.Tasks))],
         },
         ForLoopStructure f => new IrLoop { SourceLine = f.SourceLine, Kind = IrLoopKind.For, Label = f.LoopLabel, Range = f, Body = Lower(f.Tasks) },
         WhileLoopStructure w => new IrLoop { SourceLine = w.SourceLine, Kind = IrLoopKind.While, Label = w.LoopLabel, Condition = w.Condition, Body = Lower(w.Tasks) },

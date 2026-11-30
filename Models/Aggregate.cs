@@ -99,6 +99,36 @@ public sealed class Aggregate : IDeferredOperand
         return value;
     }
 
+    /// <summary>
+    /// This aggregate in the IR (v3.2.4 D): each association's choices and value, values read
+    /// through <paramref name="node"/> and run-time indices through <paramref name="index"/>.
+    /// A nested aggregate is described on its own shape (compiled now: only when asked, never
+    /// while simulating).
+    /// </summary>
+    internal Ir.Expressions.IrAggregate Describe(Func<Ir.IrExpr, Ir.Expressions.IrNode> node, Func<IndexValue, Ir.Expressions.IrNode> index)
+    {
+        var elements = _elements.Select(e => new Ir.Expressions.IrAggregateElement(
+            e.Choices?.Select(c => ChoiceView(c, index)).ToList(),
+            e.Literal is { } bits
+                ? new Ir.Expressions.IrConst(e.Text, bits, bits.Length == 1 ? Ir.IrTypeKind.Logic : Ir.IrTypeKind.LogicVector, bits.Length)
+                : e.NestedInner is { } inner ? Parse(inner, null, _scope).Describe(node, index)
+                : node(e.Value!))).ToList();
+        var type = _shape?.Layout is not null ? Ir.IrTypeKind.Record
+            : _shape is { ElementSize: > 0 } ? Ir.IrTypeKind.Array
+            : Ir.IrTypeKind.LogicVector;
+        return new Ir.Expressions.IrAggregate(elements, type, Width);
+    }
+
+    private static Ir.Expressions.IrChoice ChoiceView(Choice c, Func<IndexValue, Ir.Expressions.IrNode> index) => c switch
+    {
+        OthersChoice => Ir.Expressions.IrChoiceOthers.Instance,
+        NameChoice n => new Ir.Expressions.IrChoiceObject(null, n.Name),
+        IndexChoice { Left.StaticValue: int l, Right: null } => new Ir.Expressions.IrChoiceValue(l.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        IndexChoice { Left.StaticValue: int l, Right.StaticValue: int r } => new Ir.Expressions.IrChoiceRange(Math.Min(l, r), Math.Max(l, r)),
+        IndexChoice i => new Ir.Expressions.IrChoiceExpression(index(i.Left)),
+        _ => throw new InvalidOperationException($"internal: aggregate choice {c.GetType().Name} has no IR form"),
+    };
+
     /// <inheritdoc/>
     public IEnumerable<Variable>? Inputs => _elements.All(e => e.Literal is not null) ? [] : null;
 

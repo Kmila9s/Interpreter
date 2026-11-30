@@ -59,6 +59,15 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement, IAssignmen
     /// <summary>The target and each branch's assignment.</summary>
     private readonly BranchTarget<ConditionalBranch> _target;
 
+    /// <summary>The compiled assignment of <paramref name="branch"/>, or null when it did not compile.</summary>
+    internal Operation? AssignmentOf(ConditionalBranch branch) => _target.CompiledFor(branch);
+
+    /// <summary>An aggregate target <c>(a, b) &lt;= …</c>, or null.</summary>
+    internal AggregateTarget? AggregateDestination => _target.Aggregate;
+
+    /// <summary>True for a VHDL-2008 conditional variable assignment (<c>:=</c>).</summary>
+    internal bool IsVariableAssignment => _target.Operator == ":=";
+
     /// <summary>
     /// Gets the target signal name.
     /// </summary>

@@ -71,6 +71,37 @@ public sealed class IrExpr
         _ => true,
     };
 
+    /// <summary>
+    /// The scope its operands resolve in (the design or subprogram it belongs to), set when the
+    /// design is described; the first binding wins (a subprogram body is shared by its callers).
+    /// </summary>
+    internal IrScope? Scope { get; private set; }
+
+    private Expressions.IrNode? _root;
+
+    /// <summary>Binds the expression to <paramref name="scope"/> unless it is bound already.</summary>
+    internal void BindScope(IrScope scope) => Scope ??= scope;
+
+    /// <summary>
+    /// The expression as a tree (v3.2.4 D), built the first time it is asked for: synthesis,
+    /// resources and flow diagrams read it; the simulation never builds it.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The expression was not reached through a described design or subprogram.</exception>
+    public Expressions.IrNode Root => _root ??= Scope is { } scope
+        ? Vhdl.VhdlExpressionTree.Build(this, scope)
+        : throw new InvalidOperationException(
+            $"internal: the expression \"{Text}\" (line {SourceLine}) is not bound to a design scope; only the expressions of an IrDesign or IrSubprogram can be described");
+
+    /// <summary><see cref="Root"/>, binding the expression to <paramref name="scope"/> first when it is not bound.</summary>
+    internal Expressions.IrNode RootIn(IrScope scope)
+    {
+        BindScope(scope);
+        return Root;
+    }
+
+    /// <summary>True once <see cref="Root"/> was built (tests check the simulation never builds it).</summary>
+    internal bool HasRoot => _root is not null;
+
     /// <summary>The current value.</summary>
     public object Evaluate() => EvaluateResult().Value!;
 
@@ -140,15 +171,7 @@ public sealed class IrExpr
                 variables.Push(nested.EvaluateResult());
             }
             else if(item is Operator op){
-                // Only treat as unary NOT if it's actually a logic operation with NOT precedence
-                // v0.13.0 Fix: Added type check to prevent ** (power) operator from being treated as NOT
-                // Issue: PrecedencesArithOperators.UNARY has value 0, same as PrecedencesLogicOperators.NOT
-                // Without type check, (int)PrecedencesArithOperators.UNARY == (int)PrecedencesLogicOperators.NOT
-                bool isUnaryNot = op.OperatorType == Constants.OperatorType.LOGIC_OPERATION &&
-                                  op.Precedence is Models.PrecedencesLogicOperators &&
-                                  (Models.PrecedencesLogicOperators)op.Precedence == Models.PrecedencesLogicOperators.NOT;
-
-                if(isUnaryNot){
+                if(op.IsUnary){
                     var value = variables.Pop();
                     variables.Push(Shaped(new("Temp", op.Execute(value), value.Type), value.TypeMark));
                 } else {

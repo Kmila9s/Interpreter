@@ -2107,7 +2107,7 @@ public class VariableSyntetizer : ISControl
                 Body = bodyTokens,
                 SourceFile = _sourceFile,
                 LocalVariables = localVariables,
-                IsPure = true,
+                IsFunction = true,
             };
             FunctionRegistry.Instance.Register(def);
             PackageRegistry.Instance.RegisterFunction(def, "global");
@@ -2342,7 +2342,7 @@ public class VariableSyntetizer : ISControl
                 Body = bodyTokens,
                 SourceFile = _sourceFile,
                 LocalVariables = localVariables,
-                IsPure = false,   // procedures may have side effects
+                IsFunction = false,   // procedures may have side effects
             });
         }
 

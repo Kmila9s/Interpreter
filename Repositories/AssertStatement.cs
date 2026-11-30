@@ -49,6 +49,9 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
     /// <summary>The compiled condition; null when it is empty or does not compile.</summary>
     private Ir.IrExpr? _condition;
 
+    /// <summary>The compiled condition (null when it did not compile).</summary>
+    internal Ir.IrExpr? Condition => _condition;
+
     /// <summary>Tokens of the optional <c>report</c> expression (empty when absent).</summary>
     private readonly List<string> _reportTokens = new();
 

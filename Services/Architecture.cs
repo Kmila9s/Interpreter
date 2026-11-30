@@ -60,6 +60,9 @@ public class Architecture
     /// </summary>
     public List<object> Tasks { get; private set; } = new();
 
+    /// <summary>The component and entity instantiations of the body, in source order (v3.2.4 D).</summary>
+    public List<ComponentInstance> Instances { get; } = [];
+
     /// <summary>
     /// Gets the registry of custom type definitions for this architecture.
     /// </summary>
@@ -396,6 +399,7 @@ public class Architecture
                                     var entityInstance = ParseComponentInstantiation(label);
                                     if (entityInstance != null)
                                     {
+                                        Instances.Add(entityInstance);
                                         EntityRegistry.Instance.RegisterComponentInstance(EntityName, entityInstance);
                                     }
                                 }
@@ -434,6 +438,7 @@ public class Architecture
                             var instance = ParseComponentInstantiation(label);
                             if (instance != null)
                             {
+                                Instances.Add(instance);
                                 EntityRegistry.Instance.RegisterComponentInstance(EntityName, instance);
                             }
                         }
@@ -781,7 +786,7 @@ public class Architecture
     /// </summary>
     private ComponentInstance? ParseComponentInstantiation(string instanceLabel)
     {
-        var instance = new ComponentInstance { InstanceName = instanceLabel };
+        var instance = new ComponentInstance { InstanceName = instanceLabel, SourceLine = _streamer.Current?.SourceLine ?? 0 };
 
         // `component c` names the component as a bare `c` does (G24).
         if (_streamer.Current?.Value?.ToLower() == "component") _streamer.MoveNext();
@@ -819,7 +824,8 @@ public class Architecture
             if (_streamer.Current?.Value == "(")
             {
                 _streamer.MoveNext(); // consume '('
-                // Skip architecture name
+                // The architecture name (`entity work.e(rtl)`)
+                instance.ArchitectureName = _streamer.Current?.Value;
                 while (_streamer.Current != null && _streamer.Current.Value != ")")
                 {
                     _streamer.MoveNext();
@@ -869,10 +875,24 @@ public class Architecture
     /// <summary>
     /// Parses a generic map: ( GenericName => Value, ... )
     /// </summary>
+    /// <summary>The associations between the <c>(</c> at <paramref name="open"/> and the stream's position (after the closing <c>)</c>), as written.</summary>
+    private List<string> AssociationsFrom(int open)
+    {
+        string inner = string.Join(" ", _streamer.Slice(open + 1, _streamer.Position - 1).Select(t => t.Value));
+        return [.. VhdlText.TopLevelSplit(inner, ",").Select(a => a.Trim()).Where(a => a.Length > 0)];
+    }
+
     private void ParseGenericMap(ComponentInstance instance)
     {
         if (_streamer.Current?.Value != "(")
             return;
+        int open = _streamer.Position;
+        try { ParseGenericMapCore(instance); }
+        finally { instance.GenericAssociations.AddRange(AssociationsFrom(open)); }
+    }
+
+    private void ParseGenericMapCore(ComponentInstance instance)
+    {
 
         _streamer.MoveNext(); // consume '('
 
@@ -939,6 +959,13 @@ public class Architecture
     {
         if (_streamer.Current?.Value != "(")
             return;
+        int open = _streamer.Position;
+        try { ParsePortMapCore(instance); }
+        finally { instance.PortAssociations.AddRange(AssociationsFrom(open)); }
+    }
+
+    private void ParsePortMapCore(ComponentInstance instance)
+    {
 
         _streamer.MoveNext(); // consume '('
 

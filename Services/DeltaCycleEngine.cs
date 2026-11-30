@@ -379,6 +379,9 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     public void Initialize(IrDesign design)
     {
+        if (!design.HasBody)
+            throw new InvalidOperationException(
+                $"design '{design.Name}' has no architecture: nothing to simulate (add an architecture, or simulate a unit that has one)");
         _store = design.Store;
         SignalAttributeHandler.Instance.Attach(_store);
 

@@ -106,6 +106,9 @@ public class CaseStructure : ISControl
     /// </summary>
     public Variable? Selector => _selector;
 
+    /// <summary>The compiled selector expression when the selector is not a plain object (or its slice), else null.</summary>
+    internal Ir.IrExpr? CompiledSelectorExpression => _selectorExpression;
+
     /// <summary>
     /// The full selector expression text (see <see cref="_selectorExpr"/>).
     /// </summary>

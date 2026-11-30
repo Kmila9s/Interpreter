@@ -47,6 +47,15 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
         }
     }
 
+    /// <summary>
+    /// True when the operator takes one operand: <c>not</c>, <c>abs</c>, <c>??</c> and the
+    /// VHDL-2008 reductions (<c>and v</c>). The one arity rule, shared by the evaluator
+    /// (<see cref="Ir.IrExpr"/>) and the descriptive expression tree (v3.2.4 D).
+    /// </summary>
+    public bool IsUnary =>
+        OperatorType == OperatorType.LOGIC_OPERATION &&
+        Precedence is PrecedencesLogicOperators p && p == PrecedencesLogicOperators.NOT;
+
     /// <summary>True for a logical operator used as a VHDL-2008 unary reduction (<c>and v</c>).</summary>
     public bool IsReduction { get; private set; }
 
@@ -212,7 +221,7 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
     /// <param name="variable">The variable.</param>
     /// <returns>The result of the operation.</returns>
     public object Execute(Variable variable) =>
-        (PrecedencesLogicOperators)Precedence == PrecedencesLogicOperators.NOT ?
+        IsUnary ?
             SolveLogicOperation(variable) :
             new NotImplementedException();
 

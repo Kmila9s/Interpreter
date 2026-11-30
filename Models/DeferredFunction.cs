@@ -60,6 +60,9 @@ public class DeferredFunction
     // The arguments with every name already resolved to its object (else kept as text).
     private readonly object[] _arguments;
 
+    /// <summary>The arguments with every name resolved to its object (else kept as text): what the IR describes.</summary>
+    internal IReadOnlyList<object> ResolvedArguments => _arguments;
+
     /// <summary>
     /// Evaluates the function and returns the result as a Variable.
     /// </summary>

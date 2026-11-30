@@ -1,3 +1,4 @@
+using Interpreter.Ir.Expressions;
 using Interpreter.Models;
 using Interpreter.Services.Execution;
 
@@ -14,6 +15,17 @@ public sealed class IrLoopControl : IrStatement
 
     /// <summary>The <c>when</c> condition, or null.</summary>
     public IrExpr? Condition { get; init; }
+
+    /// <inheritdoc />
+    public override string Text =>
+        (IsExit ? "exit" : "next") + (Label is null ? "" : " " + Label) + (Condition is null ? "" : " when " + Condition.Text);
+
+    /// <inheritdoc />
+    public override T Accept<T>(IIrStatementVisitor<T> visitor) => visitor.Visit(this);
+
+    internal override IEnumerable<IrExpr> OwnExpressions => Condition is null ? [] : [Condition];
+
+    internal override IEnumerable<IrNode> Nodes() => OwnExpressions.Select(e => e.RootIn(BoundScope));
 
     internal override Flow Execute(Executor x)
     {

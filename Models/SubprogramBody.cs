@@ -85,7 +85,7 @@ public sealed class SubprogramBody
             throw;
         }
         body.Statements = Ir.Vhdl.VhdlStatementLowering.Lower(body.Tasks);
-        body.Loops = [.. LoopParameters(body.Tasks)];
+        body.Loops = [.. Ir.IrWalk.Descendants(body.Statements).OfType<Ir.IrLoop>().Select(l => l.Range?.LoopVar).OfType<Variable>()];
         body.SlotArray = [.. formals, .. locals, .. body.Loops];
         return body;
     }
@@ -122,22 +122,40 @@ public sealed class SubprogramBody
         return copy;
     }
 
-    private static IEnumerable<Variable> LoopParameters(IEnumerable<object> tasks)
+    private Ir.IrSubprogram? _view;
+
+    /// <summary>
+    /// This body in the IR (v3.2.4 D): its formals, locals and loop parameters described in a
+    /// scope of its own whose parent is <paramref name="caller"/> (the first caller's: a body is
+    /// shared by its callers). Built once, on demand; binds the statements, builds no trees.
+    /// </summary>
+    internal Ir.IrSubprogram View(Ir.IrScope caller)
     {
-        foreach (var task in tasks)
+        if (_view is not null) return _view;
+        var scope = new Ir.IrScope(caller);
+        var parameters = Definition.Parameters;
+        var formals = _formals.Select((f, i) =>
         {
-            var (loop, nested) = task switch
-            {
-                ForLoopStructure f => (f.LoopVar, f.Tasks),
-                WhileLoopStructure w => (null, w.Tasks),
-                SimpleLoopStructure s => (null, s.Tasks),
-                IfStructure i => (null, i.Branches.SelectMany(b => b.Tasks).ToList()),
-                CaseStructure c => (null, c.Branches.SelectMany(b => b.Tasks).ToList()),
-                _ => ((Variable?)null, (List<object>?)null),
-            };
-            if (loop is not null) yield return loop;
-            if (nested is not null)
-                foreach (var inner in LoopParameters(nested)) yield return inner;
-        }
+            var mode = Ir.Vhdl.VhdlTypes.ModeOf(parameters[i].Mode);
+            return new Ir.IrParameter(scope.Declare(f, v => Ir.Vhdl.VhdlTypes.SignalOf(v, Ir.IrObjectKind.Parameter, mode)),
+                mode, Ir.Vhdl.VhdlTypes.ClassOf(parameters[i]));
+        }).ToList();
+        var locals = Locals.Select(l => scope.Declare(l, v => Ir.Vhdl.VhdlTypes.SignalOf(v, v.IsConstant ? Ir.IrObjectKind.Constant : Ir.IrObjectKind.Variable))).ToList();
+        var loops = Loops.Select(l => scope.Declare(l, v => Ir.Vhdl.VhdlTypes.SignalOf(v, Ir.IrObjectKind.LoopParameter))).ToList();
+        Ir.IrBind.Body(Statements, scope);
+        return _view = new Ir.IrSubprogram
+        {
+            Name = Definition.Name,
+            IsFunction = Definition.IsFunction,
+            SourceFile = Definition.SourceFile,
+            Parameters = formals,
+            Locals = locals,
+            LoopParameters = loops,
+            Body = Statements,
+            ReturnType = Definition.IsFunction ? Ir.Vhdl.VhdlTypes.KindOf(Definition.ReturnType) : Ir.IrTypeKind.Unknown,
+            ReturnWidth = Definition.IsFunction ? Definition.ReturnTypeSize : 0,
+            Scope = scope,
+        };
     }
+
 }

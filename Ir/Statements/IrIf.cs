@@ -1,3 +1,4 @@
+using Interpreter.Ir.Expressions;
 using Interpreter.Models;
 using Interpreter.Services.Execution;
 
@@ -15,6 +16,18 @@ public sealed class IrIf : IrStatement
 {
     /// <summary>The branches, in order.</summary>
     public required IReadOnlyList<IrBranch> Branches { get; init; }
+
+    /// <inheritdoc />
+    public override string Text => $"if {Branches.FirstOrDefault()?.Condition?.Text}";
+
+    /// <inheritdoc />
+    public override T Accept<T>(IIrStatementVisitor<T> visitor) => visitor.Visit(this);
+
+    internal override IEnumerable<IReadOnlyList<IrStatement>> Blocks => Branches.Select(b => b.Body);
+
+    internal override IEnumerable<IrExpr> OwnExpressions => Branches.Select(b => b.Condition).OfType<IrExpr>();
+
+    internal override IEnumerable<IrNode> Nodes() => OwnExpressions.Select(e => e.RootIn(BoundScope));
 
     internal override Flow Execute(Executor x)
     {

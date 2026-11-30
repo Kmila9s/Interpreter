@@ -15,22 +15,50 @@ namespace Interpreter.Ir.Vhdl;
 /// </summary>
 public static class VhdlDesignAdapter
 {
-    /// <summary>The IR of <paramref name="entity"/>, whose elaborated lines come from <paramref name="lineMap"/>.</summary>
-    /// <exception cref="InvalidOperationException">The entity has no architecture.</exception>
+    // One description per design unit: every reader (the engine, the stimulus builder, synthesis,
+    // the flow diagrams) shares it, so expressions bind to one scope (v3.2.4 D).
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Entity, IrDesign> Described = new();
+
+    /// <summary>
+    /// The IR of <paramref name="entity"/>, whose elaborated lines come from <paramref name="lineMap"/>;
+    /// lowered once per unit. An entity without an architecture lowers to its interface
+    /// (<see cref="IrDesign.HasBody"/> false).
+    /// </summary>
     public static IrDesign From(Entity entity, ElaborationLineMap? lineMap = null)
     {
-        var arch = entity.Architecture
-            ?? throw new InvalidOperationException($"Entity '{entity.Name}' has no architecture.");
+        var design = Described.GetValue(entity, e => Lower(e, lineMap));
+        if (!ReferenceEquals(design.LineMap, lineMap))
+            throw new InvalidOperationException(
+                $"internal: design '{entity.Name}' was already described with another elaboration line map (a unit belongs to one parse)");
+        return design;
+    }
+
+    private static IrDesign Lower(Entity entity, ElaborationLineMap? lineMap)
+    {
+        var arch = entity.Architecture;
         var cells = new Dictionary<IrSignal, Variable>();
+        var scope = new IrScope();
         IrSignal Lower(Variable v, IrObjectKind kind)
         {
-            var signal = SignalOf(v, kind);
+            var signal = VhdlTypes.SignalOf(v, kind);
             cells[signal] = v;
+            scope.Bind(v, signal);
             return signal;
         }
 
         var ports = entity.Ports.Where(p => p is not null).Select(p => Lower(p, IrObjectKind.Port)).ToList();
         var generics = entity.Generics.Where(g => g is not null).Select(g => Lower(g, IrObjectKind.Generic)).ToList();
+        if (arch is null)
+            return new IrDesign
+            {
+                Name = entity.Name,
+                Ports = ports,
+                Generics = generics,
+                LineMap = lineMap,
+                Store = new SignalStore(cells, ports, ports),
+                Scope = scope,
+                HasBody = false,
+            };
         var signals = arch.Signals.Select(s => Lower(s, s.IsConstant ? IrObjectKind.Constant : IrObjectKind.Signal)).ToList();
 
         var store = new SignalStore(cells, ports, ports.Concat(signals));
@@ -44,6 +72,8 @@ public static class VhdlDesignAdapter
         var processes = GenerateBlock.Flatten(arch.Tasks)
             .Select(task => ProcessOf(task, objectCells, Named, Lower))
             .ToList();
+        foreach (var process in processes) IrBind.Body(process.Body, scope);
+        HashSet<Variable> visible = [.. objectCells, .. generics.Select(g => cells[g])];
 
         return new IrDesign
         {
@@ -54,6 +84,9 @@ public static class VhdlDesignAdapter
             Processes = processes,
             LineMap = lineMap,
             Store = store,
+            Scope = scope,
+            BodyName = arch.Name,
+            Instances = [.. arch.Instances.Select(i => new IrInstance(i, scope, visible))],
         };
     }
 
@@ -91,45 +124,5 @@ public static class VhdlDesignAdapter
                 // A concurrent control structure that is not a statement with a read set runs every delta.
                 return new IrProcess { Origin = IrProcessOrigin.Equivalent, SensitivityKind = IrSensitivityKind.EveryDelta, Body = VhdlStatementLowering.Lower([task]) };
         }
-    }
-
-    /// <summary>The IR description of <paramref name="v"/> (its shape, never its value).</summary>
-    private static IrSignal SignalOf(Variable v, IrObjectKind kind) => new()
-    {
-        Name = v.Name,
-        Kind = kind,
-        PortMode = kind == IrObjectKind.Port ? ModeOf(v.PortType) : null,
-        Type = TypeOf(v),
-        Width = v.Size,
-        Range = v.HasDeclaredRange ? new IrRange(v.LeftBound!.Value, v.RightBound!.Value, v.IsDownto) : null,
-        Signed = TypeMarks.SignednessOf(v.TypeMark) == Signedness.Signed,
-        Layout = v.Layout,
-        EnumLiterals = v.EnumLiterals,
-    };
-
-    private static IrPortMode ModeOf(PortType mode) => mode switch
-    {
-        PortType.OUT => IrPortMode.Out,
-        PortType.INOUT => IrPortMode.InOut,
-        PortType.BUFFER => IrPortMode.Buffer,
-        _ => IrPortMode.In,
-    };
-
-    private static IrTypeKind TypeOf(Variable v)
-    {
-        if (v.EnumLiterals is not null || v.EnumTypeName is not null) return IrTypeKind.Enum;
-        if (v.Layout is not null) return IrTypeKind.Record;
-        if (v.ElementSize > 0 || v.ElementShape is not null) return IrTypeKind.Array;   // array of vectors/records (memories)
-        return v.Type switch
-        {
-            DATATYPES.STD_LOGIC => IrTypeKind.Logic,
-            DATATYPES.STD_LOGIC_VECTOR => IrTypeKind.LogicVector,
-            DATATYPES.BIT => IrTypeKind.Bit,
-            DATATYPES.BOOLEAN => IrTypeKind.Boolean,
-            DATATYPES.INTEGER or DATATYPES.NATURAL or DATATYPES.RANGE => IrTypeKind.Integer,
-            DATATYPES.CHARACTER => IrTypeKind.Character,
-            DATATYPES.STRING => IrTypeKind.String,
-            _ => IrTypeKind.Unknown,
-        };
     }
 }
