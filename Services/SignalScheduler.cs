@@ -201,27 +201,52 @@ public class SignalScheduler
     /// to cover the part written. A second driver of an unresolved type is the
     /// «several sources for unresolved signal» error of GHDL's elaboration.
     /// </summary>
+    private static SimulationRuntimeException SeveralSources(SignalDrivers signal, int line) =>
+        new($"several sources for unresolved signal \"{signal.Signal.Name}\"", line);
+
+    // True when another driver of the signal already drives an element of span.
+    private static bool OverlapsAnother(SignalDrivers signal, Driver driver, (int Start, int Width) span)
+    {
+        foreach (var d in signal.Drivers)
+        {
+            if (ReferenceEquals(d, driver)) continue;
+            if (d.Covers is not { } c) return true;
+            for (int i = span.Start; i < span.Start + span.Width && i < c.Length; i++)
+                if (c[i]) return true;
+        }
+        return false;
+    }
+
     private static Driver DriverOf(SignalDrivers signal, object owner, (int Start, int Width)? span, bool wholeDriver, int line)
     {
         Driver? driver = null;
         foreach (var d in signal.Drivers)
             if (ReferenceEquals(d.Owner, owner)) { driver = d; break; }
+        // Drivers are per scalar subelement (LRM 14.7.2): processes may drive disjoint elements of an
+        // unresolved signal (`y(i)` in each copy of a for-generate, G130); two drivers of one element are the error.
+        bool resolved = TypeMarks.IsResolved(signal.Signal);
         if (driver is null)
         {
-            if (signal.Drivers.Count > 0 && !TypeMarks.IsResolved(signal.Signal))
-                throw new SimulationRuntimeException($"several sources for unresolved signal \"{signal.Signal.Name}\"", line);
+            bool partial = span is not null && !wholeDriver;
+            if (!resolved && signal.Drivers.Count > 0 && (!partial || signal.Drivers.Exists(d => d.Covers is null)))
+                throw SeveralSources(signal, line);
             driver = new Driver { Owner = owner, Value = signal.Initial };
-            if (span is { } s && !wholeDriver) driver.Covers = new bool[Width(signal.Signal)];
+            if (partial) driver.Covers = new bool[Width(signal.Signal)];
             signal.Drivers.Add(driver);
         }
         if (driver.Covers is { } covers)
         {
             if (span is { } s && !wholeDriver)
             {
+                if (!resolved && signal.Drivers.Count > 1 && OverlapsAnother(signal, driver, s)) throw SeveralSources(signal, line);
                 for (int i = s.Start; i < s.Start + s.Width && i < covers.Length; i++) covers[i] = true;
                 if (Array.TrueForAll(covers, c => c)) driver.Covers = null;   // every element: the fast path
             }
-            else driver.Covers = null;
+            else
+            {
+                if (!resolved && signal.Drivers.Count > 1) throw SeveralSources(signal, line);
+                driver.Covers = null;
+            }
         }
         return driver;
     }
