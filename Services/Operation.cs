@@ -52,6 +52,9 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
 
     private string _rawData = string.Empty;
 
+    // The target and the value as written, split once at the assignment operator.
+    private readonly string _lhs, _rhs;
+
     /// <summary>
     /// Gets the raw data string of the operation for debugging.
     /// </summary>
@@ -127,7 +130,12 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
     /// <param name="RawData">The raw data of the operation.</param>
     /// <param name="Variables">The variables of the operation.</param>
     /// <param name="sourceLine">Optional 1-based source line; 0 = unknown.</param>
-    public Operation(string RawData, HashSet<Variable> Variables, int sourceLine = 0, bool isAssignmentStatement = false)
+    /// <param name="validate">
+    /// Check the assignment as GHDL does at analysis (no write to an input port, type and width of
+    /// the target): the statement readers pass true; a branch built while running
+    /// (<see cref="Repositories.BranchTarget{T}"/>) and tests that build an operation by hand do not.
+    /// </param>
+    public Operation(string RawData, HashSet<Variable> Variables, int sourceLine = 0, bool validate = false)
     {
         SourceLine = sourceLine;
         this.Variables = Variables;
@@ -139,6 +147,8 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
         var (lhs, assignOp, rhs) = SplitAssignment(RawData) ?? throw new ArgumentException(
             $"internal: '{RawData}' (line {sourceLine}) is not an assignment; an Operation needs a target " +
             "(a condition or a value is compiled by ExpressionCompiler)", nameof(RawData));
+        _lhs = lhs;
+        _rhs = rhs;
         IsVariableAssignment = assignOp == ":=";
         AggregateTarget = AggregateTarget.TryParse(lhs, this.Variables, SourceLine);
         Target = AggregateTarget is null ? AssignmentTarget.Resolve(lhs, this.Variables) : null;
@@ -156,11 +166,8 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
                 _laterElements = [.. Waveform.Elements.Skip(1).Select(e => ExpressionCompiler.Compile(e.Value, this.Variables, SourceLine))];
         }
         // v1.18.0 (P4/C8): a signal assignment whose target is an input port is
-        // illegal — GHDL: `port "X" can't be assigned`. Gated on
-        // isAssignmentStatement (set only by the concurrent/process assignment
-        // statement parsers) because the ctor also splits a comparison like
-        // `if din <= x` on `<=`, and `din` may legitimately be an input port read.
-        if (isAssignmentStatement)
+        // illegal — GHDL: `port "X" can't be assigned`.
+        if (validate)
         {
             foreach (var written in WrittenObjects)
                 if (written is { IsPort: true, PortType: Constants.PortType.IN })
@@ -172,9 +179,8 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
             shape: AggregateTarget is not null ? null : Target?.Path.StaticShape ?? Result);
         Expr = compiler.Compile();
 
-        // v1.19.0 (P4/C4+C5): type/width validation for a single-atom assignment
-        // (gated like C8 so comparisons are never mistaken for assignments).
-        if (isAssignmentStatement)
+        // v1.19.0 (P4/C4+C5): type/width validation of the target.
+        if (validate)
         {
             if (AggregateTarget is null)
             {
@@ -265,11 +271,10 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
     
 
     /// <inheritdoc/>
-    public IEnumerable<string> ReadTexts => [TargetSelectors(AssignmentSides(_rawData).Lhs), RawRhs];
+    public IEnumerable<string> ReadTexts => [TargetSelectors(_lhs), _rhs];
 
-    /// <summary>The text before and after the assignment operator (<c>&lt;=</c>, else <c>:=</c>); empty sides when there is none.</summary>
-    internal static (string Lhs, string Rhs) AssignmentSides(string statement) =>
-        SplitAssignment(statement) is { } sides ? (sides.Lhs, sides.Rhs) : (string.Empty, string.Empty);
+    /// <summary>The target as written (the text before the assignment operator).</summary>
+    internal string TargetText => _lhs;
 
     /// <summary>
     /// The target, operator and value of an assignment, split at its first <c>&lt;=</c> or
@@ -297,8 +302,8 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
         return lhs[end..];
     }
 
-    /// <summary>The assignment's right-hand side as written (empty when there is no <c>&lt;=</c>/<c>:=</c>).</summary>
-    private string RawRhs => AssignmentSides(_rawData).Rhs;
+    /// <summary>The assignment's right-hand side as written (waveform included), split once by the constructor.</summary>
+    private string RawRhs => _rhs;
 
 
     /// <summary>

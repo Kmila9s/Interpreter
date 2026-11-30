@@ -92,7 +92,7 @@ public sealed class IrAssign(IAssignment assignment) : IrStatement
     /// <summary>The target as written (<c>y</c>, <c>q(3)</c>, <c>(a, b)</c>).</summary>
     public string TargetText => Assignment switch
     {
-        Operation op => Operation.AssignmentSides(op.RawData).Lhs.Trim(),
+        Operation op => op.TargetText,
         ConditionalAssignment c => c.TargetName,
         SelectedAssignment s => s.TargetName,
         _ => string.Empty,

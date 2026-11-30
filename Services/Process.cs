@@ -44,20 +44,11 @@ public partial class Process : ISControl
     /// </summary>
     public string? Label { get; init; }
 
-    /// <summary>
-    /// F-G-13 MVP: true when this process's body contains any
-    /// <see cref="Interpreter.Repositories.WaitForStatement"/>. Set during
-    /// <see cref="SyntetizeBehaviour(CancellationToken)"/>. Its IR form is then wait-driven
-    /// (<see cref="Ir.IrSensitivityKind.Wait"/>) instead of sensitivity-driven.
-    /// </summary>
     /// <summary>The statements in the IR, lowered once when the process is read (v3.2.4 E).</summary>
     internal IReadOnlyList<Ir.IrStatement> Statements { get; private set; } = [];
 
     /// <summary>The first wait the body reaches, directly or through calls (LRM rules, v3.2.4 E); null when it never waits.</summary>
     internal Ir.Vhdl.WaitSite? FirstWait { get; private set; }
-
-    /// <summary>True when the process was written with a sensitivity list (also <c>process (all)</c>).</summary>
-    internal bool HasSensitivityList => _hasSensitivityList;
 
     /// <summary>
     /// R3: a written process with neither a sensitivity list nor a wait never suspends (GHDL warns
@@ -108,9 +99,8 @@ public partial class Process : ISControl
         process.Tasks.Add(statement);
         process.SensitiveList.UnionWith(ImplicitSensitivity.SignalsIn(reads, scope));
         process.IsEquivalent = true;
-        process.Statements = Ir.Vhdl.VhdlStatementLowering.Lower(process.Tasks);
+        process.Describe();
         process.SourceLine = process.Statements.FirstOrDefault()?.SourceLine ?? 0;
-        process.FirstWait = Ir.Vhdl.VhdlWaitRules.FirstWait(process.Statements);
         return process;
     }
 
@@ -151,22 +141,21 @@ public partial class Process : ISControl
 
         progress.ReportPhase(0.7f, "Synthesizing process behavior", ProcessingPhase.ParsingProcess);
         SyntetizeBehaviour(cancellationToken);
-        Statements = Ir.Vhdl.VhdlStatementLowering.Lower(Tasks);
-        FirstWait = Ir.Vhdl.VhdlWaitRules.FirstWait(Statements);
+        Describe();
         // R1 (LRM 11.3, G118): a process with a sensitivity list cannot wait, nor call a procedure that does.
         if (_hasSensitivityList && FirstWait is { } site)
             throw Ir.Vhdl.VhdlWaitRules.SensitizedProcessWaits(site);
         progress.ReportPhase(1f, $"Process complete ({Tasks.Count} tasks)", ProcessingPhase.ParsingProcess);
     }
 
-    /// <summary>
-    /// F-G-13d: recursively walk a task list looking for any
-    /// <see cref="Interpreter.Repositories.WaitForStatement"/> anchored
-    /// inside an if / case / loop body. Used to promote a process to
-    /// wait-driven when top-level SyntetizeBehaviour didn't see a bare
-    /// `wait` keyword. Cheap because process task lists rarely exceed
-    /// a few dozen items and nesting depth is small.
-    /// </summary>
+    /// <summary>Lowers the body to the IR once and finds its first wait (<see cref="Statements"/>, <see cref="FirstWait"/>).</summary>
+    private void Describe()
+    {
+        Statements = Ir.Vhdl.VhdlStatementLowering.Lower(Tasks);
+        FirstWait = Ir.Vhdl.VhdlWaitRules.FirstWait(Statements);
+    }
+
+    /// <summary>Reads the optional sensitivity list after <c>process</c> (<c>(a, b)</c> or <c>(all)</c>).</summary>
     private void SyntentizeSensitiveList()
     {
         _streamer.Expect(KEYWORDS);

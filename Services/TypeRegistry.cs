@@ -139,12 +139,6 @@ public class TypeRegistry
         _types.Values.Where(t => t.Kind == TypeKind.Enumeration);
 
     /// <summary>
-    /// Gets all array types.
-    /// </summary>
-    public IEnumerable<TypeDefinition> GetArrayTypes() =>
-        _types.Values.Where(t => t.Kind == TypeKind.Array);
-
-    /// <summary>
     /// Gets a summary of all registered types.
     /// </summary>
     public string GetSummary()

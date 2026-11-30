@@ -67,18 +67,6 @@ public class ComponentInstance
     /// </summary>
     public string LibraryName { get; set; } = "work";
 
-    /// <summary>
-    /// Gets or sets the generic map associations.
-    /// Key is the generic parameter name, Value is the actual value/expression.
-    /// </summary>
-    public Dictionary<string, object> GenericMap { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// Gets or sets the port map associations.
-    /// Key is the port name, Value is the connected signal name or expression.
-    /// </summary>
-    public Dictionary<string, string> PortMap { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-
     /// <summary>The port map's associations as written (<c>formal =&gt; actual</c> or a positional actual), in order.</summary>
     public List<string> PortAssociations { get; } = [];
 

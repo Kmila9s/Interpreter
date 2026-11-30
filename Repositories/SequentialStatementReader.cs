@@ -197,7 +197,7 @@ public sealed class SequentialStatementReader
             return ConditionalAssignment.TryParse(st.Text, Scope, line)
                 ?? throw new ParserException("malformed conditional assignment", first);
         }
-        return new Operation(st.Text, Scope, sourceLine: line, isAssignmentStatement: true);
+        return new Operation(st.Text, Scope, sourceLine: line, validate: true);
     }
 
     /// <summary>

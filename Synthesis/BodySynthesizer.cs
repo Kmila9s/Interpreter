@@ -309,11 +309,12 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     /// </summary>
     public void Merge(IReadOnlyList<Net> conditions, IReadOnlyList<Dictionary<DriveKey, Net>> branches, Dictionary<DriveKey, Net>? otherwise)
     {
-        var touched = new List<DriveKey>();
+        var touched = new List<DriveKey>();   // in first-change order: the order the multiplexers are built
+        var seen = new HashSet<DriveKey>();
         void Touch(Dictionary<DriveKey, Net> walked)
         {
             foreach (var (k, v) in walked)
-                if ((!Running.TryGetValue(k, out var before) || !ReferenceEquals(before, v)) && !touched.Contains(k)) touched.Add(k);
+                if ((!Running.TryGetValue(k, out var before) || !ReferenceEquals(before, v)) && seen.Add(k)) touched.Add(k);
         }
         foreach (var b in branches) Touch(b);
         if (otherwise is not null) Touch(otherwise);

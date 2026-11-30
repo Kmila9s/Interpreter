@@ -65,6 +65,19 @@ public sealed class SubprogramBody
             b => definition.Bodies[shapeKey] = b, () => definition.Bodies.Remove(shapeKey));
     }
 
+    /// <summary>The first wait this body reaches (searched once by <see cref="Ir.Vhdl.VhdlWaitRules"/>); null until searched.</summary>
+    internal FirstWaitResult? FirstWaitSearch { get; set; }
+
+    /// <summary>A finished wait search: <see cref="Site"/> is null when the body never waits.</summary>
+    internal sealed record FirstWaitResult(Ir.Vhdl.WaitSite? Site);
+
+    /// <summary>
+    /// The body a call describes: its own (compiled for it), else one compiled for another call
+    /// shape of the same subprogram; null when none is compiled yet.
+    /// </summary>
+    internal static SubprogramBody? Of(SubprogramBody? own, FunctionDefinition? definition) =>
+        own ?? definition?.Bodies.Values.FirstOrDefault();
+
     /// <summary>
     /// A body of <paramref name="definition"/> to check at analysis (v3.2.4 E): one already
     /// compiled for a call, else one compiled now with the declared formals and kept apart
@@ -73,7 +86,7 @@ public sealed class SubprogramBody
     /// </summary>
     internal static SubprogramBody ForAnalysis(FunctionDefinition definition, HashSet<Variable> outer)
     {
-        if (definition.Bodies.Values.FirstOrDefault() is { } compiled) return compiled;
+        if (Of(null, definition) is { } compiled) return compiled;
         if (definition.AnalysisBody is { } checkedBody) return checkedBody;
         var formals = definition.Parameters.Select(p => p.CreateVariable()).ToArray();
         return Compile(definition, formals, outer, b => definition.AnalysisBody = b, () => definition.AnalysisBody = null);

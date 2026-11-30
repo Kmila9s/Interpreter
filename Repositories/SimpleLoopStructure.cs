@@ -48,7 +48,7 @@ namespace Interpreter.Repositories;
 /// naming it (the executor's <c>IrLoop</c>, which also stops a runaway loop with an error).
 /// </para>
 /// </remarks>
-public class SimpleLoopStructure : ILoopStructure
+public class SimpleLoopStructure : ISControl
 {
     /// <summary>The variables in scope during loop body execution.</summary>
     private readonly HashSet<Variable> _variables;

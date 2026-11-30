@@ -77,6 +77,6 @@ public static class ConcurrentStatements
         if (operation.Contains("when", StringComparison.OrdinalIgnoreCase)
             && ConditionalAssignment.TryParse(operation, scope, line) is { } conditional)
             return conditional;
-        return new Operation(operation, scope, sourceLine: line, isAssignmentStatement: true);
+        return new Operation(operation, scope, sourceLine: line, validate: true);
     }
 }

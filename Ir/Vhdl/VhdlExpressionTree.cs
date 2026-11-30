@@ -89,7 +89,7 @@ internal static class VhdlExpressionTree
                         ? IrTypeKind.String : IrTypeKind.LogicVector)
                     : left.Type == IrTypeKind.Integer && right.Type != IrTypeKind.Integer && right.Type != IrTypeKind.Unknown ? right.Type
                     : left.Type;
-            int width = binary is IrOp.MatchEq or IrOp.MatchNe ? 1 : IrOps.ResultWidth(binary, left.Width, right.Width);
+            int width = IrOps.ResultWidth(binary, left.Width, right.Width, left.Type == IrTypeKind.Integer, right.Type == IrTypeKind.Integer);
             return new IrBinary(binary, symbol, left, right, type, width);
         }
 
@@ -180,7 +180,7 @@ internal static class VhdlExpressionTree
 
         private IrNode UserCall(DeferredUserFunction u)
         {
-            var body = u.Body ?? u.Definition?.Bodies.Values.FirstOrDefault();
+            var body = SubprogramBody.Of(u.Body, u.Definition);
             var args = u.Actuals.Select(a => a?.RootIn(scope)).ToList();
             return new IrFunctionCall(u.FunctionName, false, args, body?.View(scope), VhdlTypes.KindOf(u.ReturnType), u.ReturnTypeSize);
         }

@@ -53,7 +53,7 @@ namespace Interpreter.Repositories;
 /// updating the loop variable each iteration before executing the body tasks.
 /// </para>
 /// </remarks>
-public class ForLoopStructure : ILoopStructure
+public class ForLoopStructure : ISControl
 {
     /// <summary>The variables in scope during range evaluation and loop body execution.</summary>
     private readonly HashSet<Variable> _variables;
@@ -286,7 +286,7 @@ public class ForLoopStructure : ILoopStructure
         int line = _streamer.Current?.SourceLine ?? 0;
         var compiled = ExpressionCompiler.Compile(expr, _variables, line);
         if (compiled.ReadsState) return (0, compiled);
-        return (Models.ElaborationValue.Int(expr, _variables, line, $"a bound of loop '{LoopVariableName}'", requireStatic: false), null);
+        return (Models.ElaborationValue.Int(compiled, expr, line, $"a bound of loop '{LoopVariableName}'", requireStatic: false), null);
     }
 
     /// <summary>Consumes the <c>loop</c> that ends the iteration scheme (required).</summary>

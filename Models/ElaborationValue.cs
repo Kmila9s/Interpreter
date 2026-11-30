@@ -15,9 +15,12 @@ internal static class ElaborationValue
     /// <param name="what">What the value is, for the error (<c>the condition of generate "g"</c>).</param>
     /// <param name="requireStatic">True where VHDL needs a static value (generates): reading an object that changes is an error.</param>
     /// <exception cref="ParserException">The text does not compile, or (with <paramref name="requireStatic"/>) reads an object that changes.</exception>
-    public static Variable Of(string text, HashSet<Variable> scope, int line, string what, bool requireStatic = true)
+    public static Variable Of(string text, HashSet<Variable> scope, int line, string what, bool requireStatic = true) =>
+        Of(ExpressionCompiler.Compile(text, scope, line), text, line, what, requireStatic);
+
+    /// <summary><see cref="Of(string, HashSet{Variable}, int, string, bool)"/> of an expression already compiled from <paramref name="text"/>.</summary>
+    public static Variable Of(Ir.IrExpr expression, string text, int line, string what, bool requireStatic = true)
     {
-        var expression = ExpressionCompiler.Compile(text, scope, line);
         if (requireStatic && ChangingObject(expression.Postfix) is { } read)
             throw new ParserException(
                 $"{what} is not static: '{text}' reads {(read.IsPort ? "port" : "the signal or variable")} \"{read.Name}\"; " +
@@ -27,16 +30,14 @@ internal static class ElaborationValue
 
     /// <summary>The integer value of <paramref name="text"/> (see <see cref="Of"/>).</summary>
     /// <exception cref="ParserException">Also when the value is not an integer in the 32-bit range.</exception>
-    public static int Int(string text, HashSet<Variable> scope, int line, string what, bool requireStatic = true)
+    public static int Int(string text, HashSet<Variable> scope, int line, string what, bool requireStatic = true) =>
+        Int(ExpressionCompiler.Compile(text, scope, line), text, line, what, requireStatic);
+
+    /// <summary><see cref="Int(string, HashSet{Variable}, int, string, bool)"/> of an expression already compiled from <paramref name="text"/>.</summary>
+    public static int Int(Ir.IrExpr expression, string text, int line, string what, bool requireStatic = true)
     {
-        var value = Of(text, scope, line, what, requireStatic).Value;
-        long? number = value switch
-        {
-            int i => i,
-            long l => l,
-            string s when long.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long p) => p,
-            _ => null,
-        };
+        var value = Of(expression, text, line, what, requireStatic).Value;
+        long? number = HdlLiteral.TryInteger(value, out long parsed) ? parsed : null;
         if (number is not { } n)
             throw new ParserException($"{what}: '{text}' is not an integer (its value is '{value}')", line, 0, text);
         if (n is < int.MinValue or > int.MaxValue)

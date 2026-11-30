@@ -50,25 +50,24 @@ public static class PhysicalTime
     /// <paramref name="fs"/> in the largest unit that holds it exactly (<c>4 ns</c>,
     /// <c>500 ps</c>, <c>3 fs</c>; <c>0 fs</c>): the instant in a message for the user.
     /// </summary>
-    public static string Readable(ulong fs)
-    {
-        foreach (var (unit, scale) in UnitFs.OrderByDescending(u => u.Value))
-            if (fs != 0 && fs % (ulong)scale == 0)
-                return $"{(fs / (ulong)scale).ToString(CultureInfo.InvariantCulture)} {unit}";
-        return $"{fs.ToString(CultureInfo.InvariantCulture)} fs";
-    }
+    public static string Readable(ulong fs) => fs == 0 ? "0 fs" : InLargestUnit(fs, UnitFs["hr"], " ");
 
     /// <summary>
     /// An instant as GHDL prints it in its messages (<c>@20ns</c>, <c>@1500ps</c>, <c>@0ms</c>):
     /// the largest unit up to seconds that divides it exactly, without a space.
     /// </summary>
-    public static string Ghdl(ulong fs)
+    public static string Ghdl(ulong fs) => fs == 0 ? "0ms" : InLargestUnit(fs, UnitFs["sec"], "");
+
+    private static readonly (string Unit, long Scale)[] UnitsDescending =
+        [.. UnitFs.OrderByDescending(u => u.Value).Select(u => (u.Key, u.Value))];
+
+    /// <summary>A non-zero <paramref name="fs"/> in the largest unit up to <paramref name="maxScale"/> that divides it exactly.</summary>
+    private static string InLargestUnit(ulong fs, long maxScale, string separator)
     {
-        if (fs == 0) return "0ms";
-        foreach (var unit in new[] { "sec", "ms", "us", "ns", "ps" })
-            if (fs % (ulong)UnitFs[unit] == 0)
-                return $"{(fs / (ulong)UnitFs[unit]).ToString(CultureInfo.InvariantCulture)}{unit}";
-        return $"{fs.ToString(CultureInfo.InvariantCulture)}fs";
+        foreach (var (unit, scale) in UnitsDescending)
+            if (scale <= maxScale && fs % (ulong)scale == 0)
+                return $"{(fs / (ulong)scale).ToString(CultureInfo.InvariantCulture)}{separator}{unit}";
+        return $"{fs.ToString(CultureInfo.InvariantCulture)}{separator}fs";
     }
 
     /// <summary><c>time'image</c>: GHDL prints the value in its primary unit (<c>15000000 fs</c>).</summary>

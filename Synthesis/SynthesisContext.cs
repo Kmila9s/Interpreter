@@ -30,6 +30,8 @@ internal sealed class SynthesisContext
     // Nets by described object (reference, never by name: two processes' variables `v` are two
     // objects, S14), and the variables' names qualified by process.
     private readonly Dictionary<IrSignal, Net> _byObject = new(ReferenceEqualityComparer.Instance);
+    // _byObject's keys in the order they were added (a rollback drops the ones added after its mark).
+    private readonly List<IrSignal> _byObjectOrder = [];
     private readonly Dictionary<IrSignal, string> _qualified = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>At most this many cells per design: past it synthesis stops with <see cref="SynthesisBudgetExceeded"/> (S16).</summary>
@@ -52,6 +54,7 @@ internal sealed class SynthesisContext
             : NetOrigin.Signal;
         net = UniqueNet(_qualified.GetValueOrDefault(s, s.Name), SynthWidth.Of(s), origin);
         _byObject[s] = net;
+        _byObjectOrder.Add(s);
         return net;
     }
 
@@ -67,6 +70,7 @@ internal sealed class SynthesisContext
         s = new IrSignal { Name = name, Kind = IrObjectKind.Signal, Type = width > 1 ? IrTypeKind.LogicVector : IrTypeKind.Logic, Width = Math.Max(1, width) };
         _undescribed[name] = s;
         _byObject[s] = UniqueNetFor(name, Math.Max(1, width));
+        _byObjectOrder.Add(s);
         return s;
     }
 
@@ -114,18 +118,27 @@ internal sealed class SynthesisContext
         return y;
     }
 
+    /// <summary>A two-input cell <paramref name="kind"/> (attribute <c>Op</c> = <paramref name="op"/>) whose output is a new internal net <paramref name="width"/> bits wide.</summary>
+    public Net Gate(CellKind kind, string op, Net a, Net b, int width, string? sourceLine)
+    {
+        var y = NewInternal(width, sourceLine);
+        AddCell(kind, [new Pin("A", a.Id), new Pin("B", b.Id)], [new Pin("Y", y.Id)], sourceLine, new Dictionary<string, string> { ["Op"] = op });
+        return y;
+    }
+
     /// <summary>A point to return to when a process cannot be synthesized (it becomes a black box).</summary>
-    public readonly record struct Mark(int Cells, int Nets, int Diagnostics);
+    public readonly record struct Mark(int Cells, int Nets, int Diagnostics, int Objects);
 
     /// <summary>The netlist's size now.</summary>
-    public Mark Checkpoint() => new(_cells.Count, _nets.Count, _diagnostics.Count);
+    public Mark Checkpoint() => new(_cells.Count, _nets.Count, _diagnostics.Count, _byObjectOrder.Count);
 
     /// <summary>Drops every cell, net and diagnostic added after <paramref name="mark"/>.</summary>
     public void Rollback(Mark mark)
     {
-        var dropped = _nets.Skip(mark.Nets).ToHashSet();
-        foreach (var n in dropped) _netsByName.Remove(n.Name);
-        foreach (var key in _byObject.Where(kv => dropped.Contains(kv.Value)).Select(kv => kv.Key).ToList()) _byObject.Remove(key);
+        for (int i = mark.Nets; i < _nets.Count; i++) _netsByName.Remove(_nets[i].Name);
+        // A net added after the mark belongs only to objects first seen after it.
+        for (int i = mark.Objects; i < _byObjectOrder.Count; i++) _byObject.Remove(_byObjectOrder[i]);
+        _byObjectOrder.RemoveRange(mark.Objects, _byObjectOrder.Count - mark.Objects);
         _nets.RemoveRange(mark.Nets, _nets.Count - mark.Nets);
         _cells.RemoveRange(mark.Cells, _cells.Count - mark.Cells);
         _diagnostics.RemoveRange(mark.Diagnostics, _diagnostics.Count - mark.Diagnostics);

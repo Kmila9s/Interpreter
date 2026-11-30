@@ -78,8 +78,8 @@ public enum CellKind {
     /// <summary>Signal 'last_value attribute: sample of the source signal
     /// at its previous transition. Opaque cell — implementation uses the
     /// engine's shadow-rotation store, not a discrete hardware primitive,
-    /// so the schematic shows a labeled box rather than gates. Emitted by
-    /// the DeferredAttribute walker case in ConcurrentAssignSynthesizer.
+    /// so the schematic shows a labeled box rather than gates. Emitted for
+    /// an <c>IrAttribute</c> of kind <c>LastValue</c> (ExprSynthesizer).
     /// Width matches the source signal.</summary>
     LAST_VALUE,
     /// <summary>Signal 'stable[(T)] attribute: predicate that reports

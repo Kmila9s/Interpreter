@@ -35,12 +35,7 @@ internal static class SynthWidth
 
 /// <summary>A construct synthesis does not turn into cells: the process becomes a black box with this reason.</summary>
 internal sealed class SynthesisUnsupported(int line, string construct, string reason)
-    : Exception($"{construct} at line {line}: {reason}")
-{
-    public int Line { get; } = line;
-    public string Construct { get; } = construct;
-    public string Reason { get; } = reason;
-}
+    : Exception($"{construct} at line {line}: {reason}");
 
 /// <summary>A design whose netlist would exceed the synthesis budget (cells or loop iterations).</summary>
 internal sealed class SynthesisBudgetExceeded(string message) : Exception(message);

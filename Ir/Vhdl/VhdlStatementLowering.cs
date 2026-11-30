@@ -6,7 +6,7 @@ namespace Interpreter.Ir.Vhdl;
 /// <summary>
 /// Lowers the statements of a VHDL body — as the parser compiled them (expressions, choices,
 /// targets, waveforms, calls) — to IR statements (v3.2.3). Nothing is compiled again: each IR
-/// statement holds the compiled parts. The parse tree stays for synthesis until v3.2.4.
+/// statement holds the compiled parts, and its descriptive view is what synthesis reads (v3.2.4).
 /// </summary>
 internal static class VhdlStatementLowering
 {

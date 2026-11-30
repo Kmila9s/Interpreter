@@ -38,12 +38,12 @@ public sealed class IrCase : IrStatement
         }
     }
 
-    /// <summary>The selector as written: an object with its slice (<c>op(3 downto 0)</c>) or an expression; <c>?</c> when unreadable.</summary>
-    public string SelectorText =>
+    /// <summary>The selector as written: an object with its slice (<c>op(3 downto 0)</c>) or an expression; null when it cannot be read back.</summary>
+    public string? SelectorText =>
         !string.IsNullOrWhiteSpace(Selection.SelectorName ?? Selection.Selector?.Name)
             ? (Selection.SelectorName is { Length: > 0 } name ? name : Selection.Selector!.Name).Trim()
               + (Selection.HasSelectorSlice ? $"({Selection.SelectorSliceHigh} downto {Selection.SelectorSliceLow})" : "")
-            : string.IsNullOrWhiteSpace(Selection.SelectorExpression) ? "?" : Selection.SelectorExpression.Trim();
+            : string.IsNullOrWhiteSpace(Selection.SelectorExpression) ? null : Selection.SelectorExpression.Trim();
 
     /// <summary>True for <c>case?</c> (matching: <c>-</c> in a choice matches anything).</summary>
     public bool Matching => Selection.IsMatching;

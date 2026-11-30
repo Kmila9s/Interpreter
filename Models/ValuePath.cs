@@ -245,10 +245,6 @@ public sealed class ValuePath
         _ => null,
     };
 
-    /// <summary>Every index expression of the path (for dependency tracking).</summary>
-    public IEnumerable<IndexValue> Indices =>
-        Steps.OfType<IndexStep>().SelectMany(s => s.Right is null ? new[] { s.Left } : new[] { s.Left, s.Right });
-
     private static string? Identifier(string text, ref int pos)
     {
         SkipSpaces(text, ref pos);

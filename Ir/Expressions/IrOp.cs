@@ -107,11 +107,24 @@ public static class IrOps
 
     /// <summary>
     /// The width of <paramref name="op"/>'s result over operands <paramref name="left"/> and
-    /// <paramref name="right"/> bits wide (0 = unknown): a comparison is 1, a concatenation the
-    /// sum, anything else the wider operand.
+    /// <paramref name="right"/> bits wide (0 = unknown): a comparison or a matching comparison is 1,
+    /// a concatenation the sum, the arithmetic of vectors the simulator's rule
+    /// (<see cref="Models.LogicVector.ResultWidth"/>: <c>*</c> the sum, <c>/</c> the left,
+    /// <c>mod</c>/<c>rem</c> the right), anything else the wider operand.
     /// </summary>
-    public static int ResultWidth(IrOp op, int left, int right) =>
-        IsComparison(op) ? 1
-        : op == IrOp.Concat ? (left > 0 && right > 0 ? left + right : 0)
-        : Math.Max(left, right);
+    /// <param name="op">The operator.</param>
+    /// <param name="left">The left operand's width (0 = unknown).</param>
+    /// <param name="right">The right operand's width (0 = unknown).</param>
+    /// <param name="leftInteger">The left operand is an integer (it takes the other operand's width in vector arithmetic).</param>
+    /// <param name="rightInteger">The right operand is an integer.</param>
+    public static int ResultWidth(IrOp op, int left, int right, bool leftInteger = false, bool rightInteger = false) => op switch
+    {
+        _ when IsComparison(op) => 1,
+        IrOp.MatchEq or IrOp.MatchNe => 1,
+        IrOp.Concat => left > 0 && right > 0 ? left + right : 0,
+        IrOp.Mul or IrOp.Div or IrOp.Mod or IrOp.Rem when left > 0 && right > 0 && !(leftInteger && rightInteger)
+            => Models.LogicVector.ResultWidth(op switch { IrOp.Mul => "*", IrOp.Div => "/", IrOp.Mod => "mod", _ => "rem" },
+                leftInteger ? null : left, rightInteger ? null : right),
+        _ => Math.Max(left, right),
+    };
 }

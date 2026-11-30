@@ -99,7 +99,7 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
         if (Text.Length == 0 || string.IsNullOrWhiteSpace(value)) return;
         try
         {
-            _assignments[branch] = new Operation(AssignmentText(value), _scope, sourceLine, isAssignmentStatement: true);
+            _assignments[branch] = new Operation(AssignmentText(value), _scope, sourceLine, validate: true);
         }
         catch (ParserException) { throw; }
         catch (Exception e)

@@ -19,7 +19,7 @@ public sealed class IrCall(ProcedureCallStatement call) : IrStatement
     /// The procedure's body, or null when it has none (declared only, a library procedure) or
     /// it is compiled per call shape and was not compiled yet.
     /// </summary>
-    public IrSubprogram? Callee => (Call.Body ?? Call.Definition?.Bodies.Values.FirstOrDefault())?.View(BoundScope);
+    public IrSubprogram? Callee => Models.SubprogramBody.Of(Call.Body, Call.Definition)?.View(BoundScope);
 
     /// <summary>The arguments: one per formal in declaration order when the procedure is known, else the actuals as written.</summary>
     public IReadOnlyList<IrArgument> Arguments

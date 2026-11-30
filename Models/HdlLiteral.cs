@@ -14,6 +14,21 @@ public static class HdlLiteral
     public const string OthersMarker = "(others=>";
 
     /// <summary>
+    /// The integer an evaluated value holds: a boxed <c>int</c>/<c>long</c> or its text
+    /// (<see cref="TryParseInt"/>); false for anything else.
+    /// </summary>
+    public static bool TryInteger(object? value, out long n)
+    {
+        switch (value)
+        {
+            case int i: n = i; return true;
+            case long l: n = l; return true;
+            case string s: return TryParseInt(s.Trim(), out n);
+            default: n = 0; return false;
+        }
+    }
+
+    /// <summary>
     /// Parses an integer written as text: decimal, or a hex literal (<c>0x…</c>,
     /// <c>x…</c>); false when the text is not numeric. Decimal comes first (G65:
     /// <c>"10"</c> is ten, not the bits <c>1 0</c>); a vector's bits are read by

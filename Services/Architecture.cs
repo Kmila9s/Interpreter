@@ -119,14 +119,6 @@ public class Architecture
     }
 
     /// <summary>
-    /// Returns all signals in this architecture: ports, generics, and internal signals.
-    /// </summary>
-    public HashSet<Variable> GetAllSignals()
-    {
-        return [.. _ports, .. _generics, .. _signals];
-    }
-
-    /// <summary>
     /// Synthesizes the architecture from raw data.
     /// </summary>
     /// <param name="RawArchitecture">The raw data of the architecture.</param>
@@ -870,9 +862,6 @@ public class Architecture
         return instance;
     }
 
-    /// <summary>
-    /// Parses a generic map: ( GenericName => Value, ... )
-    /// </summary>
     /// <summary>The associations between the <c>(</c> at <paramref name="open"/> and the stream's position (after the closing <c>)</c>), as written.</summary>
     private List<string> AssociationsFrom(int open)
     {
@@ -880,147 +869,26 @@ public class Architecture
         return [.. VhdlText.TopLevelSplit(inner, ",").Select(a => a.Trim()).Where(a => a.Length > 0)];
     }
 
-    private void ParseGenericMap(ComponentInstance instance)
-    {
-        if (_streamer.Current?.Value != "(")
-            return;
-        int open = _streamer.Position;
-        try { ParseGenericMapCore(instance); }
-        finally { instance.GenericAssociations.AddRange(AssociationsFrom(open)); }
-    }
+    /// <summary>A <c>generic map</c>'s associations, as written (<see cref="ComponentInstance.GenericAssociations"/>).</summary>
+    private void ParseGenericMap(ComponentInstance instance) => ReadAssociationList(instance.GenericAssociations);
 
-    private void ParseGenericMapCore(ComponentInstance instance)
-    {
-
-        _streamer.MoveNext(); // consume '('
-
-        int parenDepth = 1;
-        string currentGeneric = string.Empty;
-        string currentValue = string.Empty;
-        bool afterArrow = false;
-
-        while (_streamer.Current != null && parenDepth > 0)
-        {
-            string val = _streamer.Current.Value;
-
-            if (val == "(")
-            {
-                parenDepth++;
-                if (afterArrow)
-                    currentValue += val + " ";
-            }
-            else if (val == ")")
-            {
-                parenDepth--;
-                if (parenDepth > 0 && afterArrow)
-                    currentValue += val + " ";
-                else if (parenDepth == 0)
-                {
-                    // End of generic map - save current mapping
-                    if (!string.IsNullOrEmpty(currentGeneric))
-                    {
-                        instance.GenericMap[currentGeneric.Trim()] = currentValue.Trim();
-                    }
-                }
-            }
-            else if (val == "=>")
-            {
-                afterArrow = true;
-            }
-            else if (val == "," && parenDepth == 1)
-            {
-                // Save current mapping and start new one
-                if (!string.IsNullOrEmpty(currentGeneric))
-                {
-                    instance.GenericMap[currentGeneric.Trim()] = currentValue.Trim();
-                }
-                currentGeneric = string.Empty;
-                currentValue = string.Empty;
-                afterArrow = false;
-            }
-            else
-            {
-                if (afterArrow)
-                    currentValue += val + " ";
-                else
-                    currentGeneric += val + " ";
-            }
-
-            _streamer.MoveNext();
-        }
-    }
+    /// <summary>A <c>port map</c>'s associations, as written (<see cref="ComponentInstance.PortAssociations"/>).</summary>
+    private void ParsePortMap(ComponentInstance instance) => ReadAssociationList(instance.PortAssociations);
 
     /// <summary>
-    /// Parses a port map: ( PortName => SignalName, ... )
+    /// Reads the parenthesized association list at the stream's position (nested parentheses
+    /// included) into <paramref name="into"/> and leaves the stream after its closing <c>)</c>;
+    /// nothing when the stream is not at <c>(</c>.
     /// </summary>
-    private void ParsePortMap(ComponentInstance instance)
+    private void ReadAssociationList(List<string> into)
     {
         if (_streamer.Current?.Value != "(")
             return;
         int open = _streamer.Position;
-        try { ParsePortMapCore(instance); }
-        finally { instance.PortAssociations.AddRange(AssociationsFrom(open)); }
-    }
-
-    private void ParsePortMapCore(ComponentInstance instance)
-    {
-
-        _streamer.MoveNext(); // consume '('
-
-        int parenDepth = 1;
-        string currentPort = string.Empty;
-        string currentSignal = string.Empty;
-        bool afterArrow = false;
-
-        while (_streamer.Current != null && parenDepth > 0)
-        {
-            string val = _streamer.Current.Value;
-
-            if (val == "(")
-            {
-                parenDepth++;
-                if (afterArrow)
-                    currentSignal += val + " ";
-            }
-            else if (val == ")")
-            {
-                parenDepth--;
-                if (parenDepth > 0 && afterArrow)
-                    currentSignal += val + " ";
-                else if (parenDepth == 0)
-                {
-                    // End of port map - save current mapping
-                    if (!string.IsNullOrEmpty(currentPort))
-                    {
-                        instance.PortMap[currentPort.Trim()] = currentSignal.Trim();
-                    }
-                }
-            }
-            else if (val == "=>")
-            {
-                afterArrow = true;
-            }
-            else if (val == "," && parenDepth == 1)
-            {
-                // Save current mapping and start new one
-                if (!string.IsNullOrEmpty(currentPort))
-                {
-                    instance.PortMap[currentPort.Trim()] = currentSignal.Trim();
-                }
-                currentPort = string.Empty;
-                currentSignal = string.Empty;
-                afterArrow = false;
-            }
-            else
-            {
-                if (afterArrow)
-                    currentSignal += val + " ";
-                else
-                    currentPort += val + " ";
-            }
-
-            _streamer.MoveNext();
-        }
+        _streamer.MoveNext();
+        for (int depth = 1; _streamer.Current != null && depth > 0; _streamer.MoveNext())
+            depth += _streamer.Current.Value switch { "(" => 1, ")" => -1, _ => 0 };
+        into.AddRange(AssociationsFrom(open));
     }
 
     /// <summary>

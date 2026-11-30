@@ -50,7 +50,7 @@ namespace Interpreter.Repositories;
 /// <item><c>string</c> - "1" or "true" (case-insensitive) is true</item>
 /// </list>
 /// </remarks>
-public class WhileLoopStructure : ILoopStructure
+public class WhileLoopStructure : ISControl
 {
     /// <summary>The variables in scope during condition and loop body evaluation.</summary>
     private readonly HashSet<Variable> _variables;
