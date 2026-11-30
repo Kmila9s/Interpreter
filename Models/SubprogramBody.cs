@@ -121,6 +121,11 @@ public sealed class SubprogramBody
             unregister(); // not a body: the next call reports the error again
             throw e.Relocated(file, e.Line); // a body of another file: its lines are that file's
         }
+        catch (Parser.Repositories.TokenStream.StreamerException e) when (definition.SourceFile is { } file && e.File is null)
+        {
+            unregister(); // as above, for a token the grammar did not expect
+            throw e.Relocated(file, e.Line);
+        }
         catch
         {
             unregister(); // not a body: the next call reports the error again

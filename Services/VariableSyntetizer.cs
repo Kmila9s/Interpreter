@@ -466,7 +466,7 @@ public class VariableSyntetizer : ISControl
                 {
                     string nextName = _streamer.Current.Value ?? string.Empty;
                     throw new Parser.Repositories.TokenStream.StreamerException(
-                        $"Missing ';' before '{nextName}' at Line {_streamer.Current.Line + 1}:{_streamer.Current.Col + 1}. " +
+                        $"Missing ';' before '{nextName}' at Line {_streamer.Current.Line + 1}. " +
                         "Each port / generic declaration must end with a semicolon (except the last one before ')').",
                         _streamer.Current);
                 }

@@ -68,7 +68,7 @@ public static class ParseTrace
             var tok = streamer?.Current;
             int line = tok != null ? tok.Line + 1 : 0;
             string ctx = tok != null
-                ? $"'{tok.Value}' ({tok.Type}) at Line {line}:{tok.Col + 1}"
+                ? $"{tok.Describe()} at Line {line}"
                 : "<end of stream>";
             throw new ParserSkipOverflowException(caller, cap, line, ctx);
         }
