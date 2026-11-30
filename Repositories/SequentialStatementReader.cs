@@ -51,13 +51,20 @@ public sealed class SequentialStatementReader
         _loops = loops;
     }
 
+    /// <summary>
+    /// The type a function's return value has (its declared return type and width), so an
+    /// untyped aggregate in <c>return (others => '0')</c> takes it (v3.2.5 C6); null in a
+    /// process or a procedure.
+    /// </summary>
+    public Variable? ReturnShape { get; init; }
+
     /// <summary>The same reader over another scope (a loop body sees its loop parameter).</summary>
     public SequentialStatementReader WithScope(HashSet<Variable> scope) =>
-        new(Stream, scope, _body, _cancellation, _loops);
+        new(Stream, scope, _body, _cancellation, _loops) { ReturnShape = ReturnShape };
 
     /// <summary>The same reader inside a loop with the given label (null when unlabeled).</summary>
     public SequentialStatementReader InLoop(string? label) =>
-        new(Stream, Scope, _body, _cancellation, [label, .. _loops]);
+        new(Stream, Scope, _body, _cancellation, [label, .. _loops]) { ReturnShape = ReturnShape };
 
     /// <summary>
     /// Reads statements into <paramref name="sink"/> until a statement starts with one
@@ -152,7 +159,7 @@ public sealed class SequentialStatementReader
             case "return":
                 if (_body != SequentialBody.Subprogram)
                     throw new ParserException("return statement not allowed in a process", cur);
-                var ret = new ReturnStatement(Scope, Stream) { SourceLine = cur.SourceLine };
+                var ret = new ReturnStatement(Scope, Stream, ReturnShape) { SourceLine = cur.SourceLine };
                 ret.Syntetize();
                 return ret;
             case "wait":

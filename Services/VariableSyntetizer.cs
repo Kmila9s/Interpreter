@@ -1723,6 +1723,31 @@ public class VariableSyntetizer : ISControl
     /// Skips a subtype declaration until ';'. Records the subtype's name in
     /// the diagnostic log — synth treats subtypes as their base type.
     /// </summary>
+    /// <summary>
+    /// G133 (v3.2.5): <c>subtype NAME is std_logic_vector(7 downto 0)</c> (or <c>signed</c>,
+    /// <c>unsigned</c>, <c>bit_vector</c>, <c>std_ulogic_vector</c>) as a named shape, read with
+    /// the declarations' own subtype parser (bounds fold constants and generics); null for any
+    /// other subtype (an integer range, an unconstrained one), which stays its base type.
+    /// </summary>
+    private TypeDefinition? TryVectorSubtype(string name)
+    {
+        var mark = PeekTypeMark();
+        bool vector = mark.Custom is null && (mark.Type == Constants.DATATYPES.STD_LOGIC_VECTOR
+                      || mark.Name is "signed" or "unsigned" or "bit_vector" or "std_ulogic_vector");
+        if (!vector || _streamer.Peek()?.Value != "(") return null;
+        var subtype = ParseSubtypeIndication(mark);
+        if (subtype.Left is not int left || subtype.Right is not int right) return null;
+        return new TypeDefinition
+        {
+            Name = name,
+            Kind = TypeKind.Subtype,
+            BaseType = Constants.DATATYPES.STD_LOGIC_VECTOR,
+            BaseTypeName = mark.Name,
+            SubtypeRange = (Math.Max(left, right), Math.Min(left, right)),
+            IsDownto = subtype.IsDownto,
+        };
+    }
+
     /// <summary>1-based line of the current token (0 at the end of the text), for skip notices.</summary>
     private int CurrentSourceLine => _streamer.Current is { } t ? t.Line + 1 : 0;
 
@@ -1733,6 +1758,9 @@ public class VariableSyntetizer : ISControl
         ParseTrace.Log($"begin@{(_streamer.Current?.Line ?? 0) + 1}");
         _streamer.MoveNext(); // 'subtype'
         string subtypeName = _streamer.Current?.Value ?? string.Empty;
+        _streamer.MoveNext(); // the name
+        if (_streamer.Current?.Value.Equals("is", StringComparison.OrdinalIgnoreCase) == true) _streamer.MoveNext();
+        var named = TryVectorSubtype(subtypeName);
         while (_streamer.Current != null && _streamer.Current.Value != ";")
         {
             ParseTrace.Step(ref _iter, _streamer, _currentCt);
@@ -1741,6 +1769,14 @@ public class VariableSyntetizer : ISControl
         if (_streamer.Current?.Value == ";")
         {
             _streamer.MoveNext(); // skip ';'
+        }
+        if (named is not null)
+        {
+            // G133: a constrained vector subtype names its shape (as a package one does).
+            ParsedTypes.TryRegister(named);
+            PackageRegistry.Instance.RegisterDesignType(named);
+            _typeRegistry?.TryRegister(named);
+            return;
         }
         SkipDiagnosticLog.Instance.AddInfo(
             "VHD-SUBTYPE-DROPPED",
@@ -1967,6 +2003,15 @@ public class VariableSyntetizer : ISControl
                     _streamer.MoveNext();
                 }
                 if (_streamer.Current?.Value == ")") _streamer.MoveNext();
+            }
+            // G133: a return type named by a constrained vector subtype has its width and base mark.
+            if (customReturnTypeName is not null
+                && (_typeRegistry?.Get(customReturnTypeName) ?? ParsedTypes.Get(customReturnTypeName) ?? PackageSubtypeScanner.LookupGlobally(customReturnTypeName))
+                    is { Kind: TypeKind.Subtype, BaseType: Constants.DATATYPES.STD_LOGIC_VECTOR } named)
+            {
+                returnType = Constants.DATATYPES.STD_LOGIC_VECTOR;
+                returnTypeSize = named.TotalSize;
+                returnTypeMark = named.BaseTypeName.ToLowerInvariant();
             }
         }
 

@@ -110,7 +110,7 @@ public sealed class SubprogramBody
         try
         {
             // The tokens as read, with their lines: the statements cite the lines the user wrote.
-            body.Tasks = ParseStatements(new TokenStream([.. definition.Body]), scope);
+            body.Tasks = ParseStatements(new TokenStream([.. definition.Body]), scope, ReturnShapeOf(definition));
             body.Statements = Ir.Vhdl.VhdlStatementLowering.Lower(body.Tasks);
             // R2 (LRM 4.2): a function must not wait, directly or through a procedure it calls.
             if (definition.IsFunction && Ir.Vhdl.VhdlWaitRules.FirstWait(body.Statements) is { } site)
@@ -137,12 +137,19 @@ public sealed class SubprogramBody
     }
 
     /// <summary>The statements of a subprogram body read from <paramref name="streamer"/> against <paramref name="scope"/>.</summary>
-    public static List<object> ParseStatements(TokenStream streamer, HashSet<Variable> scope)
+    public static List<object> ParseStatements(TokenStream streamer, HashSet<Variable> scope, Variable? returnShape = null)
     {
         List<object> tasks = [];
-        new SequentialStatementReader(streamer, scope, SequentialBody.Subprogram).ReadToEnd(tasks);
+        new SequentialStatementReader(streamer, scope, SequentialBody.Subprogram) { ReturnShape = returnShape }.ReadToEnd(tasks);
         return tasks;
     }
+
+    // A function's return type and width as an object (an untyped aggregate returned takes it); null for a procedure.
+    private static Variable? ReturnShapeOf(FunctionDefinition definition) =>
+        definition.IsFunction && definition.ReturnTypeSize > 0
+            ? new Variable("return", string.Empty, definition.ReturnType == Constants.DATATYPES.UNKNOWN ? Constants.DATATYPES.STD_LOGIC_VECTOR : definition.ReturnType)
+              { Size = definition.ReturnTypeSize }
+            : null;
 
     /// <summary>The body in the IR, run by the executor (v3.2.3).</summary>
     internal IReadOnlyList<Ir.IrStatement> Statements { get; private set; } = [];

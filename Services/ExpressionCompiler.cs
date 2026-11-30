@@ -42,9 +42,13 @@ internal sealed class ExpressionCompiler
         _data = DropQualifierMarks(new Tokenizer().TokenizeLineReturn(text));
     }
 
-    /// <summary>Compiles <paramref name="text"/> as an expression (never as an assignment).</summary>
-    public static IrExpr Compile(string text, HashSet<Variable> scope, int sourceLine = 0) =>
-        new ExpressionCompiler(text, scope, sourceLine).Compile();
+    /// <summary>
+    /// Compiles <paramref name="text"/> as an expression (never as an assignment);
+    /// <paramref name="shape"/> is the type an untyped aggregate in it takes (the object it is
+    /// assigned to, returned as or passed for), or null.
+    /// </summary>
+    public static IrExpr Compile(string text, HashSet<Variable> scope, int sourceLine = 0, Variable? shape = null) =>
+        new ExpressionCompiler(text, scope, sourceLine, shape).Compile();
 
 
     /// <summary>The compiled expression.</summary>
