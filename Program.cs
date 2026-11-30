@@ -20,6 +20,14 @@ namespace Interpreter;
 /// </remarks>
 class Program
 {
+    // Corpus files GHDL 6 rejects at analysis: they must be rejected with GHDL's cause (v3.2.4 E,
+    // errors at analysis as GHDL). test14.vhdl names a record field `buffer`, a reserved word
+    // (GHDL: test14.vhdl:264:19: identifier or "all" is expected after '.').
+    private static readonly Dictionary<string, string> GhdlRejects = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["test14.vhdl"] = "no field \"buffer\"",
+    };
+
     /// <summary>
     /// Flag to control verbose progress output. Enabled with <c>--verbose</c> or <c>-v</c>.
     /// </summary>
@@ -217,6 +225,12 @@ class Program
                         }
                     }
                 }
+                if (GhdlRejects.TryGetValue(fileName, out var expectedCause))
+                {
+                    Console.WriteLine($"  [FAIL] {fileName}: GHDL 6 rejects it (\"{expectedCause}\"), Kmila accepted it");
+                    failedTests++;
+                    continue;
+                }
                 passedTests++;
                 // Release the per-fixture entity graph + its tokenizer/streamer
                 // before the next iteration so peak RSS doesn't accumulate
@@ -235,6 +249,11 @@ class Program
                 Console.WriteLine($"\n  [CANCELLED] {fileName}");
                 Console.WriteLine("Processing was cancelled by user request.");
                 break;
+            }
+            catch (Exception ex) when (GhdlRejects.TryGetValue(fileName, out var cause) && ex.Message.Contains(cause, StringComparison.Ordinal))
+            {
+                Console.WriteLine($"  [OK] {fileName}: rejected as GHDL 6 rejects it ({ex.Message})");
+                passedTests++;
             }
             catch (Exception ex)
             {

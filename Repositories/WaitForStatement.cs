@@ -105,6 +105,19 @@ public sealed class WaitForStatement : ISControl
     }
 
     /// <summary>
+    /// <c>wait on <paramref name="signals"/>;</c> at <paramref name="line"/> (a bare <c>wait;</c> when
+    /// there are none): the wait that ends the equivalent process of a concurrent procedure call (LRM 11.4).
+    /// </summary>
+    internal static WaitForStatement On(IEnumerable<Variable> signals, int line)
+    {
+        var wait = new WaitForStatement(null!) { _line = line };
+        wait.Sensitivity.UnionWith(signals);
+        if (wait.Sensitivity.Count == 0) wait.IsTerminal = true;
+        else wait.IsCondition = true;
+        return wait;
+    }
+
+    /// <summary>
     /// Parses <c>wait [on s1, s2] [until cond] [for time];</c> (LRM §10.2), consuming
     /// the terminating <c>;</c>. Clause order is the LRM one; anything else is a
     /// <see cref="ParserException"/>.

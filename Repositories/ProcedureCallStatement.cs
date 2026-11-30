@@ -86,7 +86,6 @@ public class ProcedureCallStatement : ISControl
     /// </summary>
     public Activation? Activate()
     {
-        if (_bindError is not null) throw _bindError;
         if (_definition is null) return null;
         var values = new object?[_valueActuals.Length];
         for (int i = 0; i < values.Length; i++) values[i] = _valueActuals[i]?.EvaluateResult().Value;
@@ -164,16 +163,10 @@ public class ProcedureCallStatement : ISControl
 
         Arguments = [.. ParameterAssociation.ActualTexts(_associations)];
         var definition = FunctionRegistry.Instance.Get(ProcedureName);
-        if (definition is { IsFunction: false, HasBody: true })
-        {
-            // An association that does not compile reports its error when the call runs, as before v3.2.2.
-            try { Bind(definition); }
-            catch (Exception e) when (e is not SimulationRuntimeException) { _bindError = e; }
-        }
+        // An association that does not compile is an analysis error, as in GHDL (v3.2.4 E).
+        if (definition is { IsFunction: false, HasBody: true }) Bind(definition);
     }
 
-    // Why the association list could not be bound (thrown when the call runs).
-    private Exception? _bindError;
 
     private void AddAssociation(StringBuilder text)
     {
@@ -224,9 +217,10 @@ public class ProcedureCallStatement : ISControl
         }
         _copyOut = [.. copyOut];
         _refreshed = [.. refreshed];
-        // Compiled now when the shapes are known; a body that does not compile reports its
-        // error when the procedure is called, as before v3.2.2.
-        if (!NeedsRuntimeShape()) _body = SubprogramBody.TryFor(definition, i => FormalFor(i, null), _variables);
+        // Compiled now when the shapes are known (else per call shape, and checked now with the declared
+        // formals): a body that does not compile is an analysis error (v3.2.4 E).
+        if (!NeedsRuntimeShape()) _body = SubprogramBody.For(definition, i => FormalFor(i, null), _variables);
+        else SubprogramBody.ForAnalysis(definition, _variables);
     }
 
     /// <summary>True when the statement at <paramref name="streamer"/> calls a declared procedure.</summary>

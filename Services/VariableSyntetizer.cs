@@ -15,6 +15,24 @@ public class VariableSyntetizer : ISControl
     /// </summary>
     public HashSet<Variable> Variables { get; private set; } = new();
 
+    // True when a subprogram body read here is checked at once (compile errors, R2): the parse of a
+    // design text. False for the package-body scan, which lacks the package's objects (v3.2.4 E).
+    private bool _checkBodies = true;
+
+    // The subprogram bodies read in this declarative region, checked when the region ends: a body
+    // may call a subprogram declared ahead and defined later in the region (mutual recursion).
+    private readonly List<FunctionDefinition> _regionBodies = [];
+
+    /// <summary>
+    /// Checks the subprogram bodies of the region just read (v3.2.4 E): their compile errors and R2
+    /// are analysis errors, as in GHDL, whether they are called or not.
+    /// </summary>
+    private void CheckRegionBodies()
+    {
+        foreach (var definition in _regionBodies) SubprogramBody.ForAnalysis(definition, [.. _comparator, .. Variables]);
+        _regionBodies.Clear();
+    }
+
     /// <summary>
     /// Gets the parsed custom type definitions.
     /// </summary>
@@ -454,6 +472,7 @@ public class VariableSyntetizer : ISControl
             if (ParseTrace.Enabled)
                 ParseTrace.Log($"decl-end='{_declToken}' @{_declStartLine} next='{_streamer.Current?.Value}'");
         }
+        CheckRegionBodies();
     }
 
     /// <summary>
@@ -1446,7 +1465,9 @@ public class VariableSyntetizer : ISControl
     public static void RegisterPackageBodyProcedures(string packageBodyText, string file, int firstLine)
     {
         var streamer = TokenStream.FromLines(packageBodyText.Split('\n'), firstLine);
-        var parser = new VariableSyntetizer(streamer, new HashSet<Variable>()) { _sourceFile = file };
+        // A scan registers the bodies for cross-file calls without their package's objects in scope:
+        // they are checked where they are compiled for a call, not here (v3.2.4 E).
+        var parser = new VariableSyntetizer(streamer, new HashSet<Variable>()) { _sourceFile = file, _checkBodies = false };
         while (streamer.Current != null)
         {
             bool isDeclaration = streamer.Current.Value.Equals("procedure", StringComparison.OrdinalIgnoreCase)
@@ -1991,6 +2012,13 @@ public class VariableSyntetizer : ISControl
             }
         }
 
+        // A declaration ahead of its body (`function f(...) return t;`, for mutual recursion): no
+        // body here; the definition that follows in the region registers it (G124).
+        if (_streamer.Current?.Value == ";")
+        {
+            _streamer.MoveNext();
+            return;
+        }
         // Look ahead for `is`, then capture body tokens from the
         // architecture-level `begin` to the matching `end`. Inner if/case/
         // loop blocks have their own `begin`/`end` pairs so we count depth.
@@ -2023,13 +2051,16 @@ public class VariableSyntetizer : ISControl
         // `if` / `case` / `loop` / etc. Bench bug #24 (P4 key_index).
         var bodyTokens = new List<Token>();
         int innerDepth = 0;
+        bool inWait = false; // inside `wait … ;`: its `for` is a timeout, not a loop (r2: «Unexpected end of input»)
         while (_streamer.Current != null)
         {
             ParseTrace.Step(ref _fnIter, _streamer, _currentCt);
             string val = _streamer.Current.Value ?? string.Empty;
             string low = val.ToLower();
+            if (low == "wait") inWait = true;
+            else if (val == ";") inWait = false;
 
-            if (low == "for" || low == "while")
+            if ((low == "for" && !inWait) || low == "while")
             {
                 // Loop opener: increment once and consume tokens up to
                 // (and including) the matching `loop` keyword so it
@@ -2111,6 +2142,8 @@ public class VariableSyntetizer : ISControl
             };
             FunctionRegistry.Instance.Register(def);
             PackageRegistry.Instance.RegisterFunction(def, "global");
+            // Its body is checked now, called or not: compile errors and R2 are analysis errors (v3.2.4 E).
+            if (_checkBodies) _regionBodies.Add(def);
         }
 
         // Now consume the closing `end function;` / `end <name>;` tokens.
@@ -2269,6 +2302,13 @@ public class VariableSyntetizer : ISControl
         }
 
         // Optional 'is'.
+        // A declaration ahead of its body (`procedure p(...);`, for mutual recursion): no body here;
+        // the definition that follows in the region registers it (G124).
+        if (_streamer.Current?.Value == ";")
+        {
+            _streamer.MoveNext();
+            return;
+        }
         if (_streamer.Current?.Value?.ToLower() == "is")
         {
             _streamer.MoveNext();
@@ -2335,7 +2375,7 @@ public class VariableSyntetizer : ISControl
 
         if (!string.IsNullOrEmpty(procedureNameRaw))
         {
-            FunctionRegistry.Instance.Register(new FunctionDefinition
+            var procedure = new FunctionDefinition
             {
                 Name = procedureNameRaw,
                 Parameters = parameters,
@@ -2343,7 +2383,10 @@ public class VariableSyntetizer : ISControl
                 SourceFile = _sourceFile,
                 LocalVariables = localVariables,
                 IsFunction = false,   // procedures may have side effects
-            });
+            };
+            FunctionRegistry.Instance.Register(procedure);
+            // Its body is checked now, called or not: compile errors are analysis errors (v3.2.4 E).
+            if (_checkBodies && procedure.HasBody) _regionBodies.Add(procedure);
         }
 
         // If the loop exited without matching a real `end procedure`

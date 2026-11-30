@@ -677,8 +677,9 @@ public class DeltaCycleEngine : IDisposable
         unit.Executor.Start(unit.Unit.Body);
         var outcome = unit.Executor.Run();
         if (outcome == RunOutcome.Suspended)
-            throw new SimulationRuntimeException(
-                "a process with a sensitivity list cannot contain a wait statement", unit.Executor.SuspendedOn!.SourceLine);
+            throw new InvalidOperationException(
+                $"internal: the process at line {unit.Unit.SourceLine} runs on its sensitivity but suspended at the wait at line {unit.Executor.SuspendedOn!.SourceLine}; " +
+                "analysis (VhdlWaitRules, R1) rejects a process with a sensitivity list that reaches a wait, so this one was missed");
         return outcome == RunOutcome.Ended && EndedBy(unit.Executor);
     }
 

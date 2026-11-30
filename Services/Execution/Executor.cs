@@ -177,8 +177,9 @@ internal sealed class Executor
             var outcome = x.Loop();
             if (outcome == RunOutcome.Ended) throw new FunctionEndedRun(x.Ended!);
             if (outcome == RunOutcome.Suspended)
-                throw new SimulationRuntimeException(
-                    $"a function cannot wait (\"{activation.Body.Definition.Name}\")", x.SuspendedOn!.SourceLine);
+                throw new InvalidOperationException(
+                    $"internal: function \"{activation.Body.Definition.Name}\" suspended at the wait at line {x.SuspendedOn!.SourceLine}; " +
+                    "analysis (VhdlWaitRules, R2) rejects a function that reaches a wait, so this one was missed");
             return x._returned;
         }
         catch { x.Unwind(); throw; }

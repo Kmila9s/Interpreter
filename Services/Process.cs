@@ -50,7 +50,20 @@ public partial class Process : ISControl
     /// <see cref="SyntetizeBehaviour(CancellationToken)"/>. Its IR form is then wait-driven
     /// (<see cref="Ir.IrSensitivityKind.Wait"/>) instead of sensitivity-driven.
     /// </summary>
-    public bool HasWait { get; private set; } = false;
+    /// <summary>The statements in the IR, lowered once when the process is read (v3.2.4 E).</summary>
+    internal IReadOnlyList<Ir.IrStatement> Statements { get; private set; } = [];
+
+    /// <summary>The first wait the body reaches, directly or through calls (LRM rules, v3.2.4 E); null when it never waits.</summary>
+    internal Ir.Vhdl.WaitSite? FirstWait { get; private set; }
+
+    /// <summary>True when the process was written with a sensitivity list (also <c>process (all)</c>).</summary>
+    internal bool HasSensitivityList => _hasSensitivityList;
+
+    /// <summary>
+    /// R3: a written process with neither a sensitivity list nor a wait never suspends (GHDL warns
+    /// at analysis: «infinite loop for this process without a wait statement»; the run fails).
+    /// </summary>
+    public bool NeverSuspends => !IsEquivalent && !_hasSensitivityList && FirstWait is null;
 
     /// <summary>1-based source line of the <c>process</c> keyword (0 for an equivalent process).</summary>
     public int SourceLine { get; private set; }
@@ -95,6 +108,9 @@ public partial class Process : ISControl
         process.Tasks.Add(statement);
         process.SensitiveList.UnionWith(ImplicitSensitivity.SignalsIn(reads, scope));
         process.IsEquivalent = true;
+        process.Statements = Ir.Vhdl.VhdlStatementLowering.Lower(process.Tasks);
+        process.SourceLine = process.Statements.FirstOrDefault()?.SourceLine ?? 0;
+        process.FirstWait = Ir.Vhdl.VhdlWaitRules.FirstWait(process.Statements);
         return process;
     }
 
@@ -135,19 +151,11 @@ public partial class Process : ISControl
 
         progress.ReportPhase(0.7f, "Synthesizing process behavior", ProcessingPhase.ParsingProcess);
         SyntetizeBehaviour(cancellationToken);
-        // F-G-13d (Phase 2, 2026-07-22): if any nested body (if branch,
-        // case arm, loop) contains a wait, promote the process to
-        // wait-driven so the engine's process-wake scheduler picks it up
-        // instead of routing it through the sensitivity-driven path.
-        // Pre-Phase-2 HasWait was only set for TOP-level `wait` tokens,
-        // so a process with waits only inside an if body ran through
-        // its full body once at t=0 with the waits behaving as zero-delay
-        // yields — no time actually advanced.
-        HasWait = ContainsNestedWait(Tasks);
-        // A process with a sensitivity list cannot wait, nor call a procedure that does
-        // (LRM 11.3; GHDL: "process must not contain wait statement") — G118.
-        if (HasWait && _hasSensitivityList)
-            throw new ParserException("a process with a sensitivity list cannot contain a wait statement (nor call a procedure that waits)", SourceLine, 0);
+        Statements = Ir.Vhdl.VhdlStatementLowering.Lower(Tasks);
+        FirstWait = Ir.Vhdl.VhdlWaitRules.FirstWait(Statements);
+        // R1 (LRM 11.3, G118): a process with a sensitivity list cannot wait, nor call a procedure that does.
+        if (_hasSensitivityList && FirstWait is { } site)
+            throw Ir.Vhdl.VhdlWaitRules.SensitizedProcessWaits(site);
         progress.ReportPhase(1f, $"Process complete ({Tasks.Count} tasks)", ProcessingPhase.ParsingProcess);
     }
 
@@ -158,76 +166,6 @@ public partial class Process : ISControl
     /// wait-driven when top-level SyntetizeBehaviour didn't see a bare
     /// `wait` keyword. Cheap because process task lists rarely exceed
     /// a few dozen items and nesting depth is small.
-    /// </summary>
-    private static bool ContainsNestedWait(List<object> tasks, HashSet<string>? visitedProcs = null)
-    {
-        foreach (var t in tasks)
-        {
-            if (t is Interpreter.Repositories.WaitForStatement) return true;
-            if (t is Interpreter.Repositories.IfStructure ifs)
-            {
-                foreach (var b in ifs.Branches)
-                    if (ContainsNestedWait(b.Tasks, visitedProcs)) return true;
-            }
-            else if (t is Interpreter.Repositories.CaseStructure cs)
-            {
-                foreach (var b in cs.Branches)
-                    if (ContainsNestedWait(b.Tasks, visitedProcs)) return true;
-            }
-            else if (t is Interpreter.Repositories.ForLoopStructure fs)
-            {
-                if (ContainsNestedWait(fs.Tasks, visitedProcs)) return true;
-            }
-            else if (t is Interpreter.Repositories.WhileLoopStructure ws)
-            {
-                if (ContainsNestedWait(ws.Tasks, visitedProcs)) return true;
-            }
-            else if (t is Interpreter.Repositories.SimpleLoopStructure ss)
-            {
-                if (ContainsNestedWait(ss.Tasks, visitedProcs)) return true;
-            }
-            // Phase 3 (Session 26, 2026-07-22): detect waits reached only
-            // through procedure calls. Without this, a process that
-            // exclusively waits by delegating to a procedure would have
-            // HasWait = false, the delta engine would skip its implicit
-            // outer-loop wrapper, and the simulation would silently drop
-            // the wait behaviour.
-            //
-            // Detection scans the callee's body tokens (fast) with a
-            // visited-set cycle guard — VHDL permits mutually recursive
-            // procedures, and without the guard `A calls B calls A` would
-            // stack-overflow during Process.Syntetize.
-            else if (t is Interpreter.Repositories.ProcedureCallStatement pcall)
-            {
-                visitedProcs ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                if (!visitedProcs.Add(pcall.ProcedureName)) continue; // cycle → skip
-                var def = FunctionRegistry.Instance.Get(pcall.ProcedureName);
-                if (def is { HasBody: true } && BodyContainsWait(def.Body))
-                {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// Phase 3 (2026-07-22): cheap scan for a <c>wait</c> token in a procedure's
-    /// body. A string literal is one token, so a <c>report "wait"</c> doesn't
-    /// false-fire. Not transitive (a wait two calls deep slips through); the
-    /// transitive analysis over the IR replaces it in v3.2.4 E.
-    /// </summary>
-    private static bool BodyContainsWait(IReadOnlyList<Token> body)
-    {
-        foreach (var t in body)
-            if (!t.IsStringLiteral && t.Value.Equals("wait", StringComparison.OrdinalIgnoreCase))
-                return true;
-        return false;
-    }
-
-
-    /// <summary>
-    /// Synthesizes the sensitive list of the process.
     /// </summary>
     private void SyntentizeSensitiveList()
     {

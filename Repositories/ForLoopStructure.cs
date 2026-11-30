@@ -271,6 +271,9 @@ public class ForLoopStructure : ILoopStructure
         }
 
         string expr = exprBuilder.ToString().Trim();
+        // `for j in std_logic range '0' to '1'`: the subtype's name and `range` precede the first bound.
+        var prefix = System.Text.RegularExpressions.Regex.Match(expr, @"^[A-Za-z_][\w.]*\s+range\s+(.+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (prefix.Success) expr = prefix.Groups[1].Value.Trim();
         if (string.IsNullOrEmpty(expr))
             return (0, null);
 
@@ -279,7 +282,7 @@ public class ForLoopStructure : ILoopStructure
             return (simpleResult, null);
 
         // A bound over a signal or a variable is evaluated when the loop is entered (G113).
-        var compiled = ExpressionCompiler.TryCompile(expr, _variables, _streamer.Current?.SourceLine ?? 0);
+        var compiled = ExpressionCompiler.Compile(expr, _variables, _streamer.Current?.SourceLine ?? 0);
         return (ParsedRangeValue(expr), compiled is { ReadsState: true } ? compiled : null);
     }
 
