@@ -11,7 +11,7 @@ namespace Interpreter.Models;
 /// numeric_std operators with their result widths. <c>H</c>/<c>L</c> read as
 /// <c>1</c>/<c>0</c>; any other metavalue makes the value unknown.
 /// </summary>
-public static class LogicVector
+public sealed partial class LogicVector
 {
     /// <summary>
     /// The integer <paramref name="bits"/> (MSB first) stands for; false when it
