@@ -89,7 +89,8 @@ public partial class Operator
             case OperatorType.ARITH_OPERATION:
                 return Arith(l, lf, r, rf);
             default:
-                throw new NotImplementedException();
+                throw new InvalidOperationException(
+                    $"internal: the operator '{OperatorName}' ({OperatorType}) has no evaluation rule for {lf.Type} '{Text(l)}' and {rf.Type} '{Text(r)}'");
         }
     }
 
@@ -112,7 +113,8 @@ public partial class Operator
                 {
                     "=" => ok1 && ok2 && b1 == b2,
                     "!=" or "/=" => !ok1 || !ok2 || b1 != b2,
-                    _ => throw new Exception($"Operator type do not detected or even supported: {OperatorName}"),
+                    _ => throw new InvalidOperationException(
+                        $"the operator '{OperatorName}' is not supported between booleans ('{Text(l)}' {OperatorName} '{Text(r)}'): Kmila compares booleans with = and /= only"),
                 };
             case DATATYPES.STD_LOGIC:
             case DATATYPES.BIT:
@@ -136,7 +138,8 @@ public partial class Operator
                 return Relational(i1.CompareTo(i2));
             }
             default:
-                throw new Exception($"Datatype do not detected or even supported: {OperatorName}");
+                throw new InvalidOperationException(
+                    $"the operator '{OperatorName}' cannot compare {lf.Type} '{Text(l)}' ({lf.Name}) with {rf.Type} '{Text(r)}' ({rf.Name}): no comparison is defined for {lf.Type}");
         }
     }
 
@@ -215,7 +218,7 @@ public partial class Operator
         if (lf.Type is not (DATATYPES.INTEGER or DATATYPES.NATURAL) || rf.Type is not (DATATYPES.INTEGER or DATATYPES.NATURAL))
             throw new InvalidOperationException($"The datatypes do not match: {lf.Name}:{lf.Type} - {rf.Name}:{rf.Type}");
         if (!IsIntegral(l) || !IsIntegral(r))
-            return SolveRealOperation(Double(l), Double(r));
+            return IntegerArithmetic.ApplyReal(OperatorName, Double(l), Double(r));
         bool time = PhysicalTime.IsTimeMark(lf.TypeMark) || PhysicalTime.IsTimeMark(rf.TypeMark);
         TryInteger(l, out var x);
         TryInteger(r, out var y);
@@ -223,7 +226,7 @@ public partial class Operator
         return time ? (object)(long)result : LogicVector.ToInt32(result);
     }
 
-    // ── The unary operator (SolveLogicOperation(Variable)) ─────────────────────────────────
+    // ── The unary operator ─────────────────────────────────
 
     private object SolveUnary(IrValue v, OperandForm vf)
     {

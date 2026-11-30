@@ -9,7 +9,7 @@ namespace Interpreter.Ir.Vhdl;
 
 /// <summary>
 /// Describes a compiled VHDL expression as a tree (v3.2.4 D): the same operands and operators
-/// the evaluator reduces (<see cref="IrExpr.EvaluateRpn"/>), item by item and with the same arity
+/// the evaluator reduces (<see cref="IrExpr.EvaluateValue"/>), item by item and with the same arity
 /// rule (<see cref="Operator.IsUnary"/>), but building nodes instead of values. Operands resolve
 /// to the described objects through the expression's <see cref="IrScope"/>.
 /// </summary>

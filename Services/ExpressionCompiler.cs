@@ -814,7 +814,7 @@ internal sealed class ExpressionCompiler
         // Function-call return Variables (Name="Function-<fn>") come out of
         // ParseFunctionCall / StandardFunctions without a Size set. When
         // they're then used as an arith operand inside a folded expression,
-        // SolveArithOperation reads Size to pick the modular-arith width —
+        // the arithmetic operators read Size to pick the modular width —
         // a missing Size collapses width to 1 and turns 3+5 into 0. Infer
         // Size from the string length of the current Value so downstream
         // arith uses the right width. Only touches vector-typed values so
