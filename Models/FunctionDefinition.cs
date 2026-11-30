@@ -103,10 +103,8 @@ public class FunctionDefinition
     /// </summary>
     public string? PackageName { get; set; }
 
-    /// <summary>
-    /// Gets or sets whether this is a pure function (no side effects).
-    /// </summary>
-    public bool IsPure { get; set; } = true;
+    /// <summary>True for a function, false for a procedure (v3.2.4: was <c>IsPure</c>, which meant the same).</summary>
+    public bool IsFunction { get; set; } = true;
 
 
     /// <summary>

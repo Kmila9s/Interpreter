@@ -15,12 +15,27 @@ namespace Interpreter.Ir.Vhdl;
 /// </summary>
 public static class VhdlDesignAdapter
 {
-    /// <summary>The IR of <paramref name="entity"/>, whose elaborated lines come from <paramref name="lineMap"/>.</summary>
-    /// <exception cref="InvalidOperationException">The entity has no architecture.</exception>
+    // One description per design unit: every reader (the engine, the stimulus builder, synthesis,
+    // the flow diagrams) shares it, so expressions bind to one scope (v3.2.4 D).
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Entity, IrDesign> Described = new();
+
+    /// <summary>
+    /// The IR of <paramref name="entity"/>, whose elaborated lines come from <paramref name="lineMap"/>;
+    /// lowered once per unit. An entity without an architecture lowers to its interface
+    /// (<see cref="IrDesign.HasBody"/> false).
+    /// </summary>
     public static IrDesign From(Entity entity, ElaborationLineMap? lineMap = null)
     {
-        var arch = entity.Architecture
-            ?? throw new InvalidOperationException($"Entity '{entity.Name}' has no architecture.");
+        var design = Described.GetValue(entity, e => Lower(e, lineMap));
+        if (!ReferenceEquals(design.LineMap, lineMap))
+            throw new InvalidOperationException(
+                $"internal: design '{entity.Name}' was already described with another elaboration line map (a unit belongs to one parse)");
+        return design;
+    }
+
+    private static IrDesign Lower(Entity entity, ElaborationLineMap? lineMap)
+    {
+        var arch = entity.Architecture;
         var cells = new Dictionary<IrSignal, Variable>();
         var scope = new IrScope();
         IrSignal Lower(Variable v, IrObjectKind kind)
@@ -33,6 +48,17 @@ public static class VhdlDesignAdapter
 
         var ports = entity.Ports.Where(p => p is not null).Select(p => Lower(p, IrObjectKind.Port)).ToList();
         var generics = entity.Generics.Where(g => g is not null).Select(g => Lower(g, IrObjectKind.Generic)).ToList();
+        if (arch is null)
+            return new IrDesign
+            {
+                Name = entity.Name,
+                Ports = ports,
+                Generics = generics,
+                LineMap = lineMap,
+                Store = new SignalStore(cells, ports, ports),
+                Scope = scope,
+                HasBody = false,
+            };
         var signals = arch.Signals.Select(s => Lower(s, s.IsConstant ? IrObjectKind.Constant : IrObjectKind.Signal)).ToList();
 
         var store = new SignalStore(cells, ports, ports.Concat(signals));
@@ -47,6 +73,7 @@ public static class VhdlDesignAdapter
             .Select(task => ProcessOf(task, objectCells, Named, Lower))
             .ToList();
         foreach (var process in processes) IrBind.Body(process.Body, scope);
+        HashSet<Variable> visible = [.. objectCells, .. generics.Select(g => cells[g])];
 
         return new IrDesign
         {
@@ -58,6 +85,8 @@ public static class VhdlDesignAdapter
             LineMap = lineMap,
             Store = store,
             Scope = scope,
+            BodyName = arch.Name,
+            Instances = [.. arch.Instances.Select(i => new IrInstance(i, scope, visible))],
         };
     }
 

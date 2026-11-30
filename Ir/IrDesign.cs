@@ -27,6 +27,15 @@ public sealed class IrDesign
     /// <summary>The objects declared in the body: signals and constants.</summary>
     public IReadOnlyList<IrSignal> Signals { get; init; } = [];
 
+    /// <summary>The body's name (the VHDL architecture); null for a design described by its interface only.</summary>
+    public string? BodyName { get; init; }
+
+    /// <summary>False for a design described by its interface only (an entity without an architecture): no processes, signals or instances.</summary>
+    public bool HasBody { get; init; } = true;
+
+    /// <summary>The components and entities the body instantiates, in source order (v3.2.4 D).</summary>
+    public IReadOnlyList<IrInstance> Instances { get; init; } = [];
+
     /// <summary>The concurrent units, in declaration order, generates unrolled.</summary>
     public IReadOnlyList<IrProcess> Processes { get; init; } = [];
 

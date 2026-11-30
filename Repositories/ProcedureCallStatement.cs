@@ -164,7 +164,7 @@ public class ProcedureCallStatement : ISControl
 
         Arguments = [.. ParameterAssociation.ActualTexts(_associations)];
         var definition = FunctionRegistry.Instance.Get(ProcedureName);
-        if (definition is { IsPure: false, HasBody: true })
+        if (definition is { IsFunction: false, HasBody: true })
         {
             // An association that does not compile reports its error when the call runs, as before v3.2.2.
             try { Bind(definition); }
@@ -236,6 +236,6 @@ public class ProcedureCallStatement : ISControl
     {
         if (streamer.Current?.Type != IDENTIFIERS) return false;
         string name = streamer.Current.Value;
-        return FunctionRegistry.Instance.Get(name) is { IsPure: false };
+        return FunctionRegistry.Instance.Get(name) is { IsFunction: false };
     }
 }

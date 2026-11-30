@@ -146,14 +146,14 @@ public sealed class SubprogramBody
         return _view = new Ir.IrSubprogram
         {
             Name = Definition.Name,
-            IsFunction = Definition.IsPure,
+            IsFunction = Definition.IsFunction,
             SourceFile = Definition.SourceFile,
             Parameters = formals,
             Locals = locals,
             LoopParameters = loops,
             Body = Statements,
-            ReturnType = Definition.IsPure ? Ir.Vhdl.VhdlTypes.KindOf(Definition.ReturnType) : Ir.IrTypeKind.Unknown,
-            ReturnWidth = Definition.IsPure ? Definition.ReturnTypeSize : 0,
+            ReturnType = Definition.IsFunction ? Ir.Vhdl.VhdlTypes.KindOf(Definition.ReturnType) : Ir.IrTypeKind.Unknown,
+            ReturnWidth = Definition.IsFunction ? Definition.ReturnTypeSize : 0,
             Scope = scope,
         };
     }
