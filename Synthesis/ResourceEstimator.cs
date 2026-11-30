@@ -38,6 +38,10 @@ public static class ResourceEstimator
         int flipFlops = 0, luts = 0, dsps = 0;
         var clocks = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var memories = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        // A RAM is a memory register (Memory=true: written by a computed index alone); a memory
+        // also written at fixed indexes is registers (as ghdl synth), and its reads are not a RAM.
+        var rams = netlist.Cells.Where(c => c.Kind == CellKind.DFF && c.Attrs?.GetValueOrDefault("Memory") == "true")
+            .Select(c => c.Attrs!.GetValueOrDefault("Source")).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var cell in netlist.Cells)
         {
             int width = cell.Outputs.Count > 0 ? widthOf.GetValueOrDefault(cell.Outputs[0].NetId, 1) : 1;
@@ -66,6 +70,7 @@ public static class ResourceEstimator
                     break;
                 case CellKind.RAM_READ or CellKind.RAM_WRITE or CellKind.ROM_LOOKUP:
                     if (cell.Attrs is { } a && a.TryGetValue("Source", out var source)
+                        && (cell.Kind == CellKind.ROM_LOOKUP || rams.Contains(source))
                         && int.TryParse(a.GetValueOrDefault("N"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n)
                         && int.TryParse(a.GetValueOrDefault("Element"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int element))
                         memories[source] = Math.Max(memories.GetValueOrDefault(source), (long)n * element);

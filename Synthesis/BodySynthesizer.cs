@@ -41,6 +41,13 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     /// <summary>The objects last written by a memory write (their register is a memory).</summary>
     public HashSet<DriveKey> Memories { get; } = [];
 
+    /// <summary>
+    /// The objects also written whole or at a constant index (a reset or an initialisation loop):
+    /// <c>ghdl synth</c> keeps such a memory in registers, it infers a RAM only for one written by a
+    /// computed index alone (v3.2.4 H).
+    /// </summary>
+    public HashSet<DriveKey> StaticWrites { get; } = [];
+
     public BodySynthesizer(SynthesisContext ctx, string? group, HashSet<IrSubprogram>? inlining = null)
     {
         Ctx = ctx;
@@ -94,6 +101,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
             case IrOpaque:
             case IrRef:
                 WrittenWhole.Add(DriveKey.Whole(signal));
+                StaticWrites.Add(DriveKey.Whole(signal));
                 Running[DriveKey.Whole(signal)] = value;
                 Memories.Remove(DriveKey.Whole(signal));
                 return;
@@ -142,6 +150,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         Ctx.AddCell(CellKind.BUF, [new Pin("A", before.Id), new Pin("B", part.Id)], [new Pin("Y", after.Id)], Group,
             new Dictionary<string, string> { ["Op"] = "insert", ["Range"] = selectors });
         Running[whole] = after;
+        StaticWrites.Add(whole);
         if (!Parts.TryGetValue(whole, out var parts)) Parts[whole] = parts = [];
         parts[selectors] = part.Width;
     }

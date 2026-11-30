@@ -108,7 +108,11 @@ internal static class ProcessSynthesizer
             foreach (var (q, d) in body.Drivers(key, value))
             {
                 var attrs = new Dictionary<string, string> { ["Edge"] = clock.Edge.Rising ? "rising" : "falling" };
-                if (body.Memories.Contains(key)) attrs["Memory"] = "true";
+                if (body.Memories.Contains(key) && !body.StaticWrites.Contains(key))
+                {
+                    attrs["Memory"] = "true";
+                    attrs["Source"] = key.Signal.Name;
+                }
                 ctx.AddCell(CellKind.DFF, [new Pin("D", d.Id), new Pin("CLK", clk.Id)], [new Pin("Q", q.Id)], group, attrs);
             }
         }
