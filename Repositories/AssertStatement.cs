@@ -147,8 +147,8 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
         var msg = _message?.Render() ?? "Assertion violation";
         if (unevaluated is not null)
             msg += $" (Kmila could not evaluate the condition{(_line > 0 ? $" at line {_line}" : "")}: {unevaluated})";
-        ReportBus.Instance.Emit($"[assert-{Severity}] {msg}");
+        ReportBus.Instance.Emit(msg, $"assertion {Severity}", _line);
         // `severity failure` ends the simulation with an error (GHDL: "simulation failed").
-        return Severity == "failure" ? SimulationEnd.Failure(msg, _line) : null;
+        return Severity == "failure" ? SimulationEnd.Failure(msg, _line, "assertion failure") : null;
     }
 }

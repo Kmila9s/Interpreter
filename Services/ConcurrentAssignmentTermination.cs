@@ -35,11 +35,9 @@ internal static class ConcurrentAssignmentTermination
     /// </summary>
     /// <param name="cur">The token under inspection.</param>
     /// <param name="parenDepth">Current parenthesis nesting (0 = top level).</param>
-    /// <param name="inCondition">True while inside a when…else CONDITION, where a
-    /// '&lt;=' is a relational comparison rather than an assignment operator.</param>
     /// <param name="history">The RHS tokens emitted BEFORE <paramref name="cur"/>, in order.</param>
     public static bool IsStrayAssignmentOperator(
-        Token cur, int parenDepth, bool inCondition, IReadOnlyList<Token> history)
+        Token cur, int parenDepth, IReadOnlyList<Token> history)
     {
         if (parenDepth != 0) return false;
         var val = cur.Value;
@@ -49,12 +47,8 @@ internal static class ConcurrentAssignmentTermination
         if (val == ":=") return true;
         if (val != "<=") return false;
 
-        // A '<=' in a waveform/value context (not inside a condition) is the next
-        // statement's signal assignment.
-        if (!inCondition) return true;
-
-        // Inside a when…else CONDITION, a '<=' is normally a relational
-        // comparison. It is the next statement ONLY when it reads as
+        // A '<=' is normally a relational comparison — in a when…else condition and in a
+        // value too (`y <= a <= b` assigns a boolean, v3.2.4 I). It is the next statement ONLY when it reads as
         // `<operand> <target> <=` — two operands with no operator between them,
         // which is never valid in a boolean condition. The target may be a plain
         // identifier (`z <=`) or an indexed/sliced name (`z(0) <=`, whose last

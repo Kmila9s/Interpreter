@@ -44,13 +44,18 @@ public static class VectorIndexing
     /// range is the run-time error GHDL reports (<c>index (6) out of bounds (3 downto 0)</c>).
     /// </summary>
     public static (int Start, int Width) ElementAtRunTime(Variable v, int index, int length) =>
-        Element(v, index, length) ?? throw new SimulationRuntimeException($"index ({index}) out of bounds ({RangeText(v, length)})");
+        Element(v, index, length) ?? throw new SimulationRuntimeException(OutOfBounds(v, index, length));
 
-    private static string RangeText(Variable v, int length)
+    /// <summary>
+    /// GHDL's text, then the object (v3.2.4 J): <c>index (6) out of bounds (3 downto 0) of "mem"</c>;
+    /// when the declared range was not recorded, the range assumed says so.
+    /// </summary>
+    private static string OutOfBounds(Variable v, int index, int length)
     {
-        if (v.HasDeclaredRange) return $"{v.LeftBound} {(v.IsDownto ? "downto" : "to")} {v.RightBound}";
+        string name = string.IsNullOrEmpty(v.Name) ? "the object" : $"\"{v.Name}\"";
+        if (v.HasDeclaredRange) return $"index ({index}) out of bounds ({v.LeftBound} {(v.IsDownto ? "downto" : "to")} {v.RightBound}) of {name}";
         int units = v.ElementSize > 1 ? length / v.ElementSize : length;
-        return $"{units - 1} downto 0";
+        return $"index ({index}) out of bounds ({units - 1} downto 0) of {name} (its declared range was not recorded: {units} elements assumed)";
     }
 
     /// <summary>Storage span covering indices <paramref name="left"/>..<paramref name="right"/> (either direction), or null when either end is out of range.</summary>

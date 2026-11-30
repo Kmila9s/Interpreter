@@ -511,7 +511,7 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
 
     /// <summary>Publishes a numeric_std assertion warning (<c>NUMERIC_STD.&lt;what&gt;</c>), as GHDL prints it.</summary>
     internal static void NumericStdWarning(string what) =>
-        ReportBus.Instance.Emit($"[assert-warning] NUMERIC_STD.{what}");
+        ReportBus.Instance.Emit($"NUMERIC_STD.{what}", "assertion warning", file: "numeric_std-body.vhdl");
 
     /// <summary>
     /// Attempts to coerce types for type-mismatched operands.
@@ -628,7 +628,7 @@ public class Operator : IOperation, ILogicOperation, IArithOperation{
             {
                 // numeric_std returns all 'X' silently; the Synopsys packages warn.
                 if (!IsNumericStd(leftVariable) && !IsNumericStd(rightVariable))
-                    ReportBus.Instance.Emit("[assert-warning] There is an 'U'|'X'|'W'|'Z'|'-' in an arithmetic operand, the result will be 'X'(es).");
+                    ReportBus.Instance.Emit("There is an 'U'|'X'|'W'|'Z'|'-' in an arithmetic operand, the result will be 'X'(es).", "assertion warning", file: "std_logic_arith-body.vhdl");
                 return new string('X', width);
             }
             if (!TryNumber(leftVariable, out var a) || !TryNumber(rightVariable, out var b)) return new string('X', width);

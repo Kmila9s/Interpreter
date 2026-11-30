@@ -33,6 +33,33 @@ public static class VhdlDesignAdapter
         return design;
     }
 
+    /// <summary>
+    /// The interface of a unit known only by its declaration (an entity another file declares,
+    /// read by the registry's scan): its ports and generics, no body.
+    /// </summary>
+    public static IrDesign Interface(string name, IEnumerable<Variable> ports, IEnumerable<Variable> generics)
+    {
+        var cells = new Dictionary<IrSignal, Variable>();
+        var scope = new IrScope();
+        IrSignal Lower(Variable v, IrObjectKind kind)
+        {
+            var signal = VhdlTypes.SignalOf(v, kind);
+            cells[signal] = v;
+            scope.Bind(v, signal);
+            return signal;
+        }
+        var portList = ports.Where(p => p is not null).Select(p => Lower(p, IrObjectKind.Port)).ToList();
+        return new IrDesign
+        {
+            Name = name,
+            Ports = portList,
+            Generics = [.. generics.Where(g => g is not null).Select(g => Lower(g, IrObjectKind.Generic))],
+            Store = new SignalStore(cells, portList, portList),
+            Scope = scope,
+            HasBody = false,
+        };
+    }
+
     private static IrDesign Lower(Entity entity, ElaborationLineMap? lineMap)
     {
         var arch = entity.Architecture;

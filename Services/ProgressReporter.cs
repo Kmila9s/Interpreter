@@ -109,8 +109,6 @@ public enum ProcessingPhase
     ParsingLoop,
     /// <summary>Evaluating an expression.</summary>
     EvaluatingExpression,
-    /// <summary>Calculating resource usage.</summary>
-    CalculatingResources,
     /// <summary>Processing has completed successfully.</summary>
     Completed,
     /// <summary>Processing stopped due to an error.</summary>
@@ -236,7 +234,6 @@ public class ProgressReporter
         { ProcessingPhase.ParsingCaseStructure, (0.55f, 0.65f) },
         { ProcessingPhase.ParsingLoop,          (0.55f, 0.65f) },
         { ProcessingPhase.EvaluatingExpression, (0.70f, 0.80f) },
-        { ProcessingPhase.CalculatingResources, (0.80f, 0.95f) },
         { ProcessingPhase.Completed,            (0.95f, 1.00f) },
     };
 

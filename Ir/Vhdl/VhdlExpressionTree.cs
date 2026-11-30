@@ -23,12 +23,20 @@ internal static class VhdlExpressionTree
         var stack = new Stack<IrNode>();
         foreach (var item in expr.Postfix)
         {
-            if (item is Operator op) stack.Push(builder.Apply(op, stack, expr));
+            if (item is Operator op)
+            {
+                // A postfix form the compiler left malformed (an operator without its operands): the
+                // evaluator would fail too if it ran. Described as opaque, with the reason, not thrown.
+                if (!IrOps.IsKnown(op.OperatorName))
+                    return new IrOpaque(expr.Text, $"Kmila's expression compiler left '{op.OperatorName}' as an operator (line {expr.SourceLine})");
+                if (stack.Count < (op.IsUnary ? 1 : 2))
+                    return new IrOpaque(expr.Text, $"Kmila's expression compiler left operator '{op.OperatorName}' without its operands (line {expr.SourceLine})");
+                stack.Push(builder.Apply(op, stack, expr));
+            }
             else stack.Push(builder.Operand(item));
         }
         if (stack.Count != 1 || stack.Peek() is SignNode)
-            throw new InvalidOperationException(
-                $"internal: the expression \"{expr.Text}\" (line {expr.SourceLine}) does not reduce to one tree ({stack.Count} items left)");
+            return new IrOpaque(expr.Text, $"Kmila's expression compiler does not reduce this expression to one value ({stack.Count} items, line {expr.SourceLine})");
         return stack.Pop();
     }
 

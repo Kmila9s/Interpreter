@@ -76,11 +76,6 @@ public class IfStructure : ISControl
     private SequentialStatementReader? _reader;
 
     /// <summary>
-    /// Gets the list of tasks or operations to be executed if the condition is true.
-    /// </summary>
-    public List<object> Tasks { get; private set; } = new();
-
-    /// <summary>
     /// All branches (if, elsif*, else?) in order.
     /// </summary>
     public List<IfBranch> Branches { get; private set; } = new();
@@ -135,12 +130,6 @@ public class IfStructure : ISControl
             {
                 break;
             }
-        }
-
-        // Also populate the Tasks list with the first branch for backwards compatibility
-        if (Branches.Count > 0)
-        {
-            Tasks = Branches[0].Tasks;
         }
     }
 

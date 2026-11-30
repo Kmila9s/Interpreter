@@ -28,7 +28,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     /// <summary>Text of a literal value (rendered once at analysis); null for an expression.</summary>
     private readonly string? _literal;
     /// <summary>The value expression (built once at analysis); null for a literal or <c>writeline</c>.</summary>
-    private readonly Operation? _value;
+    private readonly Ir.IrExpr? _value;
 
     /// <summary>The file of <c>readline</c>; null otherwise.</summary>
     private readonly Variable? _file;
@@ -39,7 +39,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     /// <inheritdoc/>
     public int SourceLine => _sourceLine;
 
-    private TextioCall(string procedure, Variable line, string? literal, Operation? value,
+    private TextioCall(string procedure, Variable line, string? literal, Ir.IrExpr? value,
         Variable? file = null, AssignmentTarget? target = null, int sourceLine = 0)
     {
         _procedure = procedure;
@@ -91,7 +91,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
         if (value.Count == 1 && value[0].Value is { Length: 3 } c && c[0] == '\'' && c[2] == '\'')
             return new TextioCall(name, LineVariable(args[0][0], scope), c[1].ToString(), null, sourceLine: line);
         return new TextioCall(name, LineVariable(args[0][0], scope), null,
-            new Operation(string.Join(' ', value.Select(t => t.Value)), scope), sourceLine: line);
+            ExpressionCompiler.Compile(string.Join(' ', value.Select(t => t.Value)), scope, line), sourceLine: line);
     }
 
     private static Variable LineVariable(Token name, HashSet<Variable> scope) =>
@@ -120,7 +120,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
         }
         if (_procedure == "writeline")
         {
-            ReportBus.Instance.Emit(text.ToString());
+            ReportBus.Instance.Emit(text.ToString(), severity: null);
             text.Clear();
         }
         else

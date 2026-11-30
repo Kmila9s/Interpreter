@@ -151,9 +151,7 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
     {
         var rhs = new StringBuilder();
         int depth = 0;
-        // True while inside a when…else CONDITION (between a depth-0 `when` and the
-        // following depth-0 `else`/`;`), where a `<=` is a relational comparison.
-        bool inCondition = false, topLevelWhen = false;
+        bool topLevelWhen = false;
         var history = new List<Token>();
         while (stream.Current?.Value != ";")
         {
@@ -170,13 +168,12 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
 
             if (cur.Value == "(") depth++;
             else if (cur.Value == ")") depth--;
-            else if (depth == 0 && cur.Value.Equals("when", StringComparison.OrdinalIgnoreCase)) inCondition = topLevelWhen = true;
-            else if (depth == 0 && cur.Value.Equals("else", StringComparison.OrdinalIgnoreCase)) inCondition = false;
+            else if (depth == 0 && cur.Value.Equals("when", StringComparison.OrdinalIgnoreCase)) topLevelWhen = true;
             // C11: a stray assignment operator at the top level means the RHS ran
             // past a missing ';' into the next statement. In a variable assignment
             // a `<=` is always the relational operator, so only `:=` counts there.
             else if ((op == "<=" || cur.Value == ":=")
-                     && ConcurrentAssignmentTermination.IsStrayAssignmentOperator(cur, depth, inCondition, history))
+                     && ConcurrentAssignmentTermination.IsStrayAssignmentOperator(cur, depth, history))
                 throw new ValidationException(
                     $"';' expected to terminate the assignment to '{first.Value}' (found '{cur.Value}' — missing ';'?)", cur);
 

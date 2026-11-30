@@ -26,6 +26,13 @@ public sealed class SimulationRuntimeException : Exception, IRelocatable<Simulat
         File = file;
     }
 
+    /// <summary>Creates the error caused by <paramref name="inner"/> (Kmila could not compute a value the design needs).</summary>
+    public SimulationRuntimeException(string message, Exception inner)
+        : base(message, inner)
+    {
+        Reason = message;
+    }
+
     // The same error at another position; the original stays as the inner exception.
     private SimulationRuntimeException(SimulationRuntimeException original, int line, string? file)
         : base(Format(original.Reason, line, file), original)
@@ -68,3 +75,10 @@ public sealed class SimulationRuntimeException : Exception, IRelocatable<Simulat
         return located;
     }
 }
+
+/// <summary>
+/// The design never settles at one instant (a zero-delay loop): the run stops, as GHDL's
+/// <c>--stop-delta</c> does. An error of the design, not of Kmila (v3.2.4 J); it stays an
+/// <see cref="InvalidOperationException"/> for the callers that catch that.
+/// </summary>
+public sealed class DeltaLimitExceededException(string message) : InvalidOperationException(message);

@@ -30,24 +30,6 @@ public class Entity {
     /// </summary>
     public Architecture Architecture { get; private set; } = default!;
 
-    /// <summary>
-    /// Gets the hardware resource estimation for this entity.
-    /// Calculated after entity synthesis is complete.
-    /// </summary>
-    public Resources ResourceUsage { get; private set; } = default!;
-
-    /// <summary>
-    /// Gets or sets the whole-subtree resource estimation for this entity when
-    /// it is a structural parent (instantiates sub-components via port map):
-    /// its own logic plus every instantiated component's logic, recursively.
-    /// <c>null</c> for leaf entities — consumers fall back to
-    /// <see cref="ResourceUsage"/>. Populated by a post-parse aggregation pass
-    /// (see <see cref="Resources.ComputeHierarchical"/>), not during synthesis,
-    /// because the sibling entities it sums may not be parsed yet when this
-    /// entity's architecture is set.
-    /// </summary>
-    public Resources? HierarchicalResourceUsage { get; set; }
-
     private Tokenizer _tokenizer = new();
     private TokenStream _streamer = default!;
 
@@ -71,20 +53,10 @@ public class Entity {
 
 
     /// <summary>
-    /// Sets the architecture of the entity and calculates resource usage.
+    /// Sets the architecture of the entity (resources are estimated from its synthesis: <c>Synthesis.ResourceEstimator</c>).
     /// </summary>
     /// <param name="architecture">The architecture to set.</param>
-    public void SetArchitecture(Architecture architecture)
-    {
-        var progress = ProgressReporter.Instance;
-        Architecture = architecture;
-
-        // Calculate hardware resource estimates
-        progress.ReportPhase(0.5f, "Calculating resource usage", ProcessingPhase.CalculatingResources, Name);
-        ResourceUsage = new Resources(this);
-        ResourceUsage.Calculate();
-        progress.ReportPhase(1f, $"Resources: FF={ResourceUsage.FlipFlops}, IO={ResourceUsage.IOPins}", ProcessingPhase.CalculatingResources, Name);
-    }
+    public void SetArchitecture(Architecture architecture) => Architecture = architecture;
 
     /// <summary>
     /// Synthesizes the entity from raw data.

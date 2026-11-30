@@ -133,70 +133,27 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
         this.Variables = Variables;
         _rawData = RawData;
 
-        // v0.16.1: Support both signal assignment (<=) and variable assignment (:=)
-        bool isSignalAssignment = RawData.Contains("<=");
-        bool isVariableAssignment = RawData.Contains(":=");
-        IsVariableAssignment = isVariableAssignment && !isSignalAssignment;
-
-        if (isSignalAssignment || isVariableAssignment)
+        // v3.2.4 I: an Operation is an assignment with a target, split at its first top-level
+        // `<=`/`:=` (`y <= a <= b` assigns a comparison; `v := a <= b` too). A condition or a value
+        // is compiled by ExpressionCompiler, never built as an Operation.
+        var (lhs, assignOp, rhs) = SplitAssignment(RawData) ?? throw new ArgumentException(
+            $"internal: '{RawData}' (line {sourceLine}) is not an assignment; an Operation needs a target " +
+            "(a condition or a value is compiled by ExpressionCompiler)", nameof(RawData));
+        IsVariableAssignment = assignOp == ":=";
+        AggregateTarget = AggregateTarget.TryParse(lhs, this.Variables, SourceLine);
+        Target = AggregateTarget is null ? AssignmentTarget.Resolve(lhs, this.Variables) : null;
+        if (Target?.Path.FieldError is { } fieldError)
+            throw new Parser.Models.ParserException(fieldError, SourceLine, 0, lhs);
+        string targetName = lhs[..^TargetSelectors(lhs).Length].Trim();
+        Result = Target?.Base ?? AggregateTarget?.Elements[0].Base
+            ?? throw new Parser.Models.ParserException($"no declaration for \"{targetName}\" (the target of '{RawData.Trim()}')", SourceLine, 0, targetName);
+        RawData = rhs;
+        if (!IsVariableAssignment)
         {
-            // Determine which operator to use for splitting
-            string assignOp = isSignalAssignment ? "<=" : ":=";
-            var splitted = RawData.Trim().Split(assignOp);
-
-            if (splitted.Length >= 2)
-            {
-                string varName = splitted[0].Trim();
-                AggregateTarget = AggregateTarget.TryParse(varName, this.Variables, SourceLine);
-                Target = AggregateTarget is null ? AssignmentTarget.Resolve(varName, this.Variables) : null;
-                if (Target?.Path.FieldError is { } fieldError)
-                    throw new Parser.Models.ParserException(fieldError, SourceLine, 0, varName);
-                var foundVar = Target?.Base ?? AggregateTarget?.Elements[0].Base;
-
-                if (foundVar is null)
-                {
-                    if (isSignalAssignment)
-                    {
-                        // The <= might be a comparison operator, not assignment
-                        // Create a temporary result variable for condition
-                        Result = new Variable("ConditionResult", "false", Constants.DATATYPES.BOOLEAN);
-                        Result.PortType = Constants.PortType.OUT;
-                    }
-                    else
-                    {
-                        // For := with unknown variable, create a temporary variable
-                        // This handles local variables in procedures/processes
-                        Result = new Variable(varName, "0", Constants.DATATYPES.STD_LOGIC_VECTOR);
-                        Result.PortType = Constants.PortType.OUT;
-                        RawData = splitted[1].Trim();
-                    }
-                }
-                else
-                {
-                    Result = foundVar;
-                    RawData = splitted[1].Trim();
-                    if (isSignalAssignment)
-                    {
-                        Waveform = Models.Waveform.Parse(RawData, this.Variables);
-                        RawData = Waveform.FirstValue;
-                        if (Waveform.Elements.Count > 1)
-                            _laterElements = [.. Waveform.Elements.Skip(1).Select(e => ExpressionCompiler.Compile(e.Value, this.Variables, SourceLine))];
-                    }
-                }
-            }
-            else
-            {
-                // Malformed assignment - treat as condition
-                Result = new Variable("ConditionResult", "false", Constants.DATATYPES.BOOLEAN);
-                Result.PortType = Constants.PortType.OUT;
-            }
-        }
-        else
-        {
-            // No assignment operator - this is a condition/expression, not an assignment
-            // Create a temporary result variable to hold the condition result
-            Result = new Variable("ConditionResult", "false", Constants.DATATYPES.BOOLEAN);
-            Result.PortType = Constants.PortType.OUT;
+            Waveform = Models.Waveform.Parse(RawData, this.Variables);
+            RawData = Waveform.FirstValue;
+            if (Waveform.Elements.Count > 1)
+                _laterElements = [.. Waveform.Elements.Skip(1).Select(e => ExpressionCompiler.Compile(e.Value, this.Variables, SourceLine))];
         }
         // v1.18.0 (P4/C8): a signal assignment whose target is an input port is
         // illegal — GHDL: `port "X" can't be assigned`. Gated on
@@ -214,7 +171,6 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
         var compiler = new ExpressionCompiler(RawData, Variables, SourceLine,
             shape: AggregateTarget is not null ? null : Target?.Path.StaticShape ?? Result);
         Expr = compiler.Compile();
-        if (compiler.HasComparison) Result.PortType = Constants.PortType.OUT;
 
         // v1.19.0 (P4/C4+C5): type/width validation for a single-atom assignment
         // (gated like C8 so comparisons are never mistaken for assignments).
@@ -264,7 +220,7 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
         {
             if (AggregateTarget is { } va) va.Assign(scheduler, computedValue, SourceLine, immediate: true);
             else if (Target is { } vt) vt.Assign(scheduler, computedValue, SourceLine, immediate: true);
-            else Result.Value = computedValue;   // procedure-local temporary (no declared target)
+            else throw new InvalidOperationException($"internal: variable assignment without a target at Line {SourceLine}");
             return;
         }
         var waveform = WaveformValues(computedValue);
@@ -312,11 +268,20 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
     public IEnumerable<string> ReadTexts => [TargetSelectors(AssignmentSides(_rawData).Lhs), RawRhs];
 
     /// <summary>The text before and after the assignment operator (<c>&lt;=</c>, else <c>:=</c>); empty sides when there is none.</summary>
-    internal static (string Lhs, string Rhs) AssignmentSides(string statement)
+    internal static (string Lhs, string Rhs) AssignmentSides(string statement) =>
+        SplitAssignment(statement) is { } sides ? (sides.Lhs, sides.Rhs) : (string.Empty, string.Empty);
+
+    /// <summary>
+    /// The target, operator and value of an assignment, split at its first <c>&lt;=</c> or
+    /// <c>:=</c> outside parentheses and literals; null when there is none.
+    /// </summary>
+    internal static (string Lhs, string Op, string Rhs)? SplitAssignment(string statement)
     {
-        int opIdx = statement.IndexOf("<=", StringComparison.Ordinal);
-        if (opIdx < 0) opIdx = statement.IndexOf(":=", StringComparison.Ordinal);
-        return opIdx < 0 ? (string.Empty, string.Empty) : (statement[..opIdx].Trim(), statement[(opIdx + 2)..].Trim());
+        int signal = VhdlText.TopLevelSplit(statement, "<=") is { Count: > 1 } s ? s[0].Length : -1;
+        int variable = VhdlText.TopLevelSplit(statement, ":=") is { Count: > 1 } v ? v[0].Length : -1;
+        int at = signal < 0 ? variable : variable < 0 ? signal : Math.Min(signal, variable);
+        if (at < 0) return null;
+        return (statement[..at].Trim(), statement.Substring(at, 2), statement[(at + 2)..].Trim());
     }
 
     /// <summary>
@@ -341,8 +306,7 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
     /// aggregate target, or nothing for a condition.
     /// </summary>
     public IEnumerable<Variable> WrittenObjects =>
-        AggregateTarget is { } aggregate ? aggregate.Elements.Select(e => e.Base)
-        : Result is null ? [] : [Result];
+        AggregateTarget is { } aggregate ? aggregate.Elements.Select(e => e.Base) : [Result];
 
     /// <summary>
     /// G55: an aggregate target takes a value of exactly its total width when
@@ -396,11 +360,9 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
     /// </summary>
     private void ValidateAssignmentTypeWidth()
     {
-        // LHS must be a real, whole declared target (not a stub, not the BOOLEAN
-        // ConditionResult of a comparison, not a part target — checked by
+        // LHS must be a real, whole declared target (not a stub, not a part target — checked by
         // ValidatePartialTarget — and not undetermined).
-        if (Result is null || Result.IsStub || Target is { IsPartial: true }) return;
-        if (string.Equals(Result.Name, "ConditionResult", StringComparison.Ordinal)) return;
+        if (Result.IsStub || Target is { IsPartial: true }) return;
         var lhsType = Result.Type;
         if (lhsType == Constants.DATATYPES.UNKNOWN) return;
 

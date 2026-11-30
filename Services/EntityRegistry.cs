@@ -91,11 +91,6 @@ public class ComponentInstance
     /// <summary>1-based line of the instantiation (0 when unknown).</summary>
     public int SourceLine { get; set; }
 
-    /// <summary>
-    /// Gets or sets the resolved entity info (after lookup).
-    /// </summary>
-    public EntityInfo? ResolvedEntity { get; set; }
-
     /// <summary>Diagnostic-friendly representation of the component instance.</summary>
     public override string ToString() => $"{InstanceName}: {LibraryName}.{EntityName}";
 }
@@ -129,18 +124,12 @@ public class EntityRegistry
     }
 
     private readonly Dictionary<string, EntityInfo> _entities = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, List<ComponentInstance>> _componentInstances = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _scannedFiles = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Gets all registered entities.
     /// </summary>
     public IReadOnlyDictionary<string, EntityInfo> Entities => _entities;
-
-    /// <summary>
-    /// Gets all component instances by parent entity.
-    /// </summary>
-    public IReadOnlyDictionary<string, List<ComponentInstance>> ComponentInstances => _componentInstances;
 
     /// <summary>
     /// Scans a single VHDL file for entity definitions.
@@ -415,35 +404,11 @@ public class EntityRegistry
     public bool ContainsEntity(string entityName) => _entities.ContainsKey(entityName);
 
     /// <summary>
-    /// Registers a component instance for a parent entity.
-    /// </summary>
-    public void RegisterComponentInstance(string parentEntityName, ComponentInstance instance)
-    {
-        if (!_componentInstances.ContainsKey(parentEntityName))
-        {
-            _componentInstances[parentEntityName] = new List<ComponentInstance>();
-        }
-        _componentInstances[parentEntityName].Add(instance);
-
-        // Try to resolve the entity
-        instance.ResolvedEntity = GetEntity(instance.EntityName);
-    }
-
-    /// <summary>
-    /// Gets all component instances for a parent entity.
-    /// </summary>
-    public List<ComponentInstance> GetComponentInstances(string parentEntityName)
-    {
-        return _componentInstances.TryGetValue(parentEntityName, out var instances) ? instances : new List<ComponentInstance>();
-    }
-
-    /// <summary>
-    /// Clears all registered entities and instances.
+    /// Clears all registered entities and scanned files.
     /// </summary>
     public void Clear()
     {
         _entities.Clear();
-        _componentInstances.Clear();
         _scannedFiles.Clear();
     }
 

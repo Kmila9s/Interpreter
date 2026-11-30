@@ -35,6 +35,15 @@ public class SimulationConfig
 
     /// <summary>How objects declared without <c>:=</c> start (LRM by default).</summary>
     public InitialValuePolicy InitialValues { get; init; } = InitialValuePolicy.Lrm;
+
+    /// <summary>
+    /// The file the design was read from, as its messages name it (<c>tb.vhdl:20:@5ns:(report note): …</c>);
+    /// when null, <c>&lt;design&gt;.vhdl</c>.
+    /// </summary>
+    public string? SourceName { get; init; }
+
+    /// <summary>The file name the run's messages cite.</summary>
+    public string MessageFile => SourceName ?? $"{Design.Name}.vhdl";
 }
 
 /// <summary>Initial values of objects declared without an explicit <c>:=</c>.</summary>

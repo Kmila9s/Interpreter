@@ -12,10 +12,4 @@ public interface IDeferredOperand
 {
     /// <summary>The operand's value now.</summary>
     Variable Evaluate();
-
-    /// <summary>Signals the value depends on, or null when it may read any signal in scope (re-run every delta).</summary>
-    IEnumerable<Variable>? Inputs { get; }
-
-    /// <summary>Width in bits of the value (synthesis nets).</summary>
-    int Width { get; }
 }

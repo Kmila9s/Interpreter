@@ -530,9 +530,13 @@ public class DeltaCycleEngine : IDisposable
                     // F-G-08 pass 3 diag: silently break so subsequent instants still run.
                     break;
                 }
-                throw new InvalidOperationException(
-                    $"Delta cycle limit ({MAX_DELTA_CYCLES}) exceeded at {_nowFs} fs. " +
-                    "Possible combinational loop in design.");
+                // v3.2.4 J: when, and which signals kept changing (where the loop is).
+                var looping = _lastDeltaChanges.Take(8).Select(s => s.Name).ToList();
+                throw new DeltaLimitExceededException(
+                    $"Delta cycle limit ({MAX_DELTA_CYCLES}) exceeded at {PhysicalTime.Readable(_nowFs)}: " +
+                    (looping.Count == 0 ? "no signal changed in the last delta (a process keeps waking)" :
+                        $"{string.Join(", ", looping)}{(_lastDeltaChanges.Count > looping.Count ? $" and {_lastDeltaChanges.Count - looping.Count} more" : "")} still change every delta") +
+                    ". Possible combinational loop in design: break it with a register or a delay (after).");
             }
         }
         while (hasMoreWork && !_cts.IsCancellationRequested);
@@ -604,6 +608,7 @@ public class DeltaCycleEngine : IDisposable
 
         // Commit the delta (drivers, resolution, history, attributes, events).
         var changedSignals = CommitDelta();
+        _lastDeltaChanges = changedSignals;
 
         // Wake the units sensitive to what changed (they run in the next delta).
         if (changedSignals.Count > 0)
@@ -633,6 +638,9 @@ public class DeltaCycleEngine : IDisposable
     /// resolved value, and the changes are recorded (history with source lines,
     /// signal attributes, frame event). Returns the signals that changed.
     /// </summary>
+    // The signals the last delta changed (what a delta-limit error names).
+    private IReadOnlyCollection<IrSignal> _lastDeltaChanges = [];
+
     private IReadOnlyCollection<IrSignal> CommitDelta()
     {
         // Apply all scheduled updates, each change with the 1-based source line of the

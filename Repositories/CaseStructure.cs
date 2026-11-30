@@ -160,11 +160,6 @@ public class CaseStructure : ISControl
     public bool HasSelectorSlice => _selectorSliceHigh >= 0 && _selectorSliceLow >= 0;
 
     /// <summary>
-    /// Gets the list of tasks (for compatibility).
-    /// </summary>
-    public List<object> Tasks { get; private set; } = new();
-
-    /// <summary>
     /// Gets all 'when' branches.
     /// </summary>
     public List<CaseWhenBranch> Branches { get; private set; } = new();
@@ -351,12 +346,6 @@ public class CaseStructure : ISControl
             throw new ParserException(
                 $"case on '{_selectorName}' does not cover all choices; add 'when others =>'",
                 _streamer.Current ?? _streamer.Previous);
-        }
-
-        // Populate Tasks with first branch for compatibility
-        if (Branches.Count > 0)
-        {
-            Tasks = Branches[0].Tasks;
         }
     }
 

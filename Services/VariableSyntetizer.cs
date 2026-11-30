@@ -517,13 +517,9 @@ public class VariableSyntetizer : ISControl
             string[] basicOps = ["**", "*", "-", "+", "/"];
             if (basicOps.Any(rawOperation.Contains))
             {
-                Operation op = new(rawOperation, _comparator);
-                var outData = op.Execute();
-                if (outData is Variable variable)
-                {
-                    outData = variable.Value;
-                }
-                varValue = outData;
+                // A bound or initial value with arithmetic (v3.2.4 I: compiled, never an Operation without a target).
+                varValue = ElaborationValue.Of(rawOperation, _comparator, _streamer.Current?.SourceLine ?? 0,
+                    $"the value '{rawOperation}'", requireStatic: false).Value!;
                 for (int i = 0; i < index; _streamer?.MoveNext(), i++) ;
                 return varValue;
             }
@@ -691,11 +687,8 @@ public class VariableSyntetizer : ISControl
             {
                 var scope = new HashSet<Variable>(_comparator);
                 scope.UnionWith(Variables);
-                value = new Operation($"{call} ( {args} )", scope).Evaluate() switch
-                {
-                    Variable v => v.Value,
-                    var other => other ?? new object(),
-                };
+                value = ElaborationValue.Of($"{call} ( {args} )", scope, _streamer.Current?.SourceLine ?? 0,
+                    $"the initial value {call}({args})", requireStatic: false).Value ?? new object();
             }
             catch (Exception e) when (e is not ParserException)
             {
@@ -802,57 +795,6 @@ public class VariableSyntetizer : ISControl
         }
 
         return value;
-    }
-
-    /// <summary>
-    /// Evaluates an argument expression for function calls.
-    /// Handles variable references, literals, and simple expressions.
-    /// v0.15.0: Added to support constant evaluation with function calls.
-    /// v0.15.0: Now also checks PackageRegistry for package constants.
-    /// </summary>
-    /// <param name="argExpr">The argument expression string.</param>
-    /// <returns>The evaluated value.</returns>
-    private object EvaluateArgumentExpression(string argExpr)
-    {
-        // Try to find variable reference first
-        var argVar = _comparator.FirstOrDefault(p => p.Name.Equals(argExpr, StringComparison.OrdinalIgnoreCase));
-        if (!ReferenceEquals(argVar, null))
-            return argVar.Value ?? 0;
-
-        // Check Variables being declared
-        argVar = Variables.FirstOrDefault(p => p.Name.Equals(argExpr, StringComparison.OrdinalIgnoreCase));
-        if (!ReferenceEquals(argVar, null))
-            return argVar.Value ?? 0;
-
-        // v0.15.0: Package constant lookup disabled for debugging
-        // var packageConst = PackageRegistry.Instance.GetConstant(argExpr);
-        // if (packageConst != null && packageConst.Value != null)
-        //     return packageConst.Value;
-
-        // Try parsing as integer
-        if (int.TryParse(argExpr, out int argInt))
-            return argInt;
-
-        // Check for expression with operators
-        string[] basicOps = { "**", "*", "-", "+", "/" };
-        if (basicOps.Any(argExpr.Contains))
-        {
-            try
-            {
-                Operation op = new(argExpr, _comparator);
-                var outData = op.Execute();
-                if (outData is Variable variable)
-                    return variable.Value ?? 0;
-                return outData ?? 0;
-            }
-            catch
-            {
-                return 0;
-            }
-        }
-
-        // Return as string if nothing else works
-        return argExpr;
     }
 
     /// <summary>
@@ -2539,8 +2481,14 @@ public class VariableSyntetizer : ISControl
             if (pkg?.Value is int pi) return pi;
             if (pkg?.Value is string ps && int.TryParse(ps, out int pp)) return pp;
         }
-        try { return Convert.ToInt32(varValue); }
-        catch { return 0; }
+        try { return Convert.ToInt32(varValue, System.Globalization.CultureInfo.InvariantCulture); }
+        catch (Exception e) when (e is FormatException or InvalidCastException or OverflowException)
+        {
+            // Best effort (the legacy range arithmetic): the bound counts as 0, and the log says which value was not a number.
+            SkipDiagnosticLog.Instance.AddWarning("VHD-BOUND-NOT-INTEGER", varValue?.ToString() ?? "",
+                $"the range bound or size '{varValue}' is not an integer ({e.Message}); 0 was used");
+            return 0;
+        }
     }
 
     /// <summary>

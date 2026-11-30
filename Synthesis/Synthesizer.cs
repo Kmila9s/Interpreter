@@ -1,82 +1,36 @@
-using Interpreter.Repositories;
+using Interpreter.Ir;
 using Interpreter.Services;
-using Parser.Models;
 
 namespace Interpreter.Synthesis;
 
 /// <summary>
-/// Public entry point: turn a parsed <see cref="Entity"/> into a
-/// <see cref="Netlist"/>. Pure function — no simulation state, no
-/// mutation. Safe to call after parse, before run, or while a
-/// simulation is paused.
+/// Turns a design described in the IR into a netlist (v3.2.4 G): its ports and signals, a black
+/// box per component instance, and the cells of every process and concurrent statement
+/// (generates already unrolled). Reads only the public IR.
 /// </summary>
 public static class Synthesizer
 {
-    /// <summary>Diagnostic for an aggregate assignment target <c>(a, b) &lt;= …</c> (simulated, not synthesised yet).</summary>
     internal const string AggregateTargetNote = "Aggregate assignment target (a, b) <= … not yet synthesised.";
 
     /// <summary>
-    /// Synthesise the entity's first architecture into a gate-level
-    /// netlist. Each architecture task (concurrent assign, conditional,
-    /// selected, process) is delegated to its specialised lowerer; the
-    /// shared <see cref="SynthesisContext"/> accumulates nets and cells
-    /// in declaration order so the renderer can group cells by source
-    /// line in Naive view.
+    /// The netlist of <paramref name="design"/>; <paramref name="resolve"/> gives the unit an
+    /// instance elaborates (a design hierarchy's, specialized by the generic map); an instance it
+    /// does not resolve takes the interface of the entity the registry knows by that name.
     /// </summary>
-    public static Netlist Synthesize(Entity entity)
+    public static Netlist Synthesize(IrDesign design, Func<IrInstance, IrDesign?>? resolve = null)
     {
-        if (entity == null) throw new ArgumentNullException(nameof(entity));
-        var ctx = new SynthesisContext(entity.Name);
-
-        // Seed the netlist with every port and signal. Doing this up front
-        // means the diagram has a complete I/O strip even when the
-        // architecture is empty (parse-only view).
-        foreach (var p in entity.Ports) ctx.AddPort(p);
-        if (entity.Architecture != null)
-        {
-            foreach (var s in entity.Architecture.Signals) ctx.AddSignal(s);
-
-            // Component instantiations live in EntityRegistry (populated by
-            // Architecture.SyntetizeBehaviour), not in Architecture.Tasks.
-            // Emit one BLACKBOX_COMPONENT cell per instance so hierarchical
-            // designs (e.g. capstone-calc's calc_top) surface their
-            // sub-modules in the schematic instead of rendering as a
-            // handful of orphan primitives.
-            ComponentSynthesizer.SynthesizeAll(entity.Name, ctx);
-
-            HashSet<Variable> scope = entity.Architecture.GetAllSignals();
-            foreach (var task in entity.Architecture.Tasks)
-            {
-                switch (task)
-                {
-                    case Operation { AggregateTarget: not null }:
-                        ctx.AddDiagnostic("Unsupported", AggregateTargetNote);
-                        break;
-                    case Operation op:
-                        ConcurrentAssignSynthesizer.Synthesize(op, ctx);
-                        break;
-                    case ConditionalAssignment ca:
-                        ConditionalAssignSynthesizer.Synthesize(ca, scope, ctx);
-                        break;
-                    case SelectedAssignment sa:
-                        SelectedAssignSynthesizer.Synthesize(sa, scope, ctx);
-                        break;
-                    case Process pr:
-                        ProcessSynthesizer.Synthesize(pr, scope, ctx);
-                        break;
-                    case IfStructure:
-                    case GenerateBlock:
-                        // Top-level if/generate at the architecture level
-                        // is rare and not yet decomposed. Surface a
-                        // diagnostic; the diagram is otherwise still
-                        // useful for the parts we did synthesise.
-                        ctx.AddDiagnostic("Unsupported",
-                            $"Architecture-level {task.GetType().Name} not yet synthesised.");
-                        break;
-                }
-            }
-        }
-
+        ArgumentNullException.ThrowIfNull(design);
+        var ctx = new SynthesisContext(design.Name);
+        foreach (var port in design.Ports) ctx.AddPort(port);
+        foreach (var signal in design.Signals.Where(s => s.Kind != IrObjectKind.Constant)) ctx.NetOf(signal);
+        foreach (var instance in design.Instances) ComponentSynthesizer.Synthesize(instance, resolve?.Invoke(instance) ?? ByName(instance), ctx);
+        foreach (var process in design.Processes) ProcessSynthesizer.Synthesize(process, ctx);
         return ctx.Build();
     }
+
+    // A unit outside the hierarchy (another file the build scanned): its interface, by name.
+    private static IrDesign? ByName(IrInstance instance) =>
+        EntityRegistry.Instance.GetEntity(instance.Unit) is { } entity
+            ? Ir.Vhdl.VhdlDesignAdapter.Interface(entity.Name, entity.Ports, entity.Generics)
+            : null;
 }

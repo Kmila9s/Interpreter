@@ -400,7 +400,6 @@ public class Architecture
                                     if (entityInstance != null)
                                     {
                                         Instances.Add(entityInstance);
-                                        EntityRegistry.Instance.RegisterComponentInstance(EntityName, entityInstance);
                                     }
                                 }
                                 catch
@@ -439,7 +438,6 @@ public class Architecture
                             if (instance != null)
                             {
                                 Instances.Add(instance);
-                                EntityRegistry.Instance.RegisterComponentInstance(EntityName, instance);
                             }
                         }
                         catch
