@@ -139,7 +139,7 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
         if (stream.Current is not { Type: IDENTIFIERS or QUALIFIED_IDENTIFIERS }) return null;
         stream.SetRollBack();
         try { ReadNameTarget(stream, []); return stream.Current; }
-        catch (ParserException) { return null; }
+        catch (ParserException) { /* not a name target: the caller tries the other statement forms */ return null; }
         finally { stream.RollBack(); }
     }
 
