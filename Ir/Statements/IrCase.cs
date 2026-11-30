@@ -6,7 +6,8 @@ using Interpreter.Services.Execution;
 namespace Interpreter.Ir;
 
 /// <summary>One alternative of an <see cref="IrCase"/>: its choices (empty for <c>others</c>), its line and statements.</summary>
-public sealed record IrCaseAlternative(IReadOnlyList<IrChoice> Choices, bool IsOthers, int Line, IReadOnlyList<IrStatement> Body);
+/// <param name="Text">The choices as written, joined by <c> | </c> (<c>others</c> for the catch-all).</param>
+public sealed record IrCaseAlternative(IReadOnlyList<IrChoice> Choices, bool IsOthers, int Line, IReadOnlyList<IrStatement> Body, string Text);
 
 /// <summary><c>case</c>: runs the branch whose choices hold the selector's value.</summary>
 public sealed class IrCase : IrStatement
@@ -37,6 +38,13 @@ public sealed class IrCase : IrStatement
         }
     }
 
+    /// <summary>The selector as written: an object with its slice (<c>op(3 downto 0)</c>) or an expression; <c>?</c> when unreadable.</summary>
+    public string SelectorText =>
+        !string.IsNullOrWhiteSpace(Selection.SelectorName ?? Selection.Selector?.Name)
+            ? (Selection.SelectorName is { Length: > 0 } name ? name : Selection.Selector!.Name).Trim()
+              + (Selection.HasSelectorSlice ? $"({Selection.SelectorSliceHigh} downto {Selection.SelectorSliceLow})" : "")
+            : string.IsNullOrWhiteSpace(Selection.SelectorExpression) ? "?" : Selection.SelectorExpression.Trim();
+
     /// <summary>True for <c>case?</c> (matching: <c>-</c> in a choice matches anything).</summary>
     public bool Matching => Selection.IsMatching;
 
@@ -48,7 +56,8 @@ public sealed class IrCase : IrStatement
             var scope = BoundScope;
             return [.. Selection.Branches.Select((b, i) => new IrCaseAlternative(
                 b.IsOthers ? [IrChoiceOthers.Instance] : [.. b.Compiled.Select(c => c.View(scope))],
-                b.IsOthers, b.ConditionLine, BranchBodies[i]))];
+                b.IsOthers, b.ConditionLine, BranchBodies[i],
+                b.IsOthers ? "others" : string.Join(" | ", b.Choices.Select(c => c.Trim()).Where(c => c.Length > 0))))];
         }
     }
 

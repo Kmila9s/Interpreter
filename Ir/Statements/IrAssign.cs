@@ -88,6 +88,18 @@ public sealed class IrAssign(IAssignment assignment) : IrStatement
     private static IrObjectTarget ObjectTarget(AssignmentTarget target, IrScope scope) =>
         new(scope.Resolve(target.Base), target.Base.Name, VhdlExpressionTree.PathOf(target.Path, scope));
 
+    /// <summary>The target as written (<c>y</c>, <c>q(3)</c>, <c>(a, b)</c>).</summary>
+    public string TargetText => Assignment switch
+    {
+        Operation op => Operation.AssignmentSides(op.RawData).Lhs.Trim(),
+        ConditionalAssignment c => c.TargetName,
+        SelectedAssignment s => s.TargetName,
+        _ => string.Empty,
+    };
+
+    /// <summary>The selector of a selected assignment as written, or null.</summary>
+    public string? SelectorText => (Assignment as SelectedAssignment)?.SelectorExpression;
+
     /// <summary>The selector of a selected assignment, or null.</summary>
     public IrNode? Selector => Assignment is SelectedAssignment s
         ? s.CompiledSelector?.RootIn(BoundScope) ?? new IrOpaque(s.SelectorExpression, "the selector expression did not compile")

@@ -312,7 +312,7 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
     public IEnumerable<string> ReadTexts => [TargetSelectors(AssignmentSides(_rawData).Lhs), RawRhs];
 
     /// <summary>The text before and after the assignment operator (<c>&lt;=</c>, else <c>:=</c>); empty sides when there is none.</summary>
-    private static (string Lhs, string Rhs) AssignmentSides(string statement)
+    internal static (string Lhs, string Rhs) AssignmentSides(string statement)
     {
         int opIdx = statement.IndexOf("<=", StringComparison.Ordinal);
         if (opIdx < 0) opIdx = statement.IndexOf(":=", StringComparison.Ordinal);
