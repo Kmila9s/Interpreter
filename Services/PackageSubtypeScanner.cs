@@ -174,14 +174,14 @@ public static class PackageSubtypeScanner
             }
         }
 
-        // Package bodies: register their procedures (with bodies) for call sites, each
+        // Package bodies: register their subprograms (with bodies) for call sites, each
         // body with the file and line it starts on.
         DesignLibrary.LineIndex? lines = null;
         foreach (Match body in PackageBodyRe.Matches(src))
         {
             var text = body.Groups["body"];
             lines ??= new DesignLibrary.LineIndex(src);
-            VariableSyntetizer.RegisterPackageBodyProcedures(text.Value, filePath, lines.LineOf(text.Index));
+            VariableSyntetizer.RegisterPackageBodySubprograms(text.Value, filePath, lines.LineOf(text.Index));
         }
     }
 

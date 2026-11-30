@@ -294,6 +294,15 @@ internal sealed class ExpressionCompiler
                     {
                         variable = MaterializeConstant(pkgConst);
                     }
+                    else if (PackageRegistry.Instance.GetFunction(currentItem) is { HasBody: true } call
+                             && call.Parameters.All(p => p.DefaultValue is not null))
+                    {
+                        // G132: a function called without parentheses (no parameters, or every
+                        // parameter with a default: LRM 4.2.2.1): its value, not a stub of 0.
+                        items.Add(new Models.DeferredUserFunction(currentItem, [], call.ReturnType, call.ReturnTypeSize, Variables, SourceLine));
+                        _currentSyntetizeIndex++;
+                        continue;
+                    }
                     else if (_currentSyntetizeIndex + 1 < _data.Length &&
                              _data[_currentSyntetizeIndex + 1] == "(")
                     {

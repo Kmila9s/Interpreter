@@ -46,7 +46,7 @@ public class VariableSyntetizer : ISControl
 
     /// <summary>
     /// The file this reader's tokens come from when it is not the parsed text (a package
-    /// body read by <see cref="RegisterPackageBodyProcedures"/>); null for the parsed text.
+    /// body read by <see cref="RegisterPackageBodySubprograms"/>); null for the parsed text.
     /// Stamped on the subprograms it registers, so an error in their bodies cites this file.
     /// </summary>
     private string? _sourceFile;
@@ -1402,13 +1402,14 @@ public class VariableSyntetizer : ISControl
     }
 
     /// <summary>
-    /// Registers the procedures of a package body (text after <c>package body X is</c>)
-    /// with their bodies, the same way an architecture-local procedure is registered,
-    /// so a call to a package procedure runs its body instead of being dropped. The text
-    /// starts at 1-based line <paramref name="firstLine"/> of <paramref name="file"/>: the
-    /// bodies keep those lines, and an error in them cites that file.
+    /// Registers the subprograms of a package body (text after <c>package body X is</c>) —
+    /// functions (also <c>pure</c>/<c>impure</c>) and procedures — with their bodies, the same way
+    /// an architecture-local one is registered, so a call runs its body (G121: package functions
+    /// were never registered and every call read as a stub 0). The text starts at 1-based line
+    /// <paramref name="firstLine"/> of <paramref name="file"/>: the bodies keep those lines, and an
+    /// error in them cites that file.
     /// </summary>
-    public static void RegisterPackageBodyProcedures(string packageBodyText, string file, int firstLine)
+    public static void RegisterPackageBodySubprograms(string packageBodyText, string file, int firstLine)
     {
         var streamer = TokenStream.FromLines(packageBodyText.Split('\n'), firstLine);
         // A scan registers the bodies for cross-file calls without their package's objects in scope:
@@ -1416,9 +1417,11 @@ public class VariableSyntetizer : ISControl
         var parser = new VariableSyntetizer(streamer, new HashSet<Variable>()) { _sourceFile = file, _checkBodies = false };
         while (streamer.Current != null)
         {
-            bool isDeclaration = streamer.Current.Value.Equals("procedure", StringComparison.OrdinalIgnoreCase)
-                && !Interpreter.Repositories.EndClause.Is(streamer.Previous, "end");
-            if (isDeclaration) parser.SkipProcedureDeclaration();
+            string word = streamer.Current.Value.ToLowerInvariant();
+            bool afterEnd = Interpreter.Repositories.EndClause.Is(streamer.Previous, "end");
+            if (word is "pure" or "impure" && streamer.Peek()?.Value.ToLowerInvariant() == "function") streamer.MoveNext();
+            else if (word == "function" && !afterEnd) parser.SkipFunctionDeclaration();
+            else if (word == "procedure" && !afterEnd) parser.SkipProcedureDeclaration();
             else streamer.MoveNext();
         }
     }
