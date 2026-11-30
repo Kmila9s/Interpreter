@@ -33,6 +33,9 @@ public sealed class Aggregate : IDeferredOperand
 
     private readonly Variable? _shape;
     private readonly IReadOnlyList<Element> _elements;
+
+    /// <summary>The element values evaluated while running (for the objects they read).</summary>
+    internal IEnumerable<Ir.IrExpr> ValueExpressions => _elements.Select(e => e.Value).OfType<Ir.IrExpr>();
     private readonly HashSet<Variable> _scope;
 
     /// <summary>Element templates of arrays of vectors without one (by width), for nested aggregates.</summary>

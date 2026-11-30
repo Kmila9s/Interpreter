@@ -211,8 +211,8 @@ public sealed class WaitForStatement : ISControl
         }
         else
         {
-            // Implicit sensitivity of `wait until`: every signal named in the condition.
-            Sensitivity.UnionWith(ImplicitSensitivity.SignalsIn(until, _variables));
+            // Implicit sensitivity of `wait until`: every signal the compiled condition reads (LRM 10.2).
+            if (Condition is { } condition) Sensitivity.UnionWith(Ir.IrReads.SignalsIn(condition, _variables));
         }
 
         // Nothing can wake the process: it halts, like a bare wait.
