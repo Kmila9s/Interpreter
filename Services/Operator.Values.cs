@@ -1,0 +1,363 @@
+using System.Globalization;
+using System.Numerics;
+using Interpreter.Ir;
+using Interpreter.Ir.Values;
+using Interpreter.Models;
+using Parser.Models;
+using static Parser.Models.Constants;
+
+namespace Interpreter.Services;
+
+/// <summary>
+/// The operator over packed values (v3.2.5 C): the same semantics as <see cref="Execute(Variable, Variable)"/>
+/// and the evaluator's retagging of a result (type, width, type mark), applied to an
+/// <see cref="IrValue"/> and its <see cref="OperandForm"/> instead of a <see cref="Variable"/>, so the
+/// evaluator allocates no temporaries. Each branch mirrors the <see cref="Variable"/> one it replaces;
+/// those are deleted once every caller evaluates values (plan v325CD, C8).
+/// </summary>
+public partial class Operator
+{
+    /// <summary>
+    /// <paramref name="l"/> op <paramref name="r"/>, and the form of the result (the evaluator's
+    /// rules: the left type, a vector for an arithmetic result in bits, a boolean for a comparison,
+    /// a string or vector for <c>&amp;</c>; the numeric_std type mark of the operands).
+    /// </summary>
+    public IrValue Apply(IrValue l, OperandForm lf, IrValue r, OperandForm rf, out OperandForm form)
+    {
+        object? result = Solve(l, lf, r, rf);
+        var type = lf.Type;
+        object? value = TempValue(result, type);
+        int size = 0;
+        if (OperatorType == OperatorType.ARITH_OPERATION && value is string) type = DATATYPES.STD_LOGIC_VECTOR;
+        if (OperatorType == OperatorType.COMPARATION)
+        {
+            type = DATATYPES.BOOLEAN;
+            value = value switch { bool b => b, string s => bool.TryParse(s, out var pb) && pb, _ => false };
+        }
+        else if (string.Equals(OperatorName, "&", StringComparison.Ordinal))
+        {
+            bool text = lf.Type is DATATYPES.STRING or DATATYPES.CHARACTER || rf.Type is DATATYPES.STRING or DATATYPES.CHARACTER;
+            type = text ? DATATYPES.STRING : DATATYPES.STD_LOGIC_VECTOR;
+            if (text && value is string unquote) value = Variable.UnquoteText(unquote);   // the STRING setter
+            if (value is string concat) size = concat.Length;
+        }
+        if (type == DATATYPES.STD_LOGIC_VECTOR && value is string bits) size = bits.Length;
+        form = new OperandForm(type, ResultMark(lf.TypeMark, rf.TypeMark), size, false, "Temp", null, BoxedShapes.Of(value));
+        return IrValues.Of(value ?? new object(), form.Kind);
+    }
+
+    /// <summary>The unary operator (<c>not</c>, <c>abs</c>, <c>??</c>, reductions) on <paramref name="v"/>, and the form of the result.</summary>
+    public IrValue Apply(IrValue v, OperandForm vf, out OperandForm form)
+    {
+        object? value = TempValue(SolveUnary(v, vf), vf.Type);
+        int size = vf.Type == DATATYPES.STD_LOGIC_VECTOR && value is string bits ? bits.Length : 0;
+        form = new OperandForm(vf.Type, vf.TypeMark, size, false, "Temp", null, BoxedShapes.Of(value));
+        return IrValues.Of(value ?? new object(), form.Kind);
+    }
+
+    /// <summary>
+    /// The value a temporary of type <paramref name="type"/> holds after <c>new Variable("Temp", result, type)</c>
+    /// (the value setter strips literal quotes of logic values and unquotes text; a vector's zero
+    /// size turns an unexpanded aggregate marker into an empty value).
+    /// </summary>
+    private static object? TempValue(object? result, DATATYPES type)
+    {
+        switch (type)
+        {
+            case DATATYPES.STD_LOGIC:
+            case DATATYPES.STD_LOGIC_VECTOR:
+                string s = result is null ? "U" : result as string ?? result.ToString() ?? string.Empty;
+                if (s.IndexOf('"') >= 0 || s.IndexOf('\'') >= 0) s = s.Replace("\"", "").Replace("'", "");
+                if (type == DATATYPES.STD_LOGIC_VECTOR && (s.StartsWith("(others=>", StringComparison.Ordinal) || s.StartsWith("(concat:", StringComparison.Ordinal)))
+                    return string.Empty;
+                return s;
+            case DATATYPES.STRING:
+            case DATATYPES.CHARACTER:
+                return result is string text ? Variable.UnquoteText(text) : result;
+            default:
+                return result;
+        }
+    }
+
+    private static string? ResultMark(string? left, string? right)
+    {
+        var l = TypeMarks.SignednessOf(left);
+        var r = TypeMarks.SignednessOf(right);
+        if (l == Signedness.Signed || r == Signedness.Signed) return "signed";
+        if (l == Signedness.Unsigned || r == Signedness.Unsigned) return "unsigned";
+        return left ?? right;
+    }
+
+    // ── The binary operator (Execute(Variable, Variable)) ──────────────────────────────────
+
+    private object? Solve(IrValue l, OperandForm lf, IrValue r, OperandForm rf)
+    {
+        if (string.Equals(OperatorName, "&", StringComparison.Ordinal))
+            return IsText(lf) || IsText(rf) ? Text(l) + Text(r) : ConcatBits(l, lf) + ConcatBits(r, rf);
+        if (lf.Type != rf.Type && !lf.IsStub && !rf.IsStub && !Coercible(lf, rf))
+            throw ParserException.TypeMismatch(lf.Type.ToString(), rf.Type.ToString(), null);
+        switch (OperatorType)
+        {
+            case OperatorType.ASSIGNATION:
+                return Box(r, rf);
+            case OperatorType.COMPARATION:
+                return Compare(l, lf, r, rf);
+            case OperatorType.LOGIC_OPERATION:
+                return lf.Type switch
+                {
+                    DATATYPES.STD_LOGIC or DATATYPES.BIT => ScalarLogic(l, r),
+                    DATATYPES.STD_LOGIC_VECTOR => VectorLogic(l, lf, r, rf),
+                    DATATYPES.BOOLEAN => BooleanLogic(l, r),
+                    _ => new object(),
+                };
+            case OperatorType.ARITH_OPERATION:
+                return Arith(l, lf, r, rf);
+            default:
+                throw new NotImplementedException();
+        }
+    }
+
+    // Both operands are read first (a malformed one throws even when the operator has no table).
+    private object ScalarLogic(IrValue l, IrValue r)
+    {
+        char a = ScalarChar(l), b = ScalarChar(r);
+        return LogicFunction is { } op ? op(a, b) : 'U';
+    }
+
+    private object Compare(IrValue l, OperandForm lf, IrValue r, OperandForm rf)
+    {
+        if (IsText(lf) || IsText(rf)) return Relational(string.CompareOrdinal(Text(l), Text(r)));
+        if (lf.Type == DATATYPES.STD_LOGIC_VECTOR || rf.Type == DATATYPES.STD_LOGIC_VECTOR) return VectorCompare(l, lf, r, rf);
+        switch (lf.Type)
+        {
+            case DATATYPES.BOOLEAN:
+                bool ok1 = bool.TryParse(Text(l), out bool b1), ok2 = bool.TryParse(Text(r), out bool b2);
+                return _op switch
+                {
+                    "=" => ok1 && ok2 && b1 == b2,
+                    "!=" or "/=" => !ok1 || !ok2 || b1 != b2,
+                    _ => throw new Exception($"Operator type do not detected or even supported: {OperatorName}"),
+                };
+            case DATATYPES.STD_LOGIC:
+            case DATATYPES.BIT:
+            {
+                string s1 = StripLiteralQuotes(Text(l)), s2 = StripLiteralQuotes(Text(r));
+                if (s1.Length != 1 || s2.Length != 1)
+                    return OperatorName is "=" ? s1 == s2 : OperatorName is "/=" or "!=" && s1 != s2;
+                return Relational(StdLogic.Values.IndexOf(StdLogic.Norm(s1[0])).CompareTo(StdLogic.Values.IndexOf(StdLogic.Norm(s2[0]))));
+            }
+            case DATATYPES.INTEGER:
+            case DATATYPES.NATURAL:
+            {
+                bool i1ok = TryInteger(l, out var i1), i2ok = TryInteger(r, out var i2);
+                if (!i1ok && !i2ok)
+                {
+                    string s1 = Text(l), s2 = Text(r);
+                    if (_op == "=") return s1.Equals(s2, StringComparison.Ordinal);
+                    if (_op is "!=" or "/=") return !s1.Equals(s2, StringComparison.Ordinal);
+                    return false;
+                }
+                return Relational(i1.CompareTo(i2));
+            }
+            default:
+                throw new Exception($"Datatype do not detected or even supported: {OperatorName}");
+        }
+    }
+
+    private object VectorCompare(IrValue l, OperandForm lf, IrValue r, OperandForm rf)
+    {
+        bool relational = OperatorName is not ("=" or "/=" or "!=");
+        bool numeric = lf.Type != rf.Type || relational || IsNumericStd(lf) || IsNumericStd(rf);
+        if (!numeric)
+            return Relational(string.Equals(StripLiteralQuotes(Text(l)), StripLiteralQuotes(Text(r)), StringComparison.Ordinal) ? 0 : 1);
+        if (HasMeta(l, lf) || HasMeta(r, rf))
+        {
+            bool ne = OperatorName is "/=" or "!=";
+            NumericStdWarning($"\"{(ne ? "/=" : OperatorName)}\": metavalue detected, returning {(ne ? "TRUE" : "FALSE")}");
+            return ne;
+        }
+        if (!TryNumber(l, lf, out var a) || !TryNumber(r, rf, out var b)) return OperatorName is "/=" or "!=";
+        return Relational(a.CompareTo(b));
+    }
+
+    private object VectorLogic(IrValue l, OperandForm lf, IrValue r, OperandForm rf)
+    {
+        if (_op is "sll" or "srl" or "sla" or "sra" or "rol" or "ror")
+        {
+            TryInteger(r, out var n);
+            return LogicVector.Shift(StripLiteralQuotes(Text(l)), OperatorName, (long)n, SignednessOf(lf));
+        }
+        string clean1 = StripLiteralQuotes(Text(l)), clean2 = StripLiteralQuotes(Text(r));
+        int size1 = lf.Size > 0 ? lf.Size : clean1.Length, size2 = rf.Size > 0 ? rf.Size : clean2.Length;
+        if (size1 != size2)
+            throw new ParserException(
+                $"Vector size mismatch in '{OperatorName}' operation: '{lf.Name}' has {size1} bits, '{rf.Name}' has {size2} bits");
+        if (clean1.Length < size1) clean1 = clean1.PadLeft(size1, '0');
+        if (clean2.Length < size2) clean2 = clean2.PadLeft(size2, '0');
+        if (OperatorName is "?=" or "?/=")
+        {
+            char eq = StdLogic.MatchEq(clean1, clean2);
+            return OperatorName == "?=" ? eq : StdLogic.Not(eq);
+        }
+        return LogicFunction is { } op ? StdLogic.Vector(op, clean1, clean2) : new string('U', size1);
+    }
+
+    private object BooleanLogic(IrValue l, IrValue r)
+    {
+        bool b1 = Truth.Of(Box(l, null)), b2 = Truth.Of(Box(r, null));
+        return _op switch
+        {
+            "and" => b1 && b2,
+            "or" => b1 || b2,
+            "nand" => !(b1 && b2),
+            "nor" => !(b1 || b2),
+            "xor" => b1 != b2,
+            "xnor" => b1 == b2,
+            _ => false,
+        };
+    }
+
+    private object Arith(IrValue l, OperandForm lf, IrValue r, OperandForm rf)
+    {
+        string op = _op;
+        bool leftVec = lf.Type == DATATYPES.STD_LOGIC_VECTOR, rightVec = rf.Type == DATATYPES.STD_LOGIC_VECTOR;
+        if (leftVec || rightVec)
+        {
+            if (lf.IsStub || rf.IsStub) return 0;
+            string lb = StripLiteralQuotes(Text(l)), rb = StripLiteralQuotes(Text(r));
+            int width = LogicVector.ResultWidth(op, leftVec ? Math.Max(1, lb.Length) : null, rightVec ? Math.Max(1, rb.Length) : null);
+            if (HasMeta(l, lf) || HasMeta(r, rf))
+            {
+                if (!IsNumericStd(lf) && !IsNumericStd(rf))
+                    ReportBus.Instance.Emit("There is an 'U'|'X'|'W'|'Z'|'-' in an arithmetic operand, the result will be 'X'(es).", "assertion warning", file: "std_logic_arith-body.vhdl");
+                return new string('X', width);
+            }
+            if (!TryNumber(l, lf, out var a) || !TryNumber(r, rf, out var b)) return new string('X', width);
+            return LogicVector.FromInteger(LogicVector.Apply(op, a, b), width);
+        }
+        if (lf.IsStub || rf.IsStub) return 0;
+        if (lf.Type is not (DATATYPES.INTEGER or DATATYPES.NATURAL) || rf.Type is not (DATATYPES.INTEGER or DATATYPES.NATURAL))
+            throw new InvalidOperationException($"The datatypes do not match: {lf.Name}:{lf.Type} - {rf.Name}:{rf.Type}");
+        if (!IsIntegral(l) || !IsIntegral(r))
+            return SolveRealOperation(Double(l), Double(r));
+        bool time = PhysicalTime.IsTimeMark(lf.TypeMark) || PhysicalTime.IsTimeMark(rf.TypeMark);
+        TryInteger(l, out var x);
+        TryInteger(r, out var y);
+        var result = LogicVector.Apply(op, x, y);
+        return time ? (object)(long)result : LogicVector.ToInt32(result);
+    }
+
+    // ── The unary operator (SolveLogicOperation(Variable)) ─────────────────────────────────
+
+    private object SolveUnary(IrValue v, OperandForm vf)
+    {
+        if (v.Kind == IrValueKind.Boolean) return !v.Bool;
+        string s = StripLiteralQuotes(Text(v));
+        if (string.Equals(s, "True", StringComparison.OrdinalIgnoreCase)) return false;
+        if (string.Equals(s, "False", StringComparison.OrdinalIgnoreCase)) return true;
+        if (IsReduction)
+        {
+            var (baseOp, invert) = _op switch
+            {
+                "nand" => ("and", true), "nor" => ("or", true), "xnor" => ("xor", true), var n => (n, false),
+            };
+            char reduced = StdLogic.Reduce(StdLogic.Binary(baseOp)!, s, baseOp == "and" ? '1' : '0');
+            return invert ? StdLogic.Not(reduced) : reduced;
+        }
+        if (OperatorName == "??") return s.Length == 1 && StdLogic.Condition(s[0]);
+        if (OperatorName.Equals("abs", StringComparison.OrdinalIgnoreCase))
+        {
+            if (vf.Type == DATATYPES.STD_LOGIC_VECTOR)
+                return StdLogic.IsX(s) ? new string('X', s.Length)
+                    : LogicVector.TryToInteger(s, SignednessOf(vf), out var n) ? LogicVector.FromInteger(BigInteger.Abs(n), s.Length) : s;
+            return TryInteger(v, out var m) ? LogicVector.ToInt32(BigInteger.Abs(m))
+                : throw new ParserException($"abs is not defined for '{s}'");
+        }
+        if (s.Length == 0) return '1';
+        if (!OperatorName.Equals("not", StringComparison.OrdinalIgnoreCase)) return '0';
+        bool isVector = vf.Type == DATATYPES.STD_LOGIC_VECTOR || (s.Length > 1 && StdLogic.IsVector(s));
+        return isVector ? StdLogic.Not(s) : StdLogic.Not(s[0]);
+    }
+
+    // ── Reads of a packed value, as the Variable branches read Value ──────────────────────
+
+    /// <summary>The value's text, as <c>Value?.ToString()</c> gave it (the value reads back to it, plan v325 B).</summary>
+    private static string Text(IrValue v) => v.ToString();
+
+    private static bool IsText(OperandForm f) => f.Type is DATATYPES.STRING or DATATYPES.CHARACTER;
+
+    private static bool IsNumericStd(OperandForm f) => TypeMarks.SignednessOf(f.TypeMark) != Signedness.None;
+
+    internal static Signedness SignednessOf(OperandForm f) =>
+        TypeMarks.SignednessOf(f.TypeMark) is var s and not Signedness.None ? s : PackageRegistry.Instance.ArithmeticFor(f.Name);
+
+    private static bool HasMeta(IrValue v, OperandForm f) =>
+        f.Type == DATATYPES.STD_LOGIC_VECTOR && StdLogic.IsX(StripLiteralQuotes(Text(v)));
+
+    private static bool TryInteger(IrValue v, out BigInteger value)
+    {
+        switch (v.Kind)
+        {
+            case IrValueKind.Integer: value = v.Big; return true;
+            case IrValueKind.Time: value = v.Int64; return true;
+            case IrValueKind.Boolean: value = 0; return false;
+        }
+        return BigInteger.TryParse(Text(v).Trim(), out value);
+    }
+
+    private static bool TryNumber(IrValue v, OperandForm f, out BigInteger value) =>
+        f.Type == DATATYPES.STD_LOGIC_VECTOR
+            ? LogicVector.TryToInteger(StripLiteralQuotes(Text(v)), SignednessOf(f), out value)
+            : TryInteger(v, out value);
+
+    private static bool IsIntegral(IrValue v) => v.Kind is IrValueKind.Integer or IrValueKind.Time || !Text(v).Contains('.');
+
+    private static double Double(IrValue v) =>
+        double.TryParse(Text(v), NumberStyles.Float, CultureInfo.InvariantCulture, out double d) ? d : 0.0;
+
+    private static char ScalarChar(IrValue v)
+    {
+        string s = StripLiteralQuotes(Text(v));
+        return s.Length == 1 ? s[0] : Convert.ToChar(s);
+    }
+
+    private static string ConcatBits(IrValue v, OperandForm f)
+    {
+        if (v.Kind == IrValueKind.None) return "0";
+        string s = Text(v).Replace("\"", string.Empty).Replace("'", string.Empty);
+        if (f.Type is DATATYPES.INTEGER or DATATYPES.NATURAL && int.TryParse(s, out int iv))
+        {
+            int width = f.Size > 0 ? f.Size : Math.Max(1, (int)Math.Ceiling(Math.Log2(iv + 1)));
+            return Convert.ToString(iv, 2).PadLeft(width, '0');
+        }
+        return s.Length == 0 ? "0" : s;
+    }
+
+    private static bool Coercible(OperandForm left, OperandForm right) =>
+        (left.Type is DATATYPES.INTEGER or DATATYPES.NATURAL && right.Type == DATATYPES.STD_LOGIC_VECTOR)
+        || (left.Type == DATATYPES.STD_LOGIC_VECTOR && right.Type is DATATYPES.INTEGER or DATATYPES.NATURAL)
+        || (left.Type == DATATYPES.INTEGER && right.Type == DATATYPES.NATURAL)
+        || (left.Type == DATATYPES.NATURAL && right.Type == DATATYPES.INTEGER)
+        || (left.Type == DATATYPES.STD_LOGIC && right.Type == DATATYPES.BIT)
+        || (left.Type == DATATYPES.BIT && right.Type == DATATYPES.STD_LOGIC)
+        || IsText(left) || IsText(right)
+        || left.Type == DATATYPES.UNKNOWN || right.Type == DATATYPES.UNKNOWN;
+
+    /// <summary>
+    /// The value as the engine's boxed values held it (temporary, plan v325CD A4): logic values and
+    /// text as strings, an integer as <c>int</c> (a time, or one beyond 32 bits, as <c>long</c>),
+    /// booleans and reals as themselves.
+    /// </summary>
+    internal static object? Box(IrValue v, OperandForm? form) => v.Kind switch
+    {
+        IrValueKind.None => null,
+        IrValueKind.Boolean => v.Bool,
+        IrValueKind.Real => v.Double,
+        IrValueKind.Time => v.Int64,
+        IrValueKind.Integer when v.IsBig => v.Big,
+        IrValueKind.Integer when form is { Boxed: BoxedShape.Long } => v.Int64,
+        IrValueKind.Integer => v.Int64 is >= int.MinValue and <= int.MaxValue ? (object)(int)v.Int64 : v.Int64,
+        _ when form is { Boxed: BoxedShape.Char } && v.ToString() is { Length: 1 } c => c[0],
+        _ => v.ToString(),
+    };
+}

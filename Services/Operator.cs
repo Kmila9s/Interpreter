@@ -10,7 +10,7 @@ namespace Interpreter.Services;
 /// <summary>
 /// Represents an operator.
 /// </summary>
-public class Operator : IOperation, ILogicOperation, IArithOperation{
+public partial class Operator : IOperation, ILogicOperation, IArithOperation{
     /// <summary>
     /// Gets the type of the operator.
     /// </summary>

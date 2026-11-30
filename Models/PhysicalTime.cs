@@ -30,7 +30,10 @@ public static class PhysicalTime
     public static bool IsUnit(string token) => UnitFs.ContainsKey(token);
 
     /// <summary>True for a value of type <c>time</c>.</summary>
-    public static bool IsTime(Variable v) => string.Equals(v.TypeMark, TypeMark, StringComparison.OrdinalIgnoreCase);
+    public static bool IsTime(Variable v) => IsTimeMark(v.TypeMark);
+
+    /// <summary>True for the type mark of <c>time</c>.</summary>
+    public static bool IsTimeMark(string? typeMark) => string.Equals(typeMark, TypeMark, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>A time value of <paramref name="fs"/> femtoseconds.</summary>
     public static Variable Value(long fs, string name = "Time") =>
