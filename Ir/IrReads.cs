@@ -54,7 +54,11 @@ internal static class IrReads
 
     /// <summary>The signals (non-constant objects of <paramref name="scope"/>) <paramref name="expression"/> reads: its implicit sensitivity.</summary>
     public static IEnumerable<Variable> SignalsIn(IrExpr expression, HashSet<Variable> scope) =>
-        Objects(expression.Postfix)
+        InScope(Objects(expression.Postfix), scope);
+
+    /// <summary>The non-constant objects of <paramref name="scope"/> among <paramref name="reads"/> (by name, as declared there).</summary>
+    public static IEnumerable<Variable> InScope(IEnumerable<Variable> reads, HashSet<Variable> scope) =>
+        reads
             .Select(v => scope.TryGetValue(v, out var held) ? held : null)
             .OfType<Variable>().Where(v => !v.IsConstant).Distinct(ReferenceEqualityComparer.Instance).Cast<Variable>();
 }

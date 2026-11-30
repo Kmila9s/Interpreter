@@ -65,6 +65,19 @@ public class ProcedureCallStatement : ISControl
                 .Select(f => BoundActuals[f.i]!)
             : Arguments;
 
+    /// <summary>
+    /// The objects the actuals of the <c>in</c>/<c>inout</c> formals read, from their compiled form
+    /// (v3.2.5 E): a signal actual itself, a value actual's reads (<see cref="Ir.IrReads"/>); null
+    /// when the procedure has no body here (the actuals are then only text).
+    /// </summary>
+    internal IEnumerable<Variable>? InputReads =>
+        _definition is { } definition && _valueActuals.Length > 0
+            ? definition.Parameters.Select((formal, i) => (formal, i))
+                .Where(f => f.formal.Mode != Models.ParameterMode.Out && f.i < _valueActuals.Length)
+                .SelectMany(f => _signalActuals[f.i] is { } signal ? [signal]
+                    : _valueActuals[f.i] is { } value ? Ir.IrReads.Objects(value.Postfix) : [])
+            : null;
+
     /// <summary>The objects visible to the call.</summary>
     internal HashSet<Variable> Scope => _variables;
 
