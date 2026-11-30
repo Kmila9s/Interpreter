@@ -106,6 +106,7 @@ internal static class VhdlExpressionTree
             DeferredAttribute a => Attribute(a),
             DeferredUserFunction u => UserCall(u),
             DeferredIndex d => Index(d),
+            DynamicIndex { Call: { } call } d => Element(Operand(call), IndexOf(d.Index), null),
             DynamicIndex d => Element(Object(d.Source), IndexOf(d.Index), d.Source),
             FieldRead f => Path(f.Path),
             Aggregate a => a.Describe(e => e.RootIn(scope), IndexOf),

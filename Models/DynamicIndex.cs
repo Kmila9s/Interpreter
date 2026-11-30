@@ -26,8 +26,14 @@ namespace Interpreter.Models;
 /// </remarks>
 public class DynamicIndex
 {
-    /// <summary>The vector/array signal being indexed.</summary>
+    /// <summary>The vector/array signal being indexed (null when <see cref="Call"/> is).</summary>
     public Variable Source { get; }
+
+    /// <summary>
+    /// G125b (v3.2.5): a function call whose result is indexed (<c>rev(a)(3)</c>), evaluated on
+    /// every read; null when the source is an object.
+    /// </summary>
+    public object? Call { get; }
     /// <summary>
     /// The index, evaluated at run time: a variable (identifier mode) or an
     /// expression over live signals (expression mode, parsed once).
@@ -54,6 +60,36 @@ public class DynamicIndex
         Index = IndexValue.Of(indexExpression, scope);
         _arith = ArithmeticOf(source);
     }
+
+    /// <summary>
+    /// An index into the result of <paramref name="call"/> (a user or standard function call),
+    /// <paramref name="indexExpression"/> evaluated against <paramref name="scope"/> (G125b). A
+    /// result without a declared range is indexed <c>(length-1 downto 0)</c>, as GHDL reads it.
+    /// </summary>
+    public DynamicIndex(object call, string indexExpression, HashSet<Variable> scope)
+    {
+        Source = null!;
+        Call = call;
+        Index = IndexValue.Of(indexExpression, scope);
+        _arith = Services.PackageRegistry.Instance.ArithmeticFor(CallName);
+    }
+
+    private string CallName => Call switch
+    {
+        DeferredUserFunction u => u.FunctionName,
+        DeferredFunction f => f.FunctionName,
+        _ => Call?.GetType().Name ?? "unknown",
+    };
+
+    // The object read now: the source, or the call's current result.
+    private Variable? CurrentSource() => Call switch
+    {
+        null => Source,
+        DeferredUserFunction u => u.Evaluate(),
+        DeferredFunction f => f.Evaluate(),
+        Variable v => v,
+        _ => null,
+    };
 
     /// <summary>Resolves the index at runtime and returns the selected element as a Variable.</summary>
     /// <returns>The indexed element, or an unresolved ('U') value when the index cannot be resolved.</returns>
@@ -82,24 +118,25 @@ public class DynamicIndex
     {
         // Source can be null when the parser captured a function call as the
         // indexed name; return 'U' instead of aborting the whole run.
-        string vec = Source?.Value?.ToString() ?? "";
+        var source = CurrentSource();
+        string vec = source?.Value?.ToString() ?? "";
         int index = Index.Evaluate();
-        bool element = (Source?.ElementSize ?? 0) > 1;
-        int width = element ? Source!.ElementSize : 1;
+        bool element = (source?.ElementSize ?? 0) > 1;
+        int width = element ? source!.ElementSize : 1;
         // An unresolvable index (-1) still reads 'U'; a resolved one outside the range is a run-time error.
-        var span = Source is null || vec.Length == 0 || index < 0 ? ((int, int)?)null
-            : VectorIndexing.ElementAtRunTime(Source, index, Math.Max(vec.Length, Source.Size));
+        var span = source is null || vec.Length == 0 || index < 0 ? ((int, int)?)null
+            : VectorIndexing.ElementAtRunTime(source, index, Math.Max(vec.Length, source.Size));
         if (span is { } sp && sp.Item1 + sp.Item2 > vec.Length) span = null;
         string value = span is { } s ? vec.Substring(s.Item1, s.Item2) : new string('U', width);
         var names = _names ??= [];
         int key = index < 0 ? -1 : index;
         if (!names.TryGetValue(key, out var name))
         {
-            var srcName = Source?.Name ?? "unknown";
+            var srcName = Call is null ? Source?.Name ?? "unknown" : CallName;
             names[key] = name = index < 0 ? $"{srcName}_dyn" : $"{srcName}_dyn_{index}";
         }
         return (name, value,
-            Source?.Type == Constants.DATATYPES.STRING ? Constants.DATATYPES.CHARACTER
+            source?.Type == Constants.DATATYPES.STRING ? Constants.DATATYPES.CHARACTER
             : element ? Constants.DATATYPES.STD_LOGIC_VECTOR : Constants.DATATYPES.STD_LOGIC);
     }
 }

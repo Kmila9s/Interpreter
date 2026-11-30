@@ -270,7 +270,7 @@ internal sealed class ExpressionCompiler
                         var funcResult = ParseUserDefinedFunctionCall(currentItem);
                         if (funcResult.success)
                         {
-                            items.Add(funcResult.item);
+                            items.Add(IndexedResult(funcResult.item));
                             continue;
                         }
                     }
@@ -1094,6 +1094,24 @@ internal sealed class ExpressionCompiler
     /// immediately for non-engine callers (e.g. tests).
     /// </summary>
     /// <summary>Index of the <c>)</c> token closing the <c>(</c> at <paramref name="open"/> in the token list, or -1.</summary>
+    /// <summary>
+    /// G125b: a call followed by <c>(i)</c> is an element of its result (<c>rev(a)(3)</c>), read
+    /// on every evaluation; any other call stays as it is.
+    /// </summary>
+    private object IndexedResult(object call)
+    {
+        if (call is not (Models.DeferredUserFunction or Models.DeferredFunction)
+            || _currentSyntetizeIndex >= _data.Length || _data[_currentSyntetizeIndex] != "(") return call;
+        int open = _currentSyntetizeIndex, close = MatchingClose(open);
+        if (close < 0) return call;
+        var inner = _data[(open + 1)..close];
+        if (inner.Any(t => t.Equals("downto", StringComparison.OrdinalIgnoreCase) || t.Equals("to", StringComparison.OrdinalIgnoreCase)))
+            throw new Parser.Models.ParserException(
+                $"a slice of a function result ('{string.Join(" ", _data[..(close + 1)])}') is not supported yet; assign the result to a signal or variable and slice that", SourceLine, 0);
+        _currentSyntetizeIndex = close + 1;
+        return new Models.DynamicIndex(call, string.Join(" ", inner), Variables);
+    }
+
     private int MatchingClose(int open)
     {
         int depth = 0;
