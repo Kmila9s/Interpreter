@@ -43,6 +43,13 @@ public class PackageRegistry
     private readonly Dictionary<string, PackageDefinition> _packages = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Variable> _globalConstants = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FunctionDefinition> _globalFunctions = new(StringComparer.OrdinalIgnoreCase);
+
+    // Every declaration of each name (G110: overloads by parameter types), in declaration order.
+    private readonly Dictionary<string, List<FunctionDefinition>> _overloads = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The functions declared with <paramref name="name"/> (more than one when it is overloaded, G110).</summary>
+    public IReadOnlyList<FunctionDefinition> Overloads(string name) =>
+        _overloads.TryGetValue(name, out var list) ? list : [];
     /// <summary>
     /// v1.17.0 (P3): every identifier that appears in a declaration position in
     /// the source under analysis (signals, constants, variables, ports, generics,
@@ -207,6 +214,10 @@ public class PackageRegistry
     {
         _globalFunctions[function.Name] = function;
         function.PackageName = packageName;
+        // A later declaration of the same signature (a body after its declaration) replaces it.
+        var overloads = _overloads.TryGetValue(function.Name, out var list) ? list : _overloads[function.Name] = [];
+        int same = overloads.FindIndex(f => f.GetSignature().Equals(function.GetSignature(), StringComparison.OrdinalIgnoreCase));
+        if (same >= 0) overloads[same] = function; else overloads.Add(function);
 
         if (!_packages.ContainsKey(packageName))
         {
@@ -318,6 +329,7 @@ public class PackageRegistry
         _packages.Clear();
         _globalConstants.Clear();
         _globalFunctions.Clear();
+        _overloads.Clear();
         _declaredNames.Clear();
         VectorArithmetic = Signedness.Unsigned;
         _unitArithmetic.Clear();

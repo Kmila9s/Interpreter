@@ -47,12 +47,12 @@ public class DeferredUserFunction
     /// <summary>Return type declared by the function signature. Copied
     /// into the produced <see cref="Variable"/> so downstream operators
     /// see the correct <c>DATATYPES</c>.</summary>
-    public DATATYPES ReturnType { get; }
+    public DATATYPES ReturnType { get; private set; }
 
     /// <summary>Declared return-type size (bit-width) for vector return
     /// types. Zero when the function returns a scalar or the size is
     /// unspecified.</summary>
-    public int ReturnTypeSize { get; }
+    public int ReturnTypeSize { get; private set; }
 
     /// <summary>The objects visible at the call (what its actuals, and the body compiled for it, resolve against).</summary>
     public HashSet<Variable> Variables { get; }
@@ -82,7 +82,14 @@ public class DeferredUserFunction
         Variables = variables;
         _resultName = $"UserFunction-{functionName}";
         _resultArith = PackageRegistry.Instance.ArithmeticFor(_resultName);
-        _definition = PackageRegistry.Instance.GetFunction(functionName);
+        _definition = Services.OverloadResolution.Resolve(functionName, argExpressions, variables, line);
+        if (_definition is not null && !ReferenceEquals(_definition, PackageRegistry.Instance.GetFunction(functionName)))
+        {
+            // Another overload than the last declared (G110): its own return type and width.
+            ReturnType = _definition.ReturnType;
+            ReturnTypeSize = _definition.ReturnTypeSize;
+            _returnTypeMark = _definition.ReturnTypeMark ?? string.Empty;
+        }
         if (_definition is null)
         {
             _args = [.. argExpressions.Select(a => ExpressionCompiler.Compile(a, variables))];
