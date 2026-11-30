@@ -57,11 +57,27 @@ public class DynamicIndex
     /// <returns>The indexed element, or an unresolved ('U') value when the index cannot be resolved.</returns>
     public Variable Evaluate()
     {
+        var (name, value, type) = Read();
+        return new Variable(name, value, type);
+    }
+
+    /// <summary>The current value packed, and its form (what <see cref="Evaluate"/> returns, without the object; v3.2.5 C4).</summary>
+    internal Ir.IrValue EvaluateValue(out Ir.Values.OperandForm form)
+    {
+        var (name, value, type) = Read();
+        return Ir.Values.ValueSetter.Packed(name, value, type, out form);
+    }
+
+    // The names of the elements read so far (by index; -1 for an index that does not resolve).
+    private Dictionary<int, string>? _names;
+
+    // The element read now: its name, text and type.
+    private (string Name, string Value, Constants.DATATYPES Type) Read()
+    {
         // Source can be null when the parser captured a function call as the
         // indexed name; return 'U' instead of aborting the whole run.
         string vec = Source?.Value?.ToString() ?? "";
         int index = Index.Evaluate();
-        var srcName = Source?.Name ?? "unknown";
         bool element = (Source?.ElementSize ?? 0) > 1;
         int width = element ? Source!.ElementSize : 1;
         // An unresolvable index (-1) still reads 'U'; a resolved one outside the range is a run-time error.
@@ -69,7 +85,14 @@ public class DynamicIndex
             : VectorIndexing.ElementAtRunTime(Source, index, Math.Max(vec.Length, Source.Size));
         if (span is { } sp && sp.Item1 + sp.Item2 > vec.Length) span = null;
         string value = span is { } s ? vec.Substring(s.Item1, s.Item2) : new string('U', width);
-        return new Variable(index < 0 ? $"{srcName}_dyn" : $"{srcName}_dyn_{index}", value,
+        var names = _names ??= [];
+        int key = index < 0 ? -1 : index;
+        if (!names.TryGetValue(key, out var name))
+        {
+            var srcName = Source?.Name ?? "unknown";
+            names[key] = name = index < 0 ? $"{srcName}_dyn" : $"{srcName}_dyn_{index}";
+        }
+        return (name, value,
             Source?.Type == Constants.DATATYPES.STRING ? Constants.DATATYPES.CHARACTER
             : element ? Constants.DATATYPES.STD_LOGIC_VECTOR : Constants.DATATYPES.STD_LOGIC);
     }

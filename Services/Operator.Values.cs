@@ -26,7 +26,7 @@ public partial class Operator
     {
         object? result = Solve(l, lf, r, rf);
         var type = lf.Type;
-        object? value = TempValue(result, type);
+        object? value = ValueSetter.As(result, type);
         int size = 0;
         if (OperatorType == OperatorType.ARITH_OPERATION && value is string) type = DATATYPES.STD_LOGIC_VECTOR;
         if (OperatorType == OperatorType.COMPARATION)
@@ -49,34 +49,10 @@ public partial class Operator
     /// <summary>The unary operator (<c>not</c>, <c>abs</c>, <c>??</c>, reductions) on <paramref name="v"/>, and the form of the result.</summary>
     public IrValue Apply(IrValue v, OperandForm vf, out OperandForm form)
     {
-        object? value = TempValue(SolveUnary(v, vf), vf.Type);
+        object? value = ValueSetter.As(SolveUnary(v, vf), vf.Type);
         int size = vf.Type == DATATYPES.STD_LOGIC_VECTOR && value is string bits ? bits.Length : 0;
         form = new OperandForm(vf.Type, vf.TypeMark, size, false, "Temp", null, BoxedShapes.Of(value));
         return IrValues.Of(value ?? new object(), form.Kind);
-    }
-
-    /// <summary>
-    /// The value a temporary of type <paramref name="type"/> holds after <c>new Variable("Temp", result, type)</c>
-    /// (the value setter strips literal quotes of logic values and unquotes text; a vector's zero
-    /// size turns an unexpanded aggregate marker into an empty value).
-    /// </summary>
-    private static object? TempValue(object? result, DATATYPES type)
-    {
-        switch (type)
-        {
-            case DATATYPES.STD_LOGIC:
-            case DATATYPES.STD_LOGIC_VECTOR:
-                string s = result is null ? "U" : result as string ?? result.ToString() ?? string.Empty;
-                if (s.IndexOf('"') >= 0 || s.IndexOf('\'') >= 0) s = s.Replace("\"", "").Replace("'", "");
-                if (type == DATATYPES.STD_LOGIC_VECTOR && (s.StartsWith("(others=>", StringComparison.Ordinal) || s.StartsWith("(concat:", StringComparison.Ordinal)))
-                    return string.Empty;
-                return s;
-            case DATATYPES.STRING:
-            case DATATYPES.CHARACTER:
-                return result is string text ? Variable.UnquoteText(text) : result;
-            default:
-                return result;
-        }
     }
 
     private static string? ResultMark(string? left, string? right)

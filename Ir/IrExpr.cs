@@ -172,6 +172,17 @@ public sealed class IrExpr
                 Values.OperandForm f;
                 if (item is Variable v)
                     (value, f) = (_operands[k] ??= new Values.OperandCache()).Read(v);
+                else if (item is Models.DeferredIndex di)
+                {
+                    t_top = sp;
+                    value = di.EvaluateValue(out f);
+                }
+                else if (item is Models.DynamicIndex dy)
+                {
+                    t_top = sp;
+                    value = dy.EvaluateValue(out f);
+                    values = t_values!; forms = t_forms!;   // the index is an expression evaluated on this stack
+                }
                 else if (item is IrExpr nested)
                 {
                     t_top = sp;
@@ -186,8 +197,6 @@ public sealed class IrExpr
                         Models.DeferredFunction df => df.Evaluate(),
                         Models.DeferredAttribute da => da.Evaluate(),
                         Models.DeferredUserFunction du => du.Evaluate(),
-                        Models.DeferredIndex di => di.Evaluate(),
-                        Models.DynamicIndex dy => dy.Evaluate(),
                         Models.IDeferredOperand deferred => deferred.Evaluate(),
                         _ => throw new InvalidOperationException(
                             $"internal: the expression \"{Text}\" (line {SourceLine}) holds an item the evaluator does not read ({item?.GetType().Name ?? "null"})"),

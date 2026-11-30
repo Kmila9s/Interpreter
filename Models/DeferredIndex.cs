@@ -52,6 +52,22 @@ public class DeferredIndex
     /// </summary>
     public Variable Evaluate()
     {
+        var (name, value, type) = Read();
+        return new Variable(name, value, type);
+    }
+
+    /// <summary>The current value packed, and its form (what <see cref="Evaluate"/> returns, without the object; v3.2.5 C4).</summary>
+    internal Ir.IrValue EvaluateValue(out Ir.Values.OperandForm form)
+    {
+        var (name, value, type) = Read();
+        return Ir.Values.ValueSetter.Packed(name, value, type, out form);
+    }
+
+    private string? _name;
+
+    // The element or slice read now: its name, text and type.
+    private (string Name, string Value, Constants.DATATYPES Type) Read()
+    {
         string vec = Source.Value?.ToString() ?? "";
         bool element = Source.ElementSize > 1;
         int width = IsSlice ? VectorIndexing.RangeWidth(Source, High, Low) : (element ? Source.ElementSize : 1);
@@ -59,8 +75,8 @@ public class DeferredIndex
             : IsSlice ? VectorIndexing.Range(Source, High, Low, vec.Length)
             : VectorIndexing.Element(Source, High, vec.Length);
         string value = span is { } s ? vec.Substring(s.Start, s.Width) : new string('U', width);
-        string name = VectorIndexing.PartName(Source.Name, High, IsSlice ? Low : null);
-        return new Variable(name, value, Source.Type == Constants.DATATYPES.STRING
+        _name ??= VectorIndexing.PartName(Source.Name, High, IsSlice ? Low : null);
+        return (_name, value, Source.Type == Constants.DATATYPES.STRING
             ? (IsSlice ? Constants.DATATYPES.STRING : Constants.DATATYPES.CHARACTER)
             : IsSlice || element ? Constants.DATATYPES.STD_LOGIC_VECTOR : Constants.DATATYPES.STD_LOGIC);
     }
