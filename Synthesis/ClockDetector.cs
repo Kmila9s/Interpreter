@@ -9,9 +9,18 @@ internal sealed record ClockEdge(IrNode Clock, bool Rising, IrNode? Enable);
 /// <summary>
 /// The shape of a clocked process (v3.2.4 G): <paramref name="Edge"/>, the branches before the
 /// edge's (asynchronous controls, in order), the edge's body, and the statements a clock-edge
-/// <c>wait</c> guards (R4).
+/// <c>wait</c> guards (R4). <paramref name="Before"/> and <paramref name="After"/> are the
+/// process's statements around its clocked <c>if</c> (v3.2.4 H): combinational, as in
+/// <c>ghdl synth</c> (<c>if rising_edge(clk) then … end if; q &lt;= r;</c>).
 /// </summary>
-internal sealed record ClockShape(ClockEdge Edge, IReadOnlyList<IrBranch> Asynchronous, IReadOnlyList<IrStatement> Body);
+internal sealed record ClockShape(ClockEdge Edge, IReadOnlyList<IrBranch> Asynchronous, IReadOnlyList<IrStatement> Body)
+{
+    /// <summary>The statements before the clocked <c>if</c>.</summary>
+    public IReadOnlyList<IrStatement> Before { get; init; } = [];
+
+    /// <summary>The statements after the clocked <c>if</c>.</summary>
+    public IReadOnlyList<IrStatement> After { get; init; } = [];
+}
 
 /// <summary>
 /// Finds the register shape of a process (v3.2.4 G): <c>if</c> whose branch tests a clock edge in
@@ -34,7 +43,18 @@ internal static class ClockDetector
                 return new ClockShape(atEnd, [], [.. body.Take(body.Count - 1)]);
             return null;
         }
-        if (body is not [IrIf ifs]) return null;
+        // The one `if` that tests a clock edge; the statements around it are combinational.
+        var clocked = body.Select((s, i) => (s, i)).Where(x => x.s is IrIf candidate && TestsEdge(candidate)).ToList();
+        if (clocked.Count != 1) return null;
+        int at = clocked[0].i;
+        if (IrWalk.Descendants([.. body.Take(at), .. body.Skip(at + 1)]).OfType<IrIf>().Any(TestsEdge)) return null;
+        return Register((IrIf)body[at]) is { } shape ? shape with { Before = [.. body.Take(at)], After = [.. body.Skip(at + 1)] } : null;
+    }
+
+    private static bool TestsEdge(IrIf ifs) => ifs.Branches.Any(b => b.Condition is { } c && EdgeOf(c.Root) is not null);
+
+    private static ClockShape? Register(IrIf ifs)
+    {
         for (int k = 0; k < ifs.Branches.Count; k++)
         {
             if (ifs.Branches[k].Condition is not { } condition || EdgeOf(condition.Root) is not { } edge) continue;

@@ -14,21 +14,21 @@ public static class Synthesizer
 
     /// <summary>
     /// The netlist of <paramref name="design"/>; <paramref name="resolve"/> gives the unit an
-    /// instance names (by default, the one the entity registry knows by that name).
+    /// instance elaborates (a design hierarchy's, specialized by the generic map); an instance it
+    /// does not resolve takes the interface of the entity the registry knows by that name.
     /// </summary>
     public static Netlist Synthesize(IrDesign design, Func<IrInstance, IrDesign?>? resolve = null)
     {
         ArgumentNullException.ThrowIfNull(design);
-        resolve ??= ByName;
         var ctx = new SynthesisContext(design.Name);
         foreach (var port in design.Ports) ctx.AddPort(port);
         foreach (var signal in design.Signals.Where(s => s.Kind != IrObjectKind.Constant)) ctx.NetOf(signal);
-        foreach (var instance in design.Instances) ComponentSynthesizer.Synthesize(instance, resolve(instance), ctx);
+        foreach (var instance in design.Instances) ComponentSynthesizer.Synthesize(instance, resolve?.Invoke(instance) ?? ByName(instance), ctx);
         foreach (var process in design.Processes) ProcessSynthesizer.Synthesize(process, ctx);
         return ctx.Build();
     }
 
-    // Until the design hierarchy resolves instances (v3.2.4 H), the registry by name.
+    // A unit outside the hierarchy (another file the build scanned): its interface, by name.
     private static IrDesign? ByName(IrInstance instance) =>
         EntityRegistry.Instance.GetEntity(instance.Unit) is { } entity
             ? Ir.Vhdl.VhdlDesignAdapter.Interface(entity.Name, entity.Ports, entity.Generics)

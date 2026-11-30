@@ -28,13 +28,7 @@ internal static class ProcessSynthesizer
             if (clock is null)
             {
                 body.Run(process.Body);
-                foreach (var (key, value) in body.Running.ToList())
-                {
-                    if (key.Signal.Kind is IrObjectKind.Variable or IrObjectKind.Parameter or IrObjectKind.LoopParameter) continue;
-                    if (body.KeyNet(key).Id == value.Id) continue;
-                    foreach (var (named, driven) in body.Drivers(key, value))
-                        ctx.AddCell(CellKind.BUF, [new Pin("A", driven.Id)], [new Pin("Y", named.Id)], group);
-                }
+                DriveSignals(body, ctx, group);
                 return;
             }
             Clocked(process, clock, body, ctx, group);
@@ -57,8 +51,36 @@ internal static class ProcessSynthesizer
 
     private static string ClockName(ClockShape clock) => clock.Edge.Clock is Ir.Expressions.IrRef r ? r.Name : "clk";
 
+    private static bool IsVariable(DriveKey key) => key.Signal.Kind is IrObjectKind.Variable or IrObjectKind.Parameter or IrObjectKind.LoopParameter;
+
+    /// <summary>Drives each signal <paramref name="body"/> wrote from its value (a BUF; combinational), and forgets it.</summary>
+    private static List<DriveKey> DriveSignals(BodySynthesizer body, SynthesisContext ctx, string group)
+    {
+        var driven = new List<DriveKey>();
+        foreach (var (key, value) in body.Running.ToList())
+        {
+            if (IsVariable(key)) continue;
+            body.Running.Remove(key);
+            if (body.KeyNet(key).Id == value.Id) continue;
+            driven.Add(key);
+            foreach (var (named, net) in body.Drivers(key, value))
+                ctx.AddCell(CellKind.BUF, [new Pin("A", net.Id)], [new Pin("Y", named.Id)], group);
+        }
+        return driven;
+    }
+
     private static void Clocked(IrProcess process, ClockShape clock, BodySynthesizer body, SynthesisContext ctx, string group)
     {
+        // Before the clocked `if`: combinational; its variables are what the clocked part reads.
+        body.Run(clock.Before);
+        var combinational = DriveSignals(body, ctx, group);
+
+        // After it: combinational over the registers' outputs (a variable read there keeps its
+        // value between edges: it is a register too).
+        var after = new BodySynthesizer(ctx, group);
+        after.Run(clock.After);
+        combinational.AddRange(DriveSignals(after, ctx, group));
+
         var conditions = new List<Net>();
         var branches = new List<Dictionary<DriveKey, Net>>();
         foreach (var branch in clock.Asynchronous)
@@ -78,9 +100,11 @@ internal static class ProcessSynthesizer
         var clk = body.Expressions(process.SourceLine).Of(clock.Edge.Clock);
         foreach (var (key, value) in body.Running.ToList())
         {
-            bool variable = key.Signal.Kind is IrObjectKind.Variable or IrObjectKind.Parameter or IrObjectKind.LoopParameter;
-            if (variable && !body.ReadBeforeWrite.Contains(key)) continue; // assigned before every read: no register (GHDL)
+            if (IsVariable(key) && !body.ReadBeforeWrite.Contains(key) && !after.ReadBeforeWrite.Contains(key)) continue; // assigned before every read: no register (GHDL)
             if (body.KeyNet(key).Id == value.Id) continue;
+            if (combinational.Contains(key))
+                throw new SynthesisUnsupported(process.SourceLine, $"signal {key.Signal.Name}{key.Part} written inside and outside the clock edge",
+                    "one signal cannot be both a register and combinational logic: write it only inside the clocked if, or only outside it");
             foreach (var (q, d) in body.Drivers(key, value))
             {
                 var attrs = new Dictionary<string, string> { ["Edge"] = clock.Edge.Rising ? "rising" : "falling" };

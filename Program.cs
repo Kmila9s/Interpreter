@@ -199,14 +199,12 @@ class Program
                         }
 
                         // Display resource estimation (only if architecture exists)
-                        if (entity.Architecture != null && entity.ResourceUsage != null)
+                        if (entity.Architecture != null)
                         {
-                            Console.WriteLine($"      Resources: FF={entity.ResourceUsage.FlipFlops}, " +
-                                            $"LUT={entity.ResourceUsage.LUTs}, " +
-                                            $"DSP={entity.ResourceUsage.DSPSlices}, " +
-                                            $"BRAM={entity.ResourceUsage.BRAMBlocks:F1}, " +
-                                            $"IO={entity.ResourceUsage.IOPins}, " +
-                                            $"CLK={entity.ResourceUsage.ClockDomains}");
+                            var design = Interpreter.Ir.Vhdl.VhdlDesignAdapter.From(entity);
+                            var usage = Interpreter.Synthesis.ResourceEstimator.Estimate(Interpreter.Synthesis.Synthesizer.Synthesize(design), design);
+                            Console.WriteLine($"      Resources: FF={usage.FlipFlops}, LUT={usage.LUTs}, DSP={usage.DSPSlices}, " +
+                                            $"BRAM={usage.BRAMBlocks:F1}, IO={usage.IOPins}, CLK={usage.ClockDomains}");
                         }
                     }
 
@@ -869,7 +867,6 @@ class Program
             ProcessingPhase.ParsingCaseStructure => "🔀",
             ProcessingPhase.ParsingLoop => "🔁",
             ProcessingPhase.EvaluatingExpression => "🧮",
-            ProcessingPhase.CalculatingResources => "📊",
             ProcessingPhase.Completed => "✅",
             ProcessingPhase.Error => "❌",
             _ => "  "
