@@ -113,8 +113,10 @@ public partial class Operator
                 {
                     "=" => ok1 && ok2 && b1 == b2,
                     "!=" or "/=" => !ok1 || !ok2 || b1 != b2,
+                    // G134: boolean is an enumeration (false, true): the relational operators order it.
+                    _ when ok1 && ok2 => Relational(b1.CompareTo(b2)),
                     _ => throw new InvalidOperationException(
-                        $"the operator '{OperatorName}' is not supported between booleans ('{Text(l)}' {OperatorName} '{Text(r)}'): Kmila compares booleans with = and /= only"),
+                        $"the operator '{OperatorName}' needs two booleans, got '{Text(l)}' {OperatorName} '{Text(r)}'"),
                 };
             case DATATYPES.STD_LOGIC:
             case DATATYPES.BIT:
