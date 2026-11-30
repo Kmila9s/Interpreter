@@ -37,6 +37,28 @@ internal sealed class SignalStore
         return _signals.GetValueOrDefault(cell.Cell);
     }
 
+    // The values the objects were declared with, taken before the first run (v3.2.5 D1a).
+    private (Variable Cell, object Value)[]? _declared;
+
+    /// <summary>
+    /// Puts <paramref name="objects"/> back to the values they were declared with, so every run
+    /// starts from them (Run again without recompiling started from the last run's final values):
+    /// the first call keeps those values, every later call restores them. Until the engine owns a
+    /// store per run (plan v325CD, D1) the parsed objects hold the values, so they are reset here.
+    /// A value never written (a bare object, no text of its own) is left as it is.
+    /// </summary>
+    public void StartFromDeclared(IEnumerable<IrSignal> objects)
+    {
+        if (_declared is null)
+        {
+            var seen = new HashSet<Variable>(ReferenceEqualityComparer.Instance);
+            _declared = [.. objects.Select(Cell).Where(seen.Add)
+                .Select(c => (c, c.Value)).Where(d => d.Value.GetType() != typeof(object))];
+            return;
+        }
+        foreach (var (cell, value) in _declared) cell.Value = value;
+    }
+
     /// <summary>
     /// Writes <paramref name="value"/> to <paramref name="signal"/> (or to its <paramref name="part"/>)
     /// from outside the design: an <c>inout</c> port through <paramref name="scheduler"/>'s external
