@@ -229,8 +229,8 @@ public sealed class IrExpr
                             $"internal: the expression \"{Text}\" (line {SourceLine}) holds an item the evaluator does not read ({item?.GetType().Name ?? "null"})"),
                     };
                     values = t_values!; forms = t_forms!;
-                    f = Values.OperandForm.Of(result);
-                    value = IrValues.Of(result.Value, f.Kind, result.EnumLiterals);
+                    // The form is reused while the result keeps it (the cache of this position).
+                    (value, f) = (_operands[k] ??= new Values.OperandCache()).Read(result);
                 }
                 values[sp] = value;
                 forms[sp] = f;
