@@ -16,9 +16,27 @@ internal static class ComponentSynthesizer
         var expressions = frame.Expressions(instance.SourceLine);
         var inputs = new List<Pin>();
         var outputs = new List<Pin>();
+        // The port map paired with the unit's ports; a map that names a port the unit does not
+        // declare (another entity of that name, a stale component) draws the pins as mapped,
+        // with the reason (v3.2.4: synthesis of the rest of the design goes on).
+        IReadOnlyList<(IrSignal Formal, IrActual Actual)>? bound = null;
         if (child is not null)
         {
-            foreach (var (formal, actual) in instance.Bind(child))
+            try { bound = instance.Bind(child); }
+            catch (InvalidOperationException e)
+            {
+                ctx.AddDiagnostic("ComponentPortMismatch", $"{e.Message}; its pins are drawn as mapped", group);
+            }
+        }
+        else
+        {
+            ctx.AddDiagnostic("UnresolvedComponent",
+                $"instance \"{instance.Label}\" (line {instance.SourceLine}): unit \"{instance.Unit}\" was not found; its pins are drawn as inputs, named as mapped",
+                group);
+        }
+        if (bound is not null)
+        {
+            foreach (var (formal, actual) in bound)
             {
                 if (actual.Kind == IrActualKind.Open || actual.Value is null) continue;
                 var pin = new Pin(formal.Name, expressions.Of(actual.Value).Id);
@@ -28,9 +46,6 @@ internal static class ComponentSynthesizer
         }
         else
         {
-            ctx.AddDiagnostic("UnresolvedComponent",
-                $"instance \"{instance.Label}\" (line {instance.SourceLine}): unit \"{instance.Unit}\" was not found; its pins are drawn as inputs, named as mapped",
-                group);
             foreach (var association in instance.Ports)
             {
                 if (association.Actual.Kind == IrActualKind.Open || association.Actual.Value is null) continue;
