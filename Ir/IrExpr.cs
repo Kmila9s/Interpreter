@@ -116,9 +116,102 @@ public sealed class IrExpr
             if (infix.Count == 0) return new Variable("__DExprEmpty", "", Constants.DATATYPES.STD_LOGIC_VECTOR);
             if (infix.Count == 1) return ExpressionCompiler.ToArgVariablePublic(infix[0]);
         }
-        try { return EvaluateRpn(Postfix, Text, target); }
+        try
+        {
+            // A lone operand is itself (callers may read its name and identity); anything with an
+            // operator is evaluated over packed values, without temporary objects (v3.2.5 C3).
+            if (Postfix.Length == 1) return EvaluateRpn(Postfix, Text, target);
+            var value = EvaluateValue(target, out var form);
+            return Values.ResultObject.Of(value, form);
+        }
         catch (SimulationRuntimeException e) { throw e.At(SourceLine); }
     }
+
+    // One reusable value stack per thread; an evaluation uses [base, top) of it, so a function
+    // evaluated inside an expression (recursion included) shares it.
+    [ThreadStatic] private static IrValue[]? t_values;
+    [ThreadStatic] private static Values.OperandForm[]? t_forms;
+    [ThreadStatic] private static int t_top;
+
+    // The last read of each Variable operand (by position): a value object read again reuses its packed value.
+    private Values.OperandCache?[]? _operands;
+
+    /// <summary>
+    /// The current value, packed, and its form (v3.2.5 C3): the operator kernels
+    /// (<see cref="Operator.Apply(IrValue, Values.OperandForm, IrValue, Values.OperandForm, out Values.OperandForm)"/>)
+    /// over the operands' values, in postfix order.
+    /// </summary>
+    internal IrValue EvaluateValue(string? target, out Values.OperandForm form)
+    {
+        var values = t_values ??= new IrValue[64];
+        var forms = t_forms ??= new Values.OperandForm[64];
+        int bottom = t_top, sp = bottom;
+        _operands ??= new Values.OperandCache?[Postfix.Length];
+        try
+        {
+            for (int k = 0; k < Postfix.Length; k++)
+            {
+                var item = Postfix[k];
+                if (item is Operator op)
+                {
+                    if (op.IsUnary)
+                    {
+                        if (sp - bottom < 1) throw StackEmpty();
+                        values[sp - 1] = op.Apply(values[sp - 1], forms[sp - 1], out forms[sp - 1]);
+                    }
+                    else
+                    {
+                        if (sp - bottom < 2) throw StackEmpty();
+                        values[sp - 2] = op.Apply(values[sp - 2], forms[sp - 2], values[sp - 1], forms[sp - 1], out forms[sp - 2]);
+                        sp--;
+                    }
+                    continue;
+                }
+                if (sp == values.Length) { Array.Resize(ref t_values, sp * 2); Array.Resize(ref t_forms, sp * 2); values = t_values!; forms = t_forms!; }
+                IrValue value;
+                Values.OperandForm f;
+                if (item is Variable v)
+                    (value, f) = (_operands[k] ??= new Values.OperandCache()).Read(v);
+                else if (item is IrExpr nested)
+                {
+                    t_top = sp;
+                    value = nested.EvaluateValue(null, out f);
+                    values = t_values!; forms = t_forms!;   // a nested evaluation may have grown the stack
+                }
+                else
+                {
+                    t_top = sp;
+                    var result = item switch
+                    {
+                        Models.DeferredFunction df => df.Evaluate(),
+                        Models.DeferredAttribute da => da.Evaluate(),
+                        Models.DeferredUserFunction du => du.Evaluate(),
+                        Models.DeferredIndex di => di.Evaluate(),
+                        Models.DynamicIndex dy => dy.Evaluate(),
+                        Models.IDeferredOperand deferred => deferred.Evaluate(),
+                        _ => throw new InvalidOperationException(
+                            $"internal: the expression \"{Text}\" (line {SourceLine}) holds an item the evaluator does not read ({item?.GetType().Name ?? "null"})"),
+                    };
+                    values = t_values!; forms = t_forms!;
+                    f = Values.OperandForm.Of(result);
+                    value = IrValues.Of(result.Value, f.Kind, result.EnumLiterals);
+                }
+                values[sp] = value;
+                forms[sp] = f;
+                sp++;
+            }
+            if (sp - bottom != 1) throw Malformed(sp - bottom, target);
+            form = forms[bottom];
+            return values[bottom];
+        }
+        finally { t_top = bottom; }
+    }
+
+    // What the evaluator over a Stack<Variable> raised for an operator without its operands.
+    private static InvalidOperationException StackEmpty() => new("Stack empty.");
+
+    private InvalidOperationException Malformed(int left, string? target) =>
+        new($"Malformed expression: stack not reduced to a single result ({left} items left). RHS=`{Text}` Target=`{target}`");
 
     /// <summary>
     /// Evaluates an expression in postfix order (<see cref="ShuntingYard"/>) against
