@@ -48,6 +48,9 @@ public class NullStatement : ISControl, ISimpleStatement
     /// <summary>Does nothing (the statement exists to fill a branch).</summary>
     public Models.SimulationEnd? Run() => null;
 
+    /// <inheritdoc/>
+    public int SourceLine { get; init; }
+
     /// <summary>
     /// Synthesizes the null statement from the token stream.
     /// </summary>

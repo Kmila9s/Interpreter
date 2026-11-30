@@ -27,6 +27,13 @@ public class VariableSyntetizer : ISControl
     private TypeRegistry? _typeRegistry;
 
     /// <summary>
+    /// The file this reader's tokens come from when it is not the parsed text (a package
+    /// body read by <see cref="RegisterPackageBodyProcedures"/>); null for the parsed text.
+    /// Stamped on the subprograms it registers, so an error in their bodies cites this file.
+    /// </summary>
+    private string? _sourceFile;
+
+    /// <summary>
     /// Shape of the object whose initializer is being parsed, so an aggregate
     /// (<c>:= (lo =&gt; '0', hi =&gt; '1')</c>, ROM tables) packs against its
     /// record layout or array geometry. Null outside an object initializer.
@@ -1432,12 +1439,14 @@ public class VariableSyntetizer : ISControl
     /// <summary>
     /// Registers the procedures of a package body (text after <c>package body X is</c>)
     /// with their bodies, the same way an architecture-local procedure is registered,
-    /// so a call to a package procedure runs its body instead of being dropped.
+    /// so a call to a package procedure runs its body instead of being dropped. The text
+    /// starts at 1-based line <paramref name="firstLine"/> of <paramref name="file"/>: the
+    /// bodies keep those lines, and an error in them cites that file.
     /// </summary>
-    public static void RegisterPackageBodyProcedures(string packageBodyText)
+    public static void RegisterPackageBodyProcedures(string packageBodyText, string file, int firstLine)
     {
-        var streamer = TokenStream.FromLines(packageBodyText.Split('\n'));
-        var parser = new VariableSyntetizer(streamer, new HashSet<Variable>());
+        var streamer = TokenStream.FromLines(packageBodyText.Split('\n'), firstLine);
+        var parser = new VariableSyntetizer(streamer, new HashSet<Variable>()) { _sourceFile = file };
         while (streamer.Current != null)
         {
             bool isDeclaration = streamer.Current.Value.Equals("procedure", StringComparison.OrdinalIgnoreCase)
@@ -1943,7 +1952,6 @@ public class VariableSyntetizer : ISControl
         int returnTypeSize = 0;
         string? customReturnTypeName = null;
         string? returnTypeMark = null;
-        string bodyRaw = string.Empty;
 
         if (_streamer.Current?.Value == "(")
         {
@@ -2013,7 +2021,7 @@ public class VariableSyntetizer : ISControl
         // as decrement+increment, which silently terminated the body at
         // the first inner `end` for any function whose body contained an
         // `if` / `case` / `loop` / etc. Bench bug #24 (P4 key_index).
-        var bodyTokens = new List<string>();
+        var bodyTokens = new List<Token>();
         int innerDepth = 0;
         while (_streamer.Current != null)
         {
@@ -2027,18 +2035,18 @@ public class VariableSyntetizer : ISControl
                 // (and including) the matching `loop` keyword so it
                 // doesn't double-count below.
                 innerDepth++;
-                bodyTokens.Add(val);
+                bodyTokens.Add(_streamer.Current);
                 _streamer.MoveNext();
                 while (_streamer.Current != null
                     && _streamer.Current.Value?.ToLower() != "loop")
                 {
                     ParseTrace.Step(ref _fnIter, _streamer, _currentCt);
-                    bodyTokens.Add(_streamer.Current.Value ?? string.Empty);
+                    bodyTokens.Add(_streamer.Current);
                     _streamer.MoveNext();
                 }
                 if (_streamer.Current != null)
                 {
-                    bodyTokens.Add(_streamer.Current.Value ?? string.Empty); // the `loop`
+                    bodyTokens.Add(_streamer.Current); // the `loop`
                     _streamer.MoveNext();
                 }
                 continue;
@@ -2050,7 +2058,7 @@ public class VariableSyntetizer : ISControl
              || low == "loop")
             {
                 innerDepth++;
-                bodyTokens.Add(val);
+                bodyTokens.Add(_streamer.Current);
                 _streamer.MoveNext();
                 continue;
             }
@@ -2064,23 +2072,22 @@ public class VariableSyntetizer : ISControl
                     break;
                 }
                 innerDepth--;
-                bodyTokens.Add(val);
+                bodyTokens.Add(_streamer.Current);
                 _streamer.MoveNext();
                 // Consume the following closer keyword / identifier so
                 // the next iteration doesn't see `if`/`loop`/etc. and
                 // mis-count it as a fresh opener.
                 if (_streamer.Current != null)
                 {
-                    bodyTokens.Add(_streamer.Current.Value ?? string.Empty);
+                    bodyTokens.Add(_streamer.Current);
                     _streamer.MoveNext();
                 }
                 continue;
             }
 
-            bodyTokens.Add(val);
+            bodyTokens.Add(_streamer.Current);
             _streamer.MoveNext();
         }
-        bodyRaw = string.Join(" ", bodyTokens);
 
         if (!string.IsNullOrEmpty(functionNameRaw))
         {
@@ -2097,7 +2104,8 @@ public class VariableSyntetizer : ISControl
                 ReturnTypeSize = returnTypeSize,
                 CustomReturnTypeName = customReturnTypeName,
                 ReturnTypeMark = returnTypeMark,
-                BodyRaw = bodyRaw,
+                Body = bodyTokens,
+                SourceFile = _sourceFile,
                 LocalVariables = localVariables,
                 IsPure = true,
             };
@@ -2283,7 +2291,7 @@ public class VariableSyntetizer : ISControl
         // two-token `end <procedure|name>` match here is naturally
         // string-safe: an `end` inside a report string is followed by
         // more string fragments, not `procedure`/`<name>`.
-        var bodyTokens = new List<string>();
+        var bodyTokens = new List<Token>();
         int _bodyIter = 0;
         bool consumedEnd = false;
         ParseTrace.Log($"proc-body-capture@{(_streamer.Current?.Line ?? 0) + 1}");
@@ -2316,15 +2324,14 @@ public class VariableSyntetizer : ISControl
                     consumedEnd = true;
                     break;
                 }
-                // Not the real end — record both tokens and continue.
-                bodyTokens.Add(here?.Value ?? "end");
+                // Not the real end — record it and continue with the next token.
+                bodyTokens.Add(here);
                 continue;
             }
 
-            bodyTokens.Add(val);
+            bodyTokens.Add(_streamer.Current);
             _streamer.MoveNext();
         }
-        string bodyRaw = string.Join(" ", bodyTokens);
 
         if (!string.IsNullOrEmpty(procedureNameRaw))
         {
@@ -2332,7 +2339,8 @@ public class VariableSyntetizer : ISControl
             {
                 Name = procedureNameRaw,
                 Parameters = parameters,
-                BodyRaw = bodyRaw,
+                Body = bodyTokens,
+                SourceFile = _sourceFile,
                 LocalVariables = localVariables,
                 IsPure = false,   // procedures may have side effects
             });

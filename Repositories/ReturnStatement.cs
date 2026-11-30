@@ -36,6 +36,9 @@ public class ReturnStatement : ISControl
     /// </summary>
     public bool HasExpression { get; private set; } = false;
 
+    /// <summary>1-based source line of the statement (0 when unknown).</summary>
+    public int SourceLine { get; init; }
+
     /// <summary>
     /// Gets the return expression string.
     /// </summary>

@@ -32,6 +32,8 @@ public class DeferredUserFunction
     // The body, compiled when the call is read unless a formal takes its shape from the actual.
     private readonly SubprogramBody? _body;
     private readonly string _resultName;
+    // The 1-based line of the expression with the call (0 = unknown): a call nested too deep reports it.
+    private readonly int _line;
 
     /// <summary>Return type declared by the function signature. Copied
     /// into the produced <see cref="Variable"/> so downstream operators
@@ -54,14 +56,17 @@ public class DeferredUserFunction
     /// <param name="returnType">The function's declared return data type.</param>
     /// <param name="returnTypeSize">The return-type bit width for vector returns; zero for scalars.</param>
     /// <param name="variables">The live scope the argument expressions resolve against.</param>
+    /// <param name="line">The 1-based source line of the expression with the call (0 = unknown).</param>
     public DeferredUserFunction(
         string functionName,
         IReadOnlyList<string> argExpressions,
         DATATYPES returnType,
         int returnTypeSize,
-        HashSet<Variable> variables)
+        HashSet<Variable> variables,
+        int line = 0)
     {
         FunctionName = functionName;
+        _line = line;
         ArgExpressions = argExpressions;
         ReturnType = returnType;
         ReturnTypeSize = returnTypeSize;
@@ -73,7 +78,7 @@ public class DeferredUserFunction
             _args = [.. argExpressions.Select(a => ExpressionCompiler.Compile(a, variables))];
             return;
         }
-        _args = [.. ParameterAssociation.Bind(_definition.Parameters, argExpressions, functionName, 0)
+        _args = [.. ParameterAssociation.Bind(_definition.Parameters, argExpressions, functionName, line)
             .Select(a => a is null ? null : ExpressionCompiler.Compile(a, variables))];
         // Compiled now when the formals' shapes are fixed; a body that does not compile fails when called.
         if (!_definition.Parameters.Any(p => p.IsUnconstrained))
@@ -107,7 +112,7 @@ public class DeferredUserFunction
             var body = _body ?? BodyFor(values, actuals);
             var cells = new Variable[values.Length];
             for (int i = 0; i < cells.Length; i++) cells[i] = Activation.CopyIn(body, i, values[i]);
-            rv = Services.Execution.Executor.RunFunction(new Activation(body, cells, [], []), line: 0);
+            rv = Services.Execution.Executor.RunFunction(new Activation(body, cells, [], []), _line);
         }
 
         var resultType = ReturnType == DATATYPES.UNKNOWN

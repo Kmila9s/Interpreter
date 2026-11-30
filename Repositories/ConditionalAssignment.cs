@@ -118,6 +118,9 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement, IAssignmen
     /// <summary>Nothing to read: <see cref="TryParse"/> builds the statement from its text.</summary>
     public void Syntetize() { }
 
+    /// <inheritdoc/>
+    public int SourceLine { get; private init; }
+
     /// <summary>
     /// Parses a conditional assignment from raw operation string.
     /// </summary>
@@ -141,7 +144,7 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement, IAssignmen
         string targetPart = operation[..assignIndex].Trim();
         string valuePart = operation[(assignIndex + 2)..].Trim();
 
-        var assignment = new ConditionalAssignment(variables, targetPart);
+        var assignment = new ConditionalAssignment(variables, targetPart) { SourceLine = sourceLine };
         assignment._target.Operator = isVariable ? ":=" : "<=";
 
         // Parse branches from value part; every condition is compiled once, here (v3.2.2).

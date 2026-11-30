@@ -69,10 +69,15 @@ public sealed class SubprogramBody
 
         HashSet<Variable> scope = [.. formals, .. locals];
         scope.UnionWith(outer); // the formals and locals hide outer objects of the same name
-        var lines = (definition.BodyLines ?? []).Concat(string.IsNullOrEmpty(definition.BodyRaw) ? [] : definition.BodyRaw.Split('\n'));
         try
         {
-            body.Tasks = ParseStatements(TokenStream.FromLines(lines), scope);
+            // The tokens as read, with their lines: the statements cite the lines the user wrote.
+            body.Tasks = ParseStatements(new TokenStream([.. definition.Body]), scope);
+        }
+        catch (ParserException e) when (definition.SourceFile is { } file && e.File is null)
+        {
+            definition.Bodies.Remove(shapeKey); // not a body: the next call reports the error again
+            throw e.Relocated(file, e.Line); // a body of another file: its lines are that file's
         }
         catch
         {

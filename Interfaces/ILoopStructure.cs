@@ -8,4 +8,7 @@ public interface ILoopStructure : ISControl
 
     /// <summary>The statements of the loop body.</summary>
     List<object> Tasks { get; }
+
+    /// <summary>1-based source line of the statement (0 when unknown).</summary>
+    int SourceLine { get; }
 }

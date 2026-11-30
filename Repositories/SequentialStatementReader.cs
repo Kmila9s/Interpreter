@@ -121,38 +121,38 @@ public sealed class SequentialStatementReader
                 EndClause.Consume(Stream, "case", label);
                 return cs;
             case "for":
-                var fl = new ForLoopStructure(this) { LoopLabel = label };
+                var fl = new ForLoopStructure(this) { LoopLabel = label, SourceLine = cur.SourceLine };
                 fl.Syntetize();
                 EndClause.Consume(Stream, "loop", label);
                 return fl;
             case "while":
-                var wl = new WhileLoopStructure(this) { LoopLabel = label };
+                var wl = new WhileLoopStructure(this) { LoopLabel = label, SourceLine = cur.SourceLine };
                 wl.Syntetize();
                 EndClause.Consume(Stream, "loop", label);
                 return wl;
             case "loop":
-                var sl = new SimpleLoopStructure(this) { LoopLabel = label };
+                var sl = new SimpleLoopStructure(this) { LoopLabel = label, SourceLine = cur.SourceLine };
                 sl.Syntetize();
                 EndClause.Consume(Stream, "loop", label);
                 return sl;
             case "exit":
-                var exit = new ExitStatement(Scope, Stream);
+                var exit = new ExitStatement(Scope, Stream) { SourceLine = cur.SourceLine };
                 exit.Syntetize();
                 CheckLoopTarget(cur, exit.Label);
                 return exit;
             case "next":
-                var next = new NextStatement(Scope, Stream);
+                var next = new NextStatement(Scope, Stream) { SourceLine = cur.SourceLine };
                 next.Syntetize();
                 CheckLoopTarget(cur, next.Label);
                 return next;
             case "null":
-                var nul = new NullStatement(Stream);
+                var nul = new NullStatement(Stream) { SourceLine = cur.SourceLine };
                 nul.Syntetize();
                 return nul;
             case "return":
                 if (_body != SequentialBody.Subprogram)
                     throw new ParserException("return statement not allowed in a process", cur);
-                var ret = new ReturnStatement(Scope, Stream);
+                var ret = new ReturnStatement(Scope, Stream) { SourceLine = cur.SourceLine };
                 ret.Syntetize();
                 return ret;
             case "wait":

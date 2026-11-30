@@ -193,7 +193,7 @@ public partial class Process : ISControl
             // outer-loop wrapper, and the simulation would silently drop
             // the wait behaviour.
             //
-            // Detection is textual on the callee's BodyRaw (fast) with a
+            // Detection scans the callee's body tokens (fast) with a
             // visited-set cycle guard — VHDL permits mutually recursive
             // procedures, and without the guard `A calls B calls A` would
             // stack-overflow during Process.Syntetize.
@@ -202,8 +202,7 @@ public partial class Process : ISControl
                 visitedProcs ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (!visitedProcs.Add(pcall.ProcedureName)) continue; // cycle → skip
                 var def = FunctionRegistry.Instance.Get(pcall.ProcedureName);
-                if (def != null && !string.IsNullOrEmpty(def.BodyRaw)
-                    && BodyRawContainsWait(def.BodyRaw))
+                if (def is { HasBody: true } && BodyContainsWait(def.Body))
                 {
                     return true;
                 }
@@ -213,27 +212,16 @@ public partial class Process : ISControl
     }
 
     /// <summary>
-    /// Phase 3 (2026-07-22): cheap textual scan for a bare <c>wait</c>
-    /// token in a procedure's raw body. Tracks string-literal parity via
-    /// double-quote counting so a <c>report "wait"</c> doesn't false-fire.
-    /// Correct for the vast majority of well-formed VHDL — an obfuscated
-    /// procedure that hides a wait behind identifier concatenation would
-    /// slip through, but that shape doesn't occur in practice.
+    /// Phase 3 (2026-07-22): cheap scan for a <c>wait</c> token in a procedure's
+    /// body. A string literal is one token, so a <c>report "wait"</c> doesn't
+    /// false-fire. Not transitive (a wait two calls deep slips through); the
+    /// transitive analysis over the IR replaces it in v3.2.4 E.
     /// </summary>
-    private static bool BodyRawContainsWait(string bodyRaw)
+    private static bool BodyContainsWait(IReadOnlyList<Token> body)
     {
-        var tokens = bodyRaw.Split(new[] { ' ', '\n', '\r', '\t' },
-            StringSplitOptions.RemoveEmptyEntries);
-        bool insideString = false;
-        foreach (var t in tokens)
-        {
-            int qc = 0;
-            foreach (var c in t) if (c == '"') qc++;
-            bool wasInside = insideString;
-            if (qc % 2 == 1) insideString = !insideString;
-            if (!wasInside && t.Equals("wait", StringComparison.OrdinalIgnoreCase))
+        foreach (var t in body)
+            if (!t.IsStringLiteral && t.Value.Equals("wait", StringComparison.OrdinalIgnoreCase))
                 return true;
-        }
         return false;
     }
 

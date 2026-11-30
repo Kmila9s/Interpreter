@@ -55,14 +55,28 @@ public class FunctionDefinition
     public int ReturnTypeSize { get; set; } = 0;
 
     /// <summary>
-    /// Gets or sets the raw body lines for deferred synthesis.
+    /// The statements of the body as read (v3.2.4): the tokens between <c>begin</c> and the
+    /// subprogram's <c>end</c>, each with the line it sits on — in the parsed text, or in
+    /// <see cref="SourceFile"/> when the subprogram comes from another file. Compiled once per
+    /// shape (<see cref="Bodies"/>) without re-tokenizing, so its statements keep their lines.
     /// </summary>
-    public string[] BodyLines { get; set; } = Array.Empty<string>();
+    public IReadOnlyList<Token> Body { get; set; } = [];
 
     /// <summary>
-    /// Gets or sets the raw body tokens for deferred synthesis.
+    /// The file the body was read from when it is not the parsed text (a package body
+    /// registered by <c>PackageSubtypeScanner</c>); null for the parsed text. An error in the
+    /// body is located in this file.
     /// </summary>
-    public string BodyRaw { get; set; } = string.Empty;
+    public string? SourceFile { get; set; }
+
+    /// <summary>True when the subprogram has statements (a declaration known only by its signature has none).</summary>
+    public bool HasBody => Body.Count > 0;
+
+    /// <summary>
+    /// The body as one line of text (its tokens joined by spaces), for the synthesis inliner
+    /// that renames formals in the text. Temporary: synthesis reads the IR from v3.2.4 G on.
+    /// </summary>
+    public string BodyText => string.Join(" ", Body.Select(t => t.Value));
 
 
     /// <summary>

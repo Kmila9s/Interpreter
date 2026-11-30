@@ -38,6 +38,9 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
     /// <summary>1-based source line of the statement (errors in its condition report it).</summary>
     private int _line;
 
+    /// <inheritdoc/>
+    public int SourceLine => _line;
+
     private readonly TokenStream? _streamer;
 
     /// <summary>Raw source text of the condition expression (its implicit sensitivity reads it).</summary>

@@ -24,7 +24,7 @@ internal static class ProcedureInliner
     {
         boundScope = new HashSet<Variable>(call.Scope);
         var def = call.Definition;
-        if (def == null || string.IsNullOrEmpty(def.BodyRaw)) return [];
+        if (def is not { HasBody: true }) return [];
 
         // Formal → actual rename map (multi-token actuals as written) + cache-key signature.
         var renameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -54,7 +54,7 @@ internal static class ProcedureInliner
         def.BoundBodyCache ??= new Dictionary<(string, string), List<object>>();
         if (def.BoundBodyCache.TryGetValue(key, out var cached)) return cached;
 
-        string substituted = SubstituteFormals(def.BodyRaw, renameMap);
+        string substituted = SubstituteFormals(def.BodyText, renameMap);
         var tasks = SubprogramBody.ParseStatements(TokenStream.FromLines(substituted.Split('\n')), boundScope);
         def.BoundBodyCache[key] = tasks;
         return tasks;

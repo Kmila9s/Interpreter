@@ -53,22 +53,20 @@ public static class PackageSubtypeScanner
 
     /// <summary>
     /// Scans a VHDL file for package-declared subtypes and registers each
-    /// resolvable one in <see cref="PackageRegistry.Instance"/>. Silently
-    /// skips unreadable files, missing packages, and unresolvable bounds
-    /// (e.g. constant-expression widths that would need the constant
-    /// table already in place).
+    /// resolvable one in <see cref="PackageRegistry.Instance"/>, and the
+    /// procedures of its package bodies (with their file and lines). Skips a
+    /// missing file and unresolvable bounds (e.g. constant-expression widths
+    /// that would need the constant table already in place); a file that
+    /// cannot be read throws (the caller reports it with the file name).
     /// </summary>
     public static void ScanFile(string filePath)
     {
         if (!File.Exists(filePath)) return;
 
-        string src;
-        try { src = File.ReadAllText(filePath); }
-        catch { return; }
-
         // Strip line-comments (string-aware) -- they can hide inside package
-        // bodies and confuse the greedy match.
-        src = VhdlText.StripLineComments(src);
+        // bodies and confuse the greedy match. Line breaks are kept, so an
+        // offset in this text is on the same line as in the file.
+        string src = VhdlText.StripLineComments(File.ReadAllText(filePath));
 
         var registry = PackageRegistry.Instance;
 
@@ -176,9 +174,15 @@ public static class PackageSubtypeScanner
             }
         }
 
-        // Package bodies: register their procedures (with bodies) for call sites.
+        // Package bodies: register their procedures (with bodies) for call sites, each
+        // body with the file and line it starts on.
+        DesignLibrary.LineIndex? lines = null;
         foreach (Match body in PackageBodyRe.Matches(src))
-            VariableSyntetizer.RegisterPackageBodyProcedures(body.Groups["body"].Value);
+        {
+            var text = body.Groups["body"];
+            lines ??= new DesignLibrary.LineIndex(src);
+            VariableSyntetizer.RegisterPackageBodyProcedures(text.Value, filePath, lines.LineOf(text.Index));
+        }
     }
 
     /// <summary>

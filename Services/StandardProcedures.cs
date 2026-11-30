@@ -25,7 +25,7 @@ public static class StandardProcedures
     public static ISControl Resolve(SimpleStatement call, HashSet<Variable> scope)
     {
         string name = Predefined(call.CallName);
-        if (name is "stop" or "finish") return new EndSimulationStatement(name);
+        if (name is "stop" or "finish") return new EndSimulationStatement(name) { SourceLine = call.First.SourceLine };
         if (TextioCall.Handles(name)) return TextioCall.Create(name, call, scope);
         if (TextioCall.IsUnsupported(name))
             throw new ParserException($"'{name}' (std.textio) is not supported yet", call.First);

@@ -155,7 +155,7 @@ public class ProcedureCallStatement : ISControl
 
         Arguments = [.. ParameterAssociation.ActualTexts(_associations)];
         var definition = FunctionRegistry.Instance.Get(ProcedureName);
-        if (definition is { IsPure: false } && !string.IsNullOrEmpty(definition.BodyRaw))
+        if (definition is { IsPure: false, HasBody: true })
         {
             // An association that does not compile reports its error when the call runs, as before v3.2.2.
             try { Bind(definition); }
