@@ -218,12 +218,12 @@ public class ProcedureCallStatement : ISControl
                 if (formals[i].Mode != ParameterMode.In)
                     throw new ParserException(
                         $"the actual of {formals[i].Mode.ToString().ToLowerInvariant()} signal formal \"{formals[i].Name}\" of \"{ProcedureName}\" must be a whole signal (\"{actual}\")", _line, 0, actual);
-                _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line);
+                _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShape);
                 refreshed.Add((i, _valueActuals[i]!));
                 continue;
             }
             _actualObjects[i] = obj;
-            _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line);
+            _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShape);
             if (formals[i].Mode is ParameterMode.Out or ParameterMode.InOut && AssignmentTarget.Resolve(actual, _variables) is { } target)
                 copyOut.Add((i, target));
         }

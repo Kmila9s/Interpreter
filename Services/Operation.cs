@@ -163,7 +163,8 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
             Waveform = Models.Waveform.Parse(RawData, this.Variables);
             RawData = Waveform.FirstValue;
             if (Waveform.Elements.Count > 1)
-                _laterElements = [.. Waveform.Elements.Skip(1).Select(e => ExpressionCompiler.Compile(e.Value, this.Variables, SourceLine))];
+                _laterElements = [.. Waveform.Elements.Skip(1).Select(e => ExpressionCompiler.Compile(e.Value, this.Variables, SourceLine,
+                    AggregateTarget is not null ? null : Target?.Path.StaticShape ?? Result))];
         }
         // v1.18.0 (P4/C8): a signal assignment whose target is an input port is
         // illegal — GHDL: `port "X" can't be assigned`.

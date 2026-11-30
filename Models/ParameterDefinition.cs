@@ -87,6 +87,12 @@ public class ParameterDefinition
     /// </summary>
     /// <param name="value">The value to assign to the variable.</param>
     /// <returns>A new Variable instance.</returns>
+    /// <summary>
+    /// The type an untyped aggregate actual takes (<c>p((others => '0'))</c>): the formal's
+    /// constrained shape; null for an unconstrained formal, which gives an aggregate no width (v3.2.5 C6).
+    /// </summary>
+    public Variable? AggregateShape => IsUnconstrained ? null : CreateVariable();
+
     public Variable CreateVariable(object? value = null, Variable? actual = null)
     {
         var variable = new Variable(Name, value?.ToString() ?? "", Type)

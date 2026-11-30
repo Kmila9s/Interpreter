@@ -89,7 +89,7 @@ public class DeferredUserFunction
             return;
         }
         _args = [.. ParameterAssociation.Bind(_definition.Parameters, argExpressions, functionName, line)
-            .Select(a => a is null ? null : ExpressionCompiler.Compile(a, variables))];
+            .Select((a, i) => a is null ? null : ExpressionCompiler.Compile(a, variables, line, _definition.Parameters[i].AggregateShape))];
         // Compiled now when the formals' shapes are fixed (else per call shape, and checked now with the
         // declared formals): a body that does not compile, or a function that waits, is an analysis error (v3.2.4 E).
         if (!_definition.Parameters.Any(p => p.IsUnconstrained))
