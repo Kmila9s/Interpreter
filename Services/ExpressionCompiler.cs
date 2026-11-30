@@ -970,7 +970,7 @@ internal sealed class ExpressionCompiler
             // Best effort: on a registry error the call falls through to the stub below so the rest
             // of the expression still compiles; the log says which function and why.
             SkipDiagnosticLog.Instance.AddWarning("VHD-CALL-UNRESOLVED", functionName,
-                $"line {SourceLine}: the call to \"{functionName}\" could not be resolved ({e.GetType().Name}: {e.Message}); it is read as an unknown value");
+                $"the call to \"{functionName}\" could not be resolved ({e.GetType().Name}: {e.Message}); it is read as an unknown value", SourceLine);
         }
 
         // v1.17.0 (P3): a call to a name unknown to every registry is an
@@ -1268,7 +1268,7 @@ internal sealed class ExpressionCompiler
                     catch (Exception e) when (e is ParserException or FormatException or InvalidCastException or OverflowException)
                     {
                         SkipDiagnosticLog.Instance.AddInfo("VHD-INDEX-RUNTIME", expr,
-                            $"line {SourceLine}: the index '{expr}' of '{variable.Name}' is not folded when analysed ({e.Message}); it is read while running");
+                            $"the index '{expr}' of '{variable.Name}' is not folded when analysed ({e.Message}); it is read while running", SourceLine);
                     }
                 }
                 else if (!expr.Contains(' '))

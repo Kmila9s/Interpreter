@@ -108,7 +108,7 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
             // assignment is built again when the branch runs, where the same failure stops the run
             // with its reason; the log says why it was not checked now.
             SkipDiagnosticLog.Instance.AddWarning("VHD-BRANCH-UNCHECKED", Text,
-                $"line {sourceLine}: the assignment '{AssignmentText(value)}' could not be checked when analysed ({e.GetType().Name}: {e.Message})");
+                $"the assignment '{AssignmentText(value)}' could not be checked when analysed ({e.GetType().Name}: {e.Message}); it is checked when the branch runs", sourceLine);
         }
     }
 

@@ -222,7 +222,8 @@ class Program
                         {
                             string sev = d.Severity == SkipSeverity.Warning ? "WARN" : "INFO";
                             string subj = string.IsNullOrEmpty(d.Subject) ? "" : $" [{d.Subject}]";
-                            Console.WriteLine($"    [{sev} {d.Code}]{subj} {d.Message}");
+                            string at = d.Line > 0 ? $" line {d.Line}:" : "";
+                            Console.WriteLine($"    [{sev} {d.Code}]{subj}{at} {d.Message}");
                         }
                     }
                 }

@@ -1723,9 +1723,13 @@ public class VariableSyntetizer : ISControl
     /// Skips a subtype declaration until ';'. Records the subtype's name in
     /// the diagnostic log — synth treats subtypes as their base type.
     /// </summary>
+    /// <summary>1-based line of the current token (0 at the end of the text), for skip notices.</summary>
+    private int CurrentSourceLine => _streamer.Current is { } t ? t.Line + 1 : 0;
+
     private void SkipSubtypeDeclaration()
     {
         int _iter = 0;
+        int declLine = CurrentSourceLine;
         ParseTrace.Log($"begin@{(_streamer.Current?.Line ?? 0) + 1}");
         _streamer.MoveNext(); // 'subtype'
         string subtypeName = _streamer.Current?.Value ?? string.Empty;
@@ -1741,6 +1745,8 @@ public class VariableSyntetizer : ISControl
         SkipDiagnosticLog.Instance.AddInfo(
             "VHD-SUBTYPE-DROPPED",
             subtypeName,
+            line: declLine,
+            message:
             $"Subtype '{subtypeName}' is parsed but treated as its base type " +
             "in synthesis. Range constraints and resolution functions are " +
             "not enforced.");
@@ -1766,6 +1772,7 @@ public class VariableSyntetizer : ISControl
     private void SkipAliasDeclaration()
     {
         int _iter = 0;
+        int declLine = CurrentSourceLine;
         ParseTrace.Log($"begin@{(_streamer.Current?.Line ?? 0) + 1}");
         _streamer.MoveNext(); // consume 'alias'
 
@@ -1843,6 +1850,8 @@ public class VariableSyntetizer : ISControl
             SkipDiagnosticLog.Instance.AddInfo(
                 "VHD-ALIAS-PLACEHOLDER",
                 aliasName,
+                line: declLine,
+                message:
                 $"Alias '{aliasName}' registered as a placeholder " +
                 $"(size={finalSize}). Read-as-target slice mapping is not yet " +
                 "wired into the netlist — references will resolve to a " +
@@ -2362,6 +2371,7 @@ public class VariableSyntetizer : ISControl
     private void SkipAttributeDeclaration()
     {
         int _iter = 0;
+        int declLine = CurrentSourceLine;
         // Try to grab the attribute name for the diagnostic subject.
         _streamer.MoveNext(); // 'attribute'
         string attrName = _streamer.Current?.Value ?? string.Empty;
@@ -2377,6 +2387,8 @@ public class VariableSyntetizer : ISControl
         SkipDiagnosticLog.Instance.AddInfo(
             "VHD-ATTR-DROPPED",
             attrName,
+            line: declLine,
+            message:
             $"Attribute '{attrName}' is recognised syntactically but does not " +
             "affect the synthesised netlist. Synth pragmas (keep / mark_debug / " +
             "ram_style / etc.) are read-only metadata in this build.");
@@ -2388,6 +2400,7 @@ public class VariableSyntetizer : ISControl
     private void SkipDisconnectSpec()
     {
         int _iter = 0;
+        int declLine = CurrentSourceLine;
         while (_streamer.Current != null && _streamer.Current.Value != ";")
         {
             ParseTrace.Step(ref _iter, _streamer, _currentCt);
@@ -2400,6 +2413,8 @@ public class VariableSyntetizer : ISControl
         SkipDiagnosticLog.Instance.AddInfo(
             "VHD-DISCONNECT-DROPPED",
             "",
+            line: declLine,
+            message:
             "Disconnect specification dropped — guarded-signal driver " +
             "disconnect timing is not modelled.");
     }

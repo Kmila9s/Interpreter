@@ -21,7 +21,26 @@ public enum SkipSeverity
 /// <param name="Code">Short stable identifier (e.g. <c>VHD-ALIAS-PLACEHOLDER</c>).</param>
 /// <param name="Subject">The construct's source identifier when meaningful (function name, alias name, etc.) — empty string when none.</param>
 /// <param name="Message">Human-readable explanation of what was dropped or stubbed.</param>
-public sealed record SkipDiagnostic(SkipSeverity Severity, string Code, string Subject, string Message);
+/// <param name="Line">1-based source line of the construct, or 0 when unknown.</param>
+/// <param name="File">The file it is in when it is not the analysed text itself (an unreadable library file), else null.</param>
+public sealed record SkipDiagnostic(SkipSeverity Severity, string Code, string Subject, string Message, int Line = 0, string? File = null)
+{
+    /// <summary>
+    /// This notice as an editor/CLI diagnostic (v3.2.5 H): a warning when logic is lost, an info
+    /// when the construct is only stubbed; placed at <see cref="Line"/> (unknown: no position).
+    /// </summary>
+    public Parser.Models.Diagnostic ToDiagnostic() => new()
+    {
+        Severity = Severity == SkipSeverity.Warning ? Parser.Models.DiagnosticSeverity.Warning : Parser.Models.DiagnosticSeverity.Info,
+        Code = Code,
+        Line = Math.Max(1, Line),
+        StartColumn = 1,
+        EndColumn = 2,
+        PositionKnown = Line > 0,
+        File = File,
+        Message = Message,
+    };
+}
 
 /// <summary>
 /// Process-wide collector of "we silently skipped this VHDL construct"
@@ -48,16 +67,16 @@ public sealed class SkipDiagnosticLog
     private SkipDiagnosticLog() { }
 
     /// <summary>Records a single diagnostic.</summary>
-    public void Add(SkipSeverity severity, string code, string subject, string message)
-        => _entries.Add(new SkipDiagnostic(severity, code, subject, message));
+    public void Add(SkipSeverity severity, string code, string subject, string message, int line = 0, string? file = null)
+        => _entries.Add(new SkipDiagnostic(severity, code, subject, message, line, file));
 
     /// <summary>Convenience for the very common Info severity.</summary>
-    public void AddInfo(string code, string subject, string message)
-        => Add(SkipSeverity.Info, code, subject, message);
+    public void AddInfo(string code, string subject, string message, int line = 0, string? file = null)
+        => Add(SkipSeverity.Info, code, subject, message, line, file);
 
     /// <summary>Convenience for Warning severity (logic actually lost).</summary>
-    public void AddWarning(string code, string subject, string message)
-        => Add(SkipSeverity.Warning, code, subject, message);
+    public void AddWarning(string code, string subject, string message, int line = 0, string? file = null)
+        => Add(SkipSeverity.Warning, code, subject, message, line, file);
 
     /// <summary>Read-only view of accumulated entries.</summary>
     public IReadOnlyList<SkipDiagnostic> Entries => _entries;

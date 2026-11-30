@@ -146,7 +146,7 @@ internal sealed class DesignLibrary
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 // The other files are still analysed; the log names the one left out and why.
-                SkipDiagnosticLog.Instance.AddWarning("VHD-FILE-UNREADABLE", path, $"\"{path}\" could not be read ({e.Message}); its design units are not available");
+                SkipDiagnosticLog.Instance.AddWarning("VHD-FILE-UNREADABLE", path, $"\"{path}\" could not be read ({e.Message}); its design units are not available", file: path);
             }
         }
         return FromSources(sources);
