@@ -28,6 +28,10 @@ public enum IrObjectKind
     Constant,
     /// <summary>A process-local variable.</summary>
     Variable,
+    /// <summary>A formal parameter of a subprogram (v3.2.4: the subprogram views).</summary>
+    Parameter,
+    /// <summary>The parameter of a <c>for</c> loop (constant inside each iteration).</summary>
+    LoopParameter,
 }
 
 /// <summary>The language-neutral logic type of an object.</summary>
@@ -55,6 +59,8 @@ public enum IrTypeKind
     String,
     /// <summary>A type the front-end could not classify.</summary>
     Unknown,
+    /// <summary>A physical time value (<c>now</c>, delays); only expressions have it.</summary>
+    Time,
 }
 
 /// <summary>A declared index range: <c>Left</c> to/downto <c>Right</c>.</summary>
@@ -95,6 +101,19 @@ public sealed class IrSignal
 
     /// <summary>The literals of an enumeration (<see cref="IrTypeKind.Enum"/>), or null.</summary>
     public IReadOnlyList<string>? EnumLiterals { get; init; }
+
+    /// <summary>Width of one element of an array (<see cref="IrTypeKind.Array"/>): a memory word; 0 otherwise.</summary>
+    public int ElementWidth { get; init; }
+
+    /// <summary>Number of elements of an array (<see cref="IrTypeKind.Array"/>); 0 otherwise.</summary>
+    public int Length { get; init; }
+
+    /// <summary>
+    /// The value of a constant or generic as declared (its text: bits, a number, a literal), for
+    /// folding when a design is described (synthesis, resources); null for anything else or
+    /// when the front-end does not know it.
+    /// </summary>
+    public string? StaticValue { get; init; }
 
     /// <inheritdoc />
     public override string ToString() => $"{Kind} {Name} : {Type}[{Width}]";

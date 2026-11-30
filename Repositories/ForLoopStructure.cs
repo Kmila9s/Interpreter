@@ -234,6 +234,12 @@ public class ForLoopStructure : ILoopStructure
     // loop is entered (G113); null for a bound fixed when parsed (RangeStart/RangeEnd).
     private Ir.IrExpr? _startExpr, _endExpr;
 
+    /// <summary>The first bound when it reads a signal or a variable (evaluated on entry), else null: <see cref="RangeStart"/>.</summary>
+    internal Ir.IrExpr? StartExpression => _startExpr;
+
+    /// <summary>The last bound when it reads a signal or a variable (evaluated on entry), else null: <see cref="RangeEnd"/>.</summary>
+    internal Ir.IrExpr? EndExpression => _endExpr;
+
     /// <summary>
     /// The range for one execution of the loop, evaluated when it is entered (LRM: once per
     /// loop entry): a bound over a signal or a variable takes its current value.

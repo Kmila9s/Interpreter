@@ -1,3 +1,6 @@
+using Interpreter.Ir.Expressions;
+using Interpreter.Ir.Vhdl;
+using Interpreter.Models;
 using Interpreter.Repositories;
 using Interpreter.Services.Execution;
 
@@ -8,6 +11,48 @@ public sealed class IrCall(ProcedureCallStatement call) : IrStatement
 {
     /// <summary>The compiled call (association list and binder).</summary>
     internal ProcedureCallStatement Call { get; } = call;
+
+    /// <summary>The called procedure's name, as written.</summary>
+    public string Name => Call.ProcedureName;
+
+    /// <summary>
+    /// The procedure's body, or null when it has none (declared only, a library procedure) or
+    /// it is compiled per call shape and was not compiled yet.
+    /// </summary>
+    public IrSubprogram? Callee => (Call.Body ?? Call.Definition?.Bodies.Values.FirstOrDefault())?.View(BoundScope);
+
+    /// <summary>The arguments: one per formal in declaration order when the procedure is known, else the actuals as written.</summary>
+    public IReadOnlyList<IrArgument> Arguments
+    {
+        get
+        {
+            var scope = BoundScope;
+            if (Call.Definition is not { } definition)
+                return [.. Call.Arguments.Select(a => new IrArgument(string.Empty, IrPortMode.In, IrParameterClass.Constant,
+                    new IrActual(IrActualKind.Expression, a, Value: new IrOpaque(a, $"the procedure \"{Name}\" has no known declaration"))))];
+            var arguments = new List<IrArgument>(definition.Parameters.Count);
+            for (int i = 0; i < definition.Parameters.Count; i++)
+            {
+                var formal = definition.Parameters[i];
+                string? text = i < Call.BoundActuals.Length ? Call.BoundActuals[i] : null;
+                IrActual actual = text is null ? IrActual.Open(string.Empty)
+                    : Call.ActualObject(i) is { } obj
+                        ? new IrActual(IrActualKind.Object, text, scope.Resolve(obj), Call.ActualValue(i)?.RootIn(scope) ?? VhdlExpressionTree.ObjectOf(obj, scope))
+                    : Call.ActualValue(i) is { } value ? new IrActual(IrActualKind.Expression, text, Value: value.RootIn(scope))
+                    : new IrActual(IrActualKind.Expression, text, Value: new IrOpaque(text, "the actual did not compile"));
+                arguments.Add(new IrArgument(formal.Name, VhdlTypes.ModeOf(formal.Mode), VhdlTypes.ClassOf(formal), actual));
+            }
+            return arguments;
+        }
+    }
+
+    /// <inheritdoc />
+    public override string Text => Call.Arguments.Count == 0 ? Name : $"{Name}({string.Join(", ", Call.Arguments)})";
+
+    /// <inheritdoc />
+    public override T Accept<T>(IIrStatementVisitor<T> visitor) => visitor.Visit(this);
+
+    internal override IEnumerable<IrNode> Nodes() => Arguments.Select(a => a.Actual.Value).OfType<IrNode>();
 
     internal override Flow Execute(Executor x)
     {

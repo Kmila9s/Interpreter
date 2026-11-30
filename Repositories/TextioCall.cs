@@ -21,6 +21,9 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     private static readonly ConditionalWeakTable<Variable, StringBuilder> Lines = new();
 
     private readonly string _procedure;
+
+    /// <summary>The textio procedure (<c>write</c>, <c>writeline</c>…).</summary>
+    internal string Procedure => _procedure;
     private readonly Variable _line;
     /// <summary>Text of a literal value (rendered once at analysis); null for an expression.</summary>
     private readonly string? _literal;

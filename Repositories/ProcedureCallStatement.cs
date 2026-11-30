@@ -59,6 +59,15 @@ public class ProcedureCallStatement : ISControl
     /// <summary>The called procedure, when it has a body.</summary>
     internal FunctionDefinition? Definition => _definition;
 
+    /// <summary>The body compiled for this call's formals, or null (compiled per shape when called, or no body).</summary>
+    internal SubprogramBody? Body => _body;
+
+    /// <summary>The actual object of formal <paramref name="i"/> (a whole signal for a signal formal, else an object actual), or null.</summary>
+    internal Variable? ActualObject(int i) => i < _signalActuals.Length ? _signalActuals[i] ?? _actualObjects[i] : null;
+
+    /// <summary>The compiled actual of formal <paramref name="i"/> when it is read as a value, or null.</summary>
+    internal IrExpr? ActualValue(int i) => i < _valueActuals.Length ? _valueActuals[i] : null;
+
     /// <summary>Creates a procedure call read from <paramref name="streamer"/> (positioned on its name).</summary>
     /// <param name="variables">The objects visible to the call.</param>
     /// <param name="streamer">The token stream.</param>

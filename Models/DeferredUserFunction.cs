@@ -35,6 +35,15 @@ public class DeferredUserFunction
     // The 1-based line of the expression with the call (0 = unknown): a call nested too deep reports it.
     private readonly int _line;
 
+    /// <summary>The function's declaration, or null when no body is registered under its name.</summary>
+    internal FunctionDefinition? Definition => _definition;
+
+    /// <summary>The compiled actuals: in formal order (null = no actual) with a declaration, as written without one.</summary>
+    internal IReadOnlyList<Ir.IrExpr?> Actuals => _args;
+
+    /// <summary>The body compiled for this call's formals, or null (compiled per shape when called).</summary>
+    internal SubprogramBody? Body => _body;
+
     /// <summary>Return type declared by the function signature. Copied
     /// into the produced <see cref="Variable"/> so downstream operators
     /// see the correct <c>DATATYPES</c>.</summary>

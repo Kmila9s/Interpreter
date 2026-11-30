@@ -36,6 +36,9 @@ public sealed class IrDesign
     /// <summary>The objects that hold the run's values (the engine's store).</summary>
     internal SignalStore Store { get; init; } = null!;
 
+    /// <summary>Where the design's objects resolve when its statements are described (v3.2.4 D).</summary>
+    internal IrScope Scope { get; init; } = new();
+
     /// <summary>The ports and the body objects: what a run registers, settles and traces.</summary>
     public IEnumerable<IrSignal> Objects => Ports.Concat(Signals);
 

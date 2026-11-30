@@ -22,10 +22,12 @@ public static class VhdlDesignAdapter
         var arch = entity.Architecture
             ?? throw new InvalidOperationException($"Entity '{entity.Name}' has no architecture.");
         var cells = new Dictionary<IrSignal, Variable>();
+        var scope = new IrScope();
         IrSignal Lower(Variable v, IrObjectKind kind)
         {
-            var signal = SignalOf(v, kind);
+            var signal = VhdlTypes.SignalOf(v, kind);
             cells[signal] = v;
+            scope.Bind(v, signal);
             return signal;
         }
 
@@ -44,6 +46,7 @@ public static class VhdlDesignAdapter
         var processes = GenerateBlock.Flatten(arch.Tasks)
             .Select(task => ProcessOf(task, objectCells, Named, Lower))
             .ToList();
+        foreach (var process in processes) IrBind.Body(process.Body, scope);
 
         return new IrDesign
         {
@@ -54,6 +57,7 @@ public static class VhdlDesignAdapter
             Processes = processes,
             LineMap = lineMap,
             Store = store,
+            Scope = scope,
         };
     }
 
@@ -91,45 +95,5 @@ public static class VhdlDesignAdapter
                 // A concurrent control structure that is not a statement with a read set runs every delta.
                 return new IrProcess { Origin = IrProcessOrigin.Equivalent, SensitivityKind = IrSensitivityKind.EveryDelta, Body = VhdlStatementLowering.Lower([task]) };
         }
-    }
-
-    /// <summary>The IR description of <paramref name="v"/> (its shape, never its value).</summary>
-    private static IrSignal SignalOf(Variable v, IrObjectKind kind) => new()
-    {
-        Name = v.Name,
-        Kind = kind,
-        PortMode = kind == IrObjectKind.Port ? ModeOf(v.PortType) : null,
-        Type = TypeOf(v),
-        Width = v.Size,
-        Range = v.HasDeclaredRange ? new IrRange(v.LeftBound!.Value, v.RightBound!.Value, v.IsDownto) : null,
-        Signed = TypeMarks.SignednessOf(v.TypeMark) == Signedness.Signed,
-        Layout = v.Layout,
-        EnumLiterals = v.EnumLiterals,
-    };
-
-    private static IrPortMode ModeOf(PortType mode) => mode switch
-    {
-        PortType.OUT => IrPortMode.Out,
-        PortType.INOUT => IrPortMode.InOut,
-        PortType.BUFFER => IrPortMode.Buffer,
-        _ => IrPortMode.In,
-    };
-
-    private static IrTypeKind TypeOf(Variable v)
-    {
-        if (v.EnumLiterals is not null || v.EnumTypeName is not null) return IrTypeKind.Enum;
-        if (v.Layout is not null) return IrTypeKind.Record;
-        if (v.ElementSize > 0 || v.ElementShape is not null) return IrTypeKind.Array;   // array of vectors/records (memories)
-        return v.Type switch
-        {
-            DATATYPES.STD_LOGIC => IrTypeKind.Logic,
-            DATATYPES.STD_LOGIC_VECTOR => IrTypeKind.LogicVector,
-            DATATYPES.BIT => IrTypeKind.Bit,
-            DATATYPES.BOOLEAN => IrTypeKind.Boolean,
-            DATATYPES.INTEGER or DATATYPES.NATURAL or DATATYPES.RANGE => IrTypeKind.Integer,
-            DATATYPES.CHARACTER => IrTypeKind.Character,
-            DATATYPES.STRING => IrTypeKind.String,
-            _ => IrTypeKind.Unknown,
-        };
     }
 }

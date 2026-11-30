@@ -54,6 +54,9 @@ public sealed class WaitForStatement : ISControl
     // signal or a variable (G112); null otherwise.
     private Interpreter.Models.TimeExpr? _delay;
 
+    /// <summary>The timeout in fs when it is fixed when parsed; null when it reads objects (evaluated when the wait starts) or there is none.</summary>
+    internal long? StaticTimeoutFs => !IsTimed ? null : _delay is null || _delay.IsStatic ? CurrentDelayFs() : null;
+
     /// <summary>The delay of this execution, in femtoseconds.</summary>
     public long CurrentDelayFs() =>
         _delay is null ? DelayFs
