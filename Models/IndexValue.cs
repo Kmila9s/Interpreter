@@ -80,7 +80,7 @@ public sealed class IndexValue
         {
             return ToInt(_expression.EvaluateResult());
         }
-        catch (Exception e) when (e is not SimulationRuntimeException)
+        catch (Exception e) when (e is not (SimulationRuntimeException or Services.Execution.FunctionEndedRun))
         {
             return -1;
         }

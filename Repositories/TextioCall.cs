@@ -96,13 +96,13 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     public void Syntetize() { }
 
     /// <inheritdoc/>
-    public void Run()
+    public SimulationEnd? Run()
     {
         var text = Lines.GetOrCreateValue(_line);
         if (_procedure == "readline")
         {
             text.Clear().Append(TextioFiles.ReadLine(_file!, _sourceLine));
-            return;
+            return null;
         }
         if (_procedure == "read")
         {
@@ -110,7 +110,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
             object value = TextioFiles.Read(ref rest, _target!.Base, _sourceLine);
             text.Clear().Append(rest);
             _target.Assign(null, value, _sourceLine, immediate: true);
-            return;
+            return null;
         }
         if (_procedure == "writeline")
         {
@@ -122,5 +122,6 @@ public sealed class TextioCall : ISControl, ISimpleStatement
             text.Append(_literal ?? ParseTrace.FormatValue(_value!.Evaluate(), null,
                 _procedure == "hwrite" ? "to_hstring" : "to_string"));
         }
+        return null;
     }
 }

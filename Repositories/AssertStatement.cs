@@ -115,9 +115,10 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
     }
 
     /// <summary>Evaluates the condition and emits an assertion violation report when it does not hold.</summary>
-    public void Run()
+    public SimulationEnd? Run()
     {
         bool conditionHolds;
+        string? unevaluated = null;
         try
         {
             // Empty condition (`assert;`) treated as false so it fires — an
@@ -125,21 +126,22 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
             // condition that did not compile fires too.
             conditionHolds = _condition is { } condition && Truth.Of(condition.Evaluate());
         }
-        catch (Exception e) when (e is not SimulationRuntimeException)
+        catch (Exception e) when (e is not (SimulationRuntimeException or Services.Execution.FunctionEndedRun))
         {
-            // Evaluation failed — treat as failure so the assertion surfaces
-            // rather than being silently swallowed. Matches educational
-            // "loud on unknown" bias.
+            // A design error ends the run (SimulationRuntimeException, as in GHDL). Anything else
+            // is Kmila failing to evaluate the condition: the assertion fires — loud on unknown —
+            // and its message says why, so the failure is never mistaken for the design's.
             conditionHolds = false;
+            unevaluated = $"{e.GetType().Name}: {e.Message}";
         }
 
-        if (conditionHolds) return;
+        if (conditionHolds) return null;
 
         var msg = _message?.Render() ?? "Assertion violation";
+        if (unevaluated is not null)
+            msg += $" (Kmila could not evaluate the condition{(_line > 0 ? $" at line {_line}" : "")}: {unevaluated})";
         ReportBus.Instance.Emit($"[assert-{Severity}] {msg}");
         // `severity failure` ends the simulation with an error (GHDL: "simulation failed").
-        if (Severity == "failure") throw new SimulationEndException(true, msg);
+        return Severity == "failure" ? SimulationEnd.Failure(msg, _line) : null;
     }
-
-
 }

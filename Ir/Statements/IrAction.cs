@@ -9,9 +9,6 @@ public sealed class IrAction(ISimpleStatement statement) : IrStatement
     /// <summary>The compiled statement.</summary>
     internal ISimpleStatement Statement { get; } = statement;
 
-    internal override Flow Execute(Executor x)
-    {
-        Statement.Run();
-        return Flow.Next;
-    }
+    internal override Flow Execute(Executor x) =>
+        Statement.Run() is { } end ? Flow.End(end.Line > 0 ? end : end with { Line = SourceLine }) : Flow.Next;
 }

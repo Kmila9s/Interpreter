@@ -195,6 +195,36 @@ public class SignalHistory
         }
     }
 
+    /// <summary>The last value recorded for <paramref name="signal"/>, or null when it is not tracked or has no sample.</summary>
+    public object? LastValue(IrSignal signal)
+    {
+        lock (_lock)
+        {
+            return _history.TryGetValue(signal, out var h) && h.Count > 0 ? h[^1].Value : null;
+        }
+    }
+
+    /// <summary>
+    /// Removes every sample recorded at the instant <paramref name="fs"/> (each signal's last
+    /// ones, any delta): the instant the simulation ended in, which GHDL never dumps (G123).
+    /// Samples already handed to <see cref="OnEvicting"/> are not recalled.
+    /// </summary>
+    internal void DropInstant(ulong fs)
+    {
+        lock (_lock)
+        {
+            foreach (var (signal, h) in _history)
+            {
+                _sourceLines.TryGetValue(signal, out var lines);
+                while (h.Count > 0 && h[^1].Time.Fs == fs)
+                {
+                    h.RemoveAt(h.Count - 1);
+                    if (lines is { Count: > 0 } && lines.Count > h.Count) lines.RemoveAt(lines.Count - 1);
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// Gets the history for a specific signal.
     /// </summary>
@@ -450,7 +480,7 @@ public class SignalHistory
             // signal (inside a `$scope` named after it).
             var columns = new List<VcdColumn>();
             foreach (var signal in signals)
-                AppendColumns(sb, columns, signal, _history[signal][^1].Value);
+                AppendColumns(sb, columns, signal, _history[signal] is { Count: > 0 } h ? h[^1].Value : null); // none: the run ended at 0 fs (G123)
 
             sb.AppendLine("$upscope $end");
             sb.AppendLine("$enddefinitions $end");
