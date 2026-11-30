@@ -48,10 +48,10 @@ internal static class ValueSetter
     /// The packed value and form of a new <c>Variable(name, value, type)</c> with no width and no
     /// type mark (what an indexed read builds).
     /// </summary>
-    public static IrValue Packed(string name, object? value, DATATYPES type, out OperandForm form)
+    public static IrValue Packed(string name, object? value, DATATYPES type, Signedness arith, out OperandForm form)
     {
         object? stored = As(value, type);
-        form = new OperandForm(type, null, 0, false, name, null, BoxedShapes.Of(stored));
+        form = new OperandForm(type, null, 0, false, name, null, BoxedShapes.Of(stored)) { Arith = arith };
         return IrValues.Of(stored ?? new object(), form.Kind);
     }
 }

@@ -8,7 +8,8 @@ namespace Interpreter.Ir.Values;
 /// operand holds another value object or its form changed, so an operand that did not change since
 /// the last evaluation costs no conversion.
 /// </summary>
-internal sealed class OperandCache
+/// <param name="arith">The operand's arithmetic fixed when it was compiled (v3.2.5 C7); null: looked up at its first read.</param>
+internal sealed class OperandCache(Signedness? arith = null)
 {
     private object? _value;
     private IrValue _packed;
@@ -22,7 +23,7 @@ internal sealed class OperandCache
         if (form is null || form.Type != v.Type || form.Size != v.Size || !ReferenceEquals(form.TypeMark, v.TypeMark)
             || form.IsStub != v.IsStub || !ReferenceEquals(form.EnumLiterals, v.EnumLiterals) || form.Boxed != BoxedShapes.Of(value)
             || !ReferenceEquals(form.Name, v.Name))
-            _form = form = OperandForm.Of(v);
+            _form = form = arith is { } fixedArith ? OperandForm.Of(v, fixedArith) : OperandForm.Of(v);
         else if (ReferenceEquals(value, _value) && value is not System.ValueType)
             return (_packed, form);
         _value = value;

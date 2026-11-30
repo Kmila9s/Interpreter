@@ -13,9 +13,19 @@ namespace Interpreter.Ir.Values;
 /// <param name="Boxed">The CLR shape the engine's boxed value has where the value alone does not tell (temporary, plan v325CD A4).</param>
 public sealed record OperandForm(DATATYPES Type, string? TypeMark, int Size, bool IsStub, string Name, IReadOnlyList<string>? EnumLiterals, BoxedShape Boxed = BoxedShape.Default)
 {
-    /// <summary>The form of <paramref name="v"/> (its value aside).</summary>
-    public static OperandForm Of(Variable v) =>
-        new(v.Type, v.TypeMark, v.Size, v.IsStub, v.Name, v.EnumLiterals, BoxedShapes.Of(v.Value));
+    /// <summary>
+    /// How a vector of this form without a numeric type mark reads as a number — the package
+    /// (<c>std_logic_signed</c>/<c>_unsigned</c>) of the unit it belongs to — fixed when the operand
+    /// is compiled (v3.2.5 C7), not looked up by name while simulating.
+    /// </summary>
+    public Signedness Arith { get; init; } = Signedness.Unsigned;
+
+    /// <summary>The form of <paramref name="v"/> (its value aside), its arithmetic looked up now.</summary>
+    public static OperandForm Of(Variable v) => Of(v, Services.PackageRegistry.Instance.ArithmeticFor(v.Name));
+
+    /// <summary>The form of <paramref name="v"/> with the arithmetic <paramref name="arith"/> fixed at compile time.</summary>
+    public static OperandForm Of(Variable v, Signedness arith) =>
+        new(v.Type, v.TypeMark, v.Size, v.IsStub, v.Name, v.EnumLiterals, BoxedShapes.Of(v.Value)) { Arith = arith };
 
     /// <summary>The language-neutral kind of a value of this form (how its boxed value converts to an <see cref="IrValue"/>).</summary>
     public IrTypeKind Kind => EnumLiterals is not null ? IrTypeKind.Enum : Vhdl.VhdlTypes.KindOf(Type);

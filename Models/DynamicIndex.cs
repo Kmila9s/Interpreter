@@ -41,6 +41,7 @@ public class DynamicIndex
     {
         Source = source;
         Index = IndexValue.Of(indexSource);
+        _arith = ArithmeticOf(source);
     }
 
     /// <summary>Creates an expression-mode dynamic index over <paramref name="source"/> evaluated against <paramref name="scope"/>.</summary>
@@ -51,6 +52,7 @@ public class DynamicIndex
     {
         Source = source;
         Index = IndexValue.Of(indexExpression, scope);
+        _arith = ArithmeticOf(source);
     }
 
     /// <summary>Resolves the index at runtime and returns the selected element as a Variable.</summary>
@@ -65,9 +67,13 @@ public class DynamicIndex
     internal Ir.IrValue EvaluateValue(out Ir.Values.OperandForm form)
     {
         var (name, value, type) = Read();
-        return Ir.Values.ValueSetter.Packed(name, value, type, out form);
+        return Ir.Values.ValueSetter.Packed(name, value, type, _arith, out form);
     }
 
+    // The read's arithmetic: its source's unit (a part shares the source's name prefix), fixed when
+    // the read is compiled (v3.2.5 C7).
+    private readonly Signedness _arith;
+    private static Signedness ArithmeticOf(Variable source) => Services.PackageRegistry.Instance.ArithmeticFor(source.Name);
     // The names of the elements read so far (by index; -1 for an index that does not resolve).
     private Dictionary<int, string>? _names;
 

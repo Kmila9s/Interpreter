@@ -40,7 +40,7 @@ public static partial class StandardFunctions
     internal static IrValue Apply(string functionName, ReadOnlySpan<Arg> args, out OperandForm form)
     {
         OperandForm? last = null;
-        return Apply(functionName, args, ref last, out form);
+        return Apply(functionName, args, PackageRegistry.Instance.ArithmeticFor("Function-" + functionName), ref last, out form);
     }
 
     /// <summary>
@@ -48,7 +48,8 @@ public static partial class StandardFunctions
     /// <paramref name="last"/> (the caller's previous result form) when the new one is the same,
     /// so a call evaluated again builds no form.
     /// </summary>
-    internal static IrValue Apply(string functionName, ReadOnlySpan<Arg> args, ref OperandForm? last, out OperandForm form)
+    /// <param name="resultArith">The result's arithmetic, fixed when the call was compiled (v3.2.5 C7).</param>
+    internal static IrValue Apply(string functionName, ReadOnlySpan<Arg> args, Signedness resultArith, ref OperandForm? last, out OperandForm form)
     {
         object? result = Compute(functionName, args);
         var type = ResultTypeOf(functionName, args);
@@ -65,7 +66,7 @@ public static partial class StandardFunctions
         form = last is { } l && l.Type == type && l.Size == size && l.Boxed == boxed && string.Equals(l.TypeMark, mark, StringComparison.Ordinal)
                && l.Name.Length == functionName.Length + 9 && l.Name.EndsWith(functionName, StringComparison.Ordinal)
             ? l
-            : (last = new OperandForm(type, mark, size, false, "Function-" + functionName, null, boxed));
+            : (last = new OperandForm(type, mark, size, false, "Function-" + functionName, null, boxed) { Arith = resultArith });
         return IrValues.Of(stored, form.Kind);
     }
 
@@ -243,7 +244,7 @@ public static partial class StandardFunctions
         if (a.Form is { } form) return (a.Value, form);
         string s = a.Literal ?? string.Empty;
         if (long.TryParse(s, out long n)) return (IrValue.Integer(n), ArgLongForm);
-        var raw = ValueSetter.Packed("__ArgRaw", s.Replace("\"", ""), DATATYPES.STD_LOGIC_VECTOR, out var rawForm);
+        var raw = ValueSetter.Packed("__ArgRaw", s.Replace("\"", ""), DATATYPES.STD_LOGIC_VECTOR, PackageRegistry.Instance.ArithmeticFor("__ArgRaw"), out var rawForm);
         return (raw, rawForm);
     }
 

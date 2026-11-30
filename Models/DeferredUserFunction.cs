@@ -81,6 +81,7 @@ public class DeferredUserFunction
         ReturnTypeSize = returnTypeSize;
         Variables = variables;
         _resultName = $"UserFunction-{functionName}";
+        _resultArith = PackageRegistry.Instance.ArithmeticFor(_resultName);
         _definition = PackageRegistry.Instance.GetFunction(functionName);
         if (_definition is null)
         {
@@ -125,9 +126,12 @@ public class DeferredUserFunction
         var boxed = Ir.Values.BoxedShapes.Of(stored);
         form = _lastForm is { } l && l.Size == size && l.Boxed == boxed
             ? l
-            : (_lastForm = new Ir.Values.OperandForm(ResultType, ResultTypeMark, size, false, _resultName, null, boxed));
+            : (_lastForm = new Ir.Values.OperandForm(ResultType, ResultTypeMark, size, false, _resultName, null, boxed) { Arith = _resultArith });
         return Ir.IrValues.Of(stored, form.Kind);
     }
+
+    // The result's arithmetic, fixed when the call is compiled (v3.2.5 C7).
+    private readonly Signedness _resultArith;
 
     private Ir.Values.OperandForm? _lastForm;
 

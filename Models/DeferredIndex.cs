@@ -42,6 +42,7 @@ public class DeferredIndex
         High = high;
         Low = low;
         IsSlice = isSlice;
+        _arith = ArithmeticOf(source);
     }
 
     /// <summary>
@@ -60,9 +61,13 @@ public class DeferredIndex
     internal Ir.IrValue EvaluateValue(out Ir.Values.OperandForm form)
     {
         var (name, value, type) = Read();
-        return Ir.Values.ValueSetter.Packed(name, value, type, out form);
+        return Ir.Values.ValueSetter.Packed(name, value, type, _arith, out form);
     }
 
+    // The read's arithmetic: its source's unit (a part shares the source's name prefix), fixed when
+    // the read is compiled (v3.2.5 C7).
+    private readonly Signedness _arith;
+    private static Signedness ArithmeticOf(Variable source) => Services.PackageRegistry.Instance.ArithmeticFor(source.Name);
     private string? _name;
 
     // The element or slice read now: its name, text and type.

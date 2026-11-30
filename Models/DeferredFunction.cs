@@ -55,7 +55,12 @@ public class DeferredFunction
         _arguments = [.. arguments.Select(arg => arg is string s
             ? variables.FirstOrDefault(v => v.Name.Equals(s, StringComparison.OrdinalIgnoreCase)) ?? (object)s
             : arg)];
+        // The arithmetic of each value-object argument and of the result, fixed now (v3.2.5 C7).
+        _argReads = [.. _arguments.Select(a => a is Variable v ? new Ir.Values.OperandCache(Services.PackageRegistry.Instance.ArithmeticFor(v.Name)) : null)];
+        _resultArith = Services.PackageRegistry.Instance.ArithmeticFor("Function-" + functionName);
     }
+
+    private readonly Signedness _resultArith;
 
     // The arguments with every name already resolved to its object (else kept as text).
     private readonly object[] _arguments;
@@ -64,7 +69,7 @@ public class DeferredFunction
     internal IReadOnlyList<object> ResolvedArguments => _arguments;
 
     // The last read of each value-object argument, by position (plan v325CD A2).
-    private Ir.Values.OperandCache?[]? _argReads;
+    private readonly Ir.Values.OperandCache?[] _argReads;
 
     /// <summary>
     /// The current result packed, and its form — what <see cref="Evaluate"/> returns, without an
@@ -83,9 +88,8 @@ public class DeferredFunction
         if (owned) _argsInUse = true;
         try
         {
-            _argReads ??= new Ir.Values.OperandCache?[_arguments.Length];
             for (int i = 0; i < args.Length; i++) args[i] = ArgumentAt(i);
-            return Services.StandardFunctions.Apply(FunctionName, args, ref _lastForm, out form);
+            return Services.StandardFunctions.Apply(FunctionName, args, _resultArith, ref _lastForm, out form);
         }
         finally
         {
@@ -113,7 +117,7 @@ public class DeferredFunction
         {
             case Variable v:
             {
-                var (value, f) = (_argReads![i] ??= new Ir.Values.OperandCache()).Read(v);
+                var (value, f) = _argReads[i]!.Read(v);
                 return new(value, f, v, null, true);
             }
             case DeferredFunction nested:
@@ -144,7 +148,7 @@ public class DeferredFunction
             // scope's): EvaluateFunction looks it up on every call, so this does too.
             case string s when s.Length > 0 && char.IsLetter(s[0]) && Variables.TryGetValue(new Variable { Name = s }, out var named):
             {
-                var (value, f) = (_argReads![i] ??= new Ir.Values.OperandCache()).Read(named);
+                var (value, f) = (_argReads[i] ??= new Ir.Values.OperandCache()).Read(named);
                 return new(value, f, named, null, false);
             }
             case string s:

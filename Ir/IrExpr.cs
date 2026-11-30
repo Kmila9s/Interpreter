@@ -33,6 +33,10 @@ public sealed class IrExpr
         Postfix = postfix;
         Text = text;
         SourceLine = sourceLine;
+        // Each value-object operand's arithmetic is fixed now, when the expression is compiled (v3.2.5 C7).
+        _operands = new Values.OperandCache?[postfix.Length];
+        for (int k = 0; k < postfix.Length; k++)
+            if (postfix[k] is Variable v) _operands[k] = new Values.OperandCache(Services.PackageRegistry.Instance.ArithmeticFor(v.Name));
     }
 
     /// <summary>
@@ -134,7 +138,7 @@ public sealed class IrExpr
     [ThreadStatic] private static int t_top;
 
     // The last read of each Variable operand (by position): a value object read again reuses its packed value.
-    private Values.OperandCache?[]? _operands;
+    private readonly Values.OperandCache?[] _operands;
 
     /// <summary>
     /// The value of this expression as a function argument (v3.2.5 C5): what
@@ -163,7 +167,6 @@ public sealed class IrExpr
         var values = t_values ??= new IrValue[64];
         var forms = t_forms ??= new Values.OperandForm[64];
         int bottom = t_top, sp = bottom;
-        _operands ??= new Values.OperandCache?[Postfix.Length];
         try
         {
             for (int k = 0; k < Postfix.Length; k++)
@@ -188,7 +191,7 @@ public sealed class IrExpr
                 IrValue value;
                 Values.OperandForm f;
                 if (item is Variable v)
-                    (value, f) = (_operands[k] ??= new Values.OperandCache()).Read(v);
+                    (value, f) = _operands[k]!.Read(v);
                 else if (item is Models.DeferredIndex di)
                 {
                     t_top = sp;

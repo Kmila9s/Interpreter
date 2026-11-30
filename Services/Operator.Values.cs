@@ -42,7 +42,7 @@ public partial class Operator
             if (value is string concat) size = concat.Length;
         }
         if (type == DATATYPES.STD_LOGIC_VECTOR && value is string bits) size = bits.Length;
-        form = new OperandForm(type, ResultMark(lf.TypeMark, rf.TypeMark), size, false, "Temp", null, BoxedShapes.Of(value));
+        form = new OperandForm(type, ResultMark(lf.TypeMark, rf.TypeMark), size, false, "Temp", null, BoxedShapes.Of(value)) { Arith = _resultArith };
         return IrValues.Of(value ?? new object(), form.Kind);
     }
 
@@ -51,7 +51,7 @@ public partial class Operator
     {
         object? value = ValueSetter.As(SolveUnary(v, vf), vf.Type);
         int size = vf.Type == DATATYPES.STD_LOGIC_VECTOR && value is string bits ? bits.Length : 0;
-        form = new OperandForm(vf.Type, vf.TypeMark, size, false, "Temp", null, BoxedShapes.Of(value));
+        form = new OperandForm(vf.Type, vf.TypeMark, size, false, "Temp", null, BoxedShapes.Of(value)) { Arith = _resultArith };
         return IrValues.Of(value ?? new object(), form.Kind);
     }
 
@@ -265,7 +265,11 @@ public partial class Operator
     private static bool IsNumericStd(OperandForm f) => TypeMarks.SignednessOf(f.TypeMark) != Signedness.None;
 
     internal static Signedness SignednessOf(OperandForm f) =>
-        TypeMarks.SignednessOf(f.TypeMark) is var s and not Signedness.None ? s : PackageRegistry.Instance.ArithmeticFor(f.Name);
+        TypeMarks.SignednessOf(f.TypeMark) is var s and not Signedness.None ? s : f.Arith;
+
+    // The arithmetic of this operator's result (a "Temp" of no type mark), fixed when the
+    // expression is compiled (v3.2.5 C7).
+    private readonly Signedness _resultArith = PackageRegistry.Instance.ArithmeticFor("Temp");
 
     private static bool HasMeta(IrValue v, OperandForm f) =>
         f.Type == DATATYPES.STD_LOGIC_VECTOR && StdLogic.IsX(StripLiteralQuotes(Text(v)));
