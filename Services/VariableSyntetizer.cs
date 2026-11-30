@@ -177,6 +177,10 @@ public class VariableSyntetizer : ISControl
                 SkipAliasDeclaration();
                 continue;
             }
+            // `pure function` / `impure function` (G119): the purity keyword only qualifies the
+            // function that follows; impure functions read objects outside their parameters.
+            if (_streamer.Current?.Value?.ToLower() is "pure" or "impure" && _streamer.Peek()?.Value?.ToLower() == "function")
+                _streamer.MoveNext();
             // Skip function declarations
             if (_streamer.Current?.Value?.ToLower() == "function")
             {

@@ -118,14 +118,8 @@ public static class VhdlDesignAdapter
     }
 
     /// <summary>The signals read by the actuals of <paramref name="call"/>'s <c>in</c> and <c>inout</c> formals (LRM 11.4).</summary>
-    private static IEnumerable<Variable> InputSignals(ProcedureCallStatement call)
-    {
-        var formals = call.Definition!.Parameters;
-        var texts = new List<string>();
-        for (int i = 0; i < formals.Count && i < call.BoundActuals.Length; i++)
-            if (formals[i].Mode != Models.ParameterMode.Out && call.BoundActuals[i] is { } actual) texts.Add(actual);
-        return ImplicitSensitivity.SignalsIn(texts, call.Scope);
-    }
+    private static IEnumerable<Variable> InputSignals(ProcedureCallStatement call) =>
+        ImplicitSensitivity.SignalsIn(call.InputActuals, call.Scope);
 
     /// <summary>The concurrent unit <paramref name="task"/> (a process or a concurrent statement).</summary>
     private static IrProcess ProcessOf(object task, HashSet<Variable> objects,

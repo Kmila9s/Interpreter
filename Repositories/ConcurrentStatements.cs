@@ -33,7 +33,7 @@ public static class ConcurrentStatements
         {
             var call = new ProcedureCallStatement(scope, stream);
             call.Syntetize();
-            return Process.Implicit(scope, call, call.Arguments, label);
+            return Process.Implicit(scope, call, call.InputActuals, label);
         }
         var st = SimpleStatement.Read(stream, StatementRegion.Concurrent);
         if (!st.IsCall)

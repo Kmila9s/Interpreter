@@ -592,8 +592,7 @@ class Program
                 //   • Control-flow ends (`end if`, `end loop`, `end case`,
                 //     `end for`, `end while`, `end generate`, `end record`) are
                 //     ignored at this layer.
-                if ((comparer.Contains("function ") && comparer.Contains(" is")) ||
-                    (comparer.Contains("procedure ") && comparer.Contains(" is")))
+                if (global::Parser.Models.VhdlText.OpensSubprogramBody(comparer))
                 {
                     funcProcDepth++;
                 }

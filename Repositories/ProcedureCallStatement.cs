@@ -53,6 +53,18 @@ public class ProcedureCallStatement : ISControl
     /// <summary>The procedure's parameters bound to this call's actuals (formal order; null = none).</summary>
     internal string?[] BoundActuals { get; private set; } = [];
 
+    /// <summary>
+    /// The actuals the call reads (LRM 11.4): those of its <c>in</c> and <c>inout</c> formals when
+    /// the procedure is known, else every actual as written. A concurrent call is sensitive to
+    /// the signals in them, never to the target of an <c>out</c> (G120-out).
+    /// </summary>
+    internal IEnumerable<string> InputActuals =>
+        _definition is { } definition
+            ? definition.Parameters.Select((formal, i) => (formal, i))
+                .Where(f => f.formal.Mode != Models.ParameterMode.Out && f.i < BoundActuals.Length && BoundActuals[f.i] is not null)
+                .Select(f => BoundActuals[f.i]!)
+            : Arguments;
+
     /// <summary>The objects visible to the call.</summary>
     internal HashSet<Variable> Scope => _variables;
 
