@@ -44,7 +44,7 @@ public static class InitialValueSeeder
         IEnumerable<(Ir.IrSignal Signal, string Value, Ir.IrPath? Part)> initials)
     {
         // Every run starts from the declared values, then the policy and the initials apply.
-        design.Store.StartFromDeclared(design.Objects.Concat(design.Processes.SelectMany(p => p.Variables)));
+        design.Store.StartRun(design.Objects.Concat(design.Processes.SelectMany(p => p.Variables)));
         Apply(policy, ObjectsOf(design), new HashSet<Variable>(driven.Select(design.Store.Cell)));
         foreach (var (signal, value, part) in initials) design.Store.Write(signal, value, part, scheduler: null);
     }

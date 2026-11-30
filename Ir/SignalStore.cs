@@ -37,26 +37,19 @@ internal sealed class SignalStore
         return _signals.GetValueOrDefault(cell.Cell);
     }
 
-    // The values the objects were declared with, taken before the first run (v3.2.5 D1a).
-    private (Variable Cell, object Value)[]? _declared;
-
     /// <summary>
-    /// Puts <paramref name="objects"/> back to the values they were declared with, so every run
-    /// starts from them (Run again without recompiling started from the last run's final values):
-    /// the first call keeps those values, every later call restores them. Until the engine owns a
-    /// store per run (plan v325CD, D1) the parsed objects hold the values, so they are reset here.
-    /// A value never written (a bare object, no text of its own) is left as it is.
+    /// Starts a run (v3.2.5 D1): each of <paramref name="objects"/> forwards its value to a new
+    /// cell of this run's store holding its declared value — the object's own, which nothing
+    /// writes while it is bound — so «Run again» starts from the declared values without a copy.
     /// </summary>
-    public void StartFromDeclared(IEnumerable<IrSignal> objects)
+    public void StartRun(IEnumerable<IrSignal> objects)
     {
-        if (_declared is null)
+        var seen = new HashSet<Variable>(ReferenceEqualityComparer.Instance);
+        foreach (var cell in objects.Select(Cell).Where(seen.Add))
         {
-            var seen = new HashSet<Variable>(ReferenceEqualityComparer.Instance);
-            _declared = [.. objects.Select(Cell).Where(seen.Add)
-                .Select(c => (c, c.Value)).Where(d => d.Value.GetType() != typeof(object))];
-            return;
+            cell.BindCell(null);
+            cell.BindCell(new StoreCell(cell.Value));
         }
-        foreach (var (cell, value) in _declared) cell.Value = value;
     }
 
     /// <summary>

@@ -19,7 +19,7 @@ public sealed class Activation
     private readonly Variable[] _cells;
     private readonly (int Formal, AssignmentTarget Target)[] _copyOut;
     private readonly (int Formal, Ir.IrExpr Actual)[] _refreshed;
-    private readonly Variable?[] _previous;
+    private readonly IValueCell?[] _previous;
 
     /// <summary>The body this call runs.</summary>
     public SubprogramBody Body { get; }
@@ -36,7 +36,7 @@ public sealed class Activation
         Body = body;
         _slots = body.SlotArray;
         _cells = new Variable[_slots.Length];
-        _previous = new Variable?[_slots.Length];
+        _previous = new IValueCell?[_slots.Length];
         int at = 0;
         foreach (var cell in formalCells) _cells[at++] = cell;
         foreach (var local in body.Definition.LocalVariables) _cells[at++] = SubprogramBody.Writable(local);
