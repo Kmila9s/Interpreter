@@ -956,10 +956,12 @@ internal sealed class ExpressionCompiler
                 return (true, deferred);
             }
         }
-        catch
+        catch (Exception e)
         {
-            // Fall through to stub on any registry error so the rest of
-            // the expression still synthesises.
+            // Best effort: on a registry error the call falls through to the stub below so the rest
+            // of the expression still compiles; the log says which function and why.
+            SkipDiagnosticLog.Instance.AddWarning("VHD-CALL-UNRESOLVED", functionName,
+                $"line {SourceLine}: the call to \"{functionName}\" could not be resolved ({e.GetType().Name}: {e.Message}); it is read as an unknown value");
         }
 
         // v1.17.0 (P3): a call to a name unknown to every registry is an

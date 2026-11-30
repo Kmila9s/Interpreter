@@ -2481,8 +2481,14 @@ public class VariableSyntetizer : ISControl
             if (pkg?.Value is int pi) return pi;
             if (pkg?.Value is string ps && int.TryParse(ps, out int pp)) return pp;
         }
-        try { return Convert.ToInt32(varValue); }
-        catch { return 0; }
+        try { return Convert.ToInt32(varValue, System.Globalization.CultureInfo.InvariantCulture); }
+        catch (Exception e) when (e is FormatException or InvalidCastException or OverflowException)
+        {
+            // Best effort (the legacy range arithmetic): the bound counts as 0, and the log says which value was not a number.
+            SkipDiagnosticLog.Instance.AddWarning("VHD-BOUND-NOT-INTEGER", varValue?.ToString() ?? "",
+                $"the range bound or size '{varValue}' is not an integer ({e.Message}); 0 was used");
+            return 0;
+        }
     }
 
     /// <summary>

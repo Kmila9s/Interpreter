@@ -180,8 +180,11 @@ class Program
                 // file's packages + declared names, mirroring the app scan path,
                 // so same-file package constants/functions resolve and the
                 // undeclared-identifier check sees every declared name.
-                try { PackageSubtypeScanner.ScanFile(testFile); } catch { /* best-effort */ }
-                try { PackageRegistry.Instance.RegisterDeclaredNamesFromSource(File.ReadAllText(testFile)); } catch { /* best-effort */ }
+                // Best effort, as the app's scan: a file whose packages cannot be scanned is still parsed (and its error shown).
+                try { PackageSubtypeScanner.ScanFile(testFile); }
+                catch (Exception e) { Console.WriteLine($"  [scan] {Path.GetFileName(testFile)}: package subtypes not scanned: {e.Message}"); }
+                try { PackageRegistry.Instance.RegisterDeclaredNamesFromSource(File.ReadAllText(testFile)); }
+                catch (Exception e) { Console.WriteLine($"  [scan] {Path.GetFileName(testFile)}: declared names not registered: {e.Message}"); }
 
                 string raw = File.ReadAllText(testFile);
                 var result = ProcessVhdlCode(raw, _cts.Token);
@@ -389,7 +392,7 @@ class Program
                 if (engine.EndRequest is { } end)
                 {
                     Console.WriteLine();
-                    Console.WriteLine(end.Error ?? $"{end.Message} at {Interpreter.Models.PhysicalTime.Readable(end.AtFs)}");
+                    Console.WriteLine(end.FailureMessage?.Format(Path.GetFileName(vhdlFile)) ?? $"{end.Message} at {Interpreter.Models.PhysicalTime.Readable(end.AtFs)}");
                     break;
                 }
             }
@@ -521,9 +524,10 @@ class Program
                     {
                         ParsePackageConstants(currentPackageName, packageLines.ToArray(), isPackageBody);
                     }
-                    catch
+                    catch (Exception e)
                     {
-                        // Ignore errors in package parsing - don't affect main parsing
+                        // Best effort: the package's constants stay unknown; the main parse goes on and says so.
+                        Console.WriteLine($"  [package] {currentPackageName}: constants not read: {e.Message}");
                     }
                     packageLines.Clear();
                 }

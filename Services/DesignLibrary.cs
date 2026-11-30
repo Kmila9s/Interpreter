@@ -142,7 +142,12 @@ internal sealed class DesignLibrary
             // F-G-10: never re-read an elaborator artefact (`_elaborated_<name>.vhd`).
             if (Path.GetFileName(path).StartsWith("_elaborated_", StringComparison.OrdinalIgnoreCase))
                 continue;
-            try { sources.Add((path, File.ReadAllText(path))); } catch { /* unreadable: skipped */ }
+            try { sources.Add((path, File.ReadAllText(path))); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The other files are still analysed; the log names the one left out and why.
+                SkipDiagnosticLog.Instance.AddWarning("VHD-FILE-UNREADABLE", path, $"\"{path}\" could not be read ({e.Message}); its design units are not available");
+            }
         }
         return FromSources(sources);
     }

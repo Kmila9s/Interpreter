@@ -58,6 +58,19 @@ public static class PhysicalTime
         return $"{fs.ToString(CultureInfo.InvariantCulture)} fs";
     }
 
+    /// <summary>
+    /// An instant as GHDL prints it in its messages (<c>@20ns</c>, <c>@1500ps</c>, <c>@0ms</c>):
+    /// the largest unit up to seconds that divides it exactly, without a space.
+    /// </summary>
+    public static string Ghdl(ulong fs)
+    {
+        if (fs == 0) return "0ms";
+        foreach (var unit in new[] { "sec", "ms", "us", "ns", "ps" })
+            if (fs % (ulong)UnitFs[unit] == 0)
+                return $"{(fs / (ulong)UnitFs[unit]).ToString(CultureInfo.InvariantCulture)}{unit}";
+        return $"{fs.ToString(CultureInfo.InvariantCulture)}fs";
+    }
+
     /// <summary><c>time'image</c>: GHDL prints the value in its primary unit (<c>15000000 fs</c>).</summary>
     public static string Image(long fs) => $"{fs.ToString(CultureInfo.InvariantCulture)} fs";
 

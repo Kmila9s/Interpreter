@@ -62,17 +62,8 @@ public class SimulationRunner : IDisposable
     /// </summary>
     public event Action<string>? OnReport;
 
-    /// <summary>
-    /// One-line description of a run failure: type, message and the first stack frame,
-    /// so headless callers can pinpoint it rather than see a generic message.
-    /// </summary>
-    internal static string DescribeFailure(Exception ex, ElaborationLineMap? lines = null)
-    {
-        var firstFrame = (ex.StackTrace ?? string.Empty).Split('\n').FirstOrDefault()?.Trim() ?? string.Empty;
-        // An elaborated design's error names the file and line the user wrote (G82).
-        var located = lines?.Locate(ex) ?? ex;
-        return $"{located.GetType().Name}: {located.Message} | {firstFrame}";
-    }
+    /// <summary>The exception that aborted the last run (its stack is for the host's log), or null.</summary>
+    public Exception? Failure { get; private set; }
 
     /// <summary>
     /// Seals the trace at the last simulated instant — the end of the window
@@ -82,7 +73,7 @@ public class SimulationRunner : IDisposable
     /// spans the whole run even for a stable design. Returns the error of a
     /// <c>severity failure</c> end, else null.
     /// </summary>
-    private static string? SealRun(DeltaCycleEngine engine, Ir.IrDesign design, ulong durationFs, ulong? endFs)
+    private static string? SealRun(DeltaCycleEngine engine, Ir.IrDesign design, ulong durationFs, ulong? endFs, string designFile)
     {
         // Each object's value held up to the last instant. After an end it is the last value
         // recorded — the instant of the end is not dumped (G123) — and an object with none
@@ -93,7 +84,7 @@ public class SimulationRunner : IDisposable
             if (endFs is null) engine.History.RecordChange(signal, at, engine.Read(signal)!);
             else if (engine.History.LastValue(signal) is { } last) engine.History.RecordChange(signal, at, last);
         }
-        return engine.EndRequest?.Error;
+        return engine.EndRequest?.FailureMessage?.Format(designFile);
     }
 
     /// <summary>Runs the simulation described by <paramref name="config"/> to completion.</summary>
@@ -104,6 +95,7 @@ public class SimulationRunner : IDisposable
 
         _isRunning = true;
         Error = null;
+        Failure = null;
         _isPaused = false;
         _cts = new CancellationTokenSource();
 
@@ -114,7 +106,7 @@ public class SimulationRunner : IDisposable
             _cts.CancelAfter(TimeSpan.FromMilliseconds(wallMs));
         }
 
-        void ReportForwarder(string msg) => OnReport?.Invoke(msg);
+        void ReportForwarder(RunMessage msg) => OnReport?.Invoke(msg.Format(config.MessageFile));
         ReportBus.Instance.OnReport += ReportForwarder;
 
         try
@@ -203,7 +195,7 @@ public class SimulationRunner : IDisposable
                 now = next.Value;
             }
 
-            if (SealRun(_engine, design, durationFs, endFs) is { } failure)
+            if (SealRun(_engine, design, durationFs, endFs, config.MessageFile) is { } failure)
             {
                 Error = failure;
                 OnError?.Invoke(Error);
@@ -216,7 +208,8 @@ public class SimulationRunner : IDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Error = DescribeFailure(ex, config.Design.LineMap);
+            Failure = ex;
+            Error = RunMessage.Describe(ex, config.MessageFile, (ulong)Math.Max(0, SignalAttributeHandler.Instance.NowFs), config.Design.LineMap);
             OnError?.Invoke(Error);
             OnSimulationEnded?.Invoke(false);
         }

@@ -50,7 +50,7 @@ public static class StandardFunctions
         if (bits.Length == 0) return 0;
         if (LogicVector.TryToInteger(bits, Operator.SignednessOf(arg), out var value)) return LogicVector.ToInt32(value);
         if (synopsys)
-            ReportBus.Instance.Emit("[assert-warning] CONV_INTEGER: There is an 'U'|'X'|'W'|'Z'|'-' in an arithmetic operand, and it has been converted to 0.");
+            ReportBus.Instance.Emit("CONV_INTEGER: There is an 'U'|'X'|'W'|'Z'|'-' in an arithmetic operand, and it has been converted to 0.", "assertion warning", file: "std_logic_arith-body.vhdl");
         else
             Operator.NumericStdWarning("TO_INTEGER: metavalue detected, returning 0");
         return 0;

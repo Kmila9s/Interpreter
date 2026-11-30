@@ -129,10 +129,12 @@ public sealed partial class AssignmentTarget
         var b = Base;
         if (b.ScalarRange is { } range && value switch { int i => i, long l => l, _ => (long?)null } is long n
             && (n < range.Low || n > range.High))
-            throw new SimulationRuntimeException("bound check failure");
+            throw new SimulationRuntimeException(
+                $"bound check failure: \"{b.Name}\" takes {range.Low} to {range.High}, assigned {n}");
         if (b.Type == Constants.DATATYPES.STD_LOGIC_VECTOR && b.Size > 0 && b.Layout is null && b.ElementSize == 0
             && value is string bits && bits.Length != b.Size && bits.Length > 0 && StdLogic.IsVector(bits))
-            throw new SimulationRuntimeException("bound check failure");
+            throw new SimulationRuntimeException(
+                $"bound check failure: \"{b.Name}\" is {b.Size} bits wide, assigned a {bits.Length}-bit value \"{bits}\"");
     }
 
     private void Write(object value, (int Start, int Width)? span) =>

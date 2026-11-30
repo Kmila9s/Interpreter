@@ -86,7 +86,7 @@ public sealed class IndexValue
         }
         catch (Exception e) when (e is not (SimulationRuntimeException or Services.Execution.FunctionEndedRun))
         {
-            return -1;
+            throw new SimulationRuntimeException($"the index '{_expression.Text}' could not be evaluated: {e.Message}", e);
         }
     }
 

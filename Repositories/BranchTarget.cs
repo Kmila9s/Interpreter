@@ -102,7 +102,14 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
             _assignments[branch] = new Operation(AssignmentText(value), _scope, sourceLine, isAssignmentStatement: true);
         }
         catch (ParserException) { throw; }
-        catch { /* never destabilise a valid design on an unexpected ctor failure */ }
+        catch (Exception e)
+        {
+            // Best effort (a valid design must not be rejected by Kmila's own failure here): the
+            // assignment is built again when the branch runs, where the same failure stops the run
+            // with its reason; the log says why it was not checked now.
+            SkipDiagnosticLog.Instance.AddWarning("VHD-BRANCH-UNCHECKED", Text,
+                $"line {sourceLine}: the assignment '{AssignmentText(value)}' could not be checked when analysed ({e.GetType().Name}: {e.Message})");
+        }
     }
 
     /// <summary>

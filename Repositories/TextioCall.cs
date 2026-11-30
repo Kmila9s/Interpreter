@@ -120,7 +120,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
         }
         if (_procedure == "writeline")
         {
-            ReportBus.Instance.Emit(text.ToString());
+            ReportBus.Instance.Emit(text.ToString(), severity: null);
             text.Clear();
         }
         else

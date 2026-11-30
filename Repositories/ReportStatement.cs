@@ -118,9 +118,9 @@ public sealed class ReportStatement : ISControl, ISimpleStatement
     {
         var rendered = _message?.Render() ?? string.Empty;
         if (string.IsNullOrEmpty(rendered)) rendered = RawExpression;
-        ReportBus.Instance.Emit(rendered);
+        ReportBus.Instance.Emit(rendered, $"report {Severity}", _line);
         // `severity failure` ends the simulation with an error, as in GHDL.
-        return Severity == "failure" ? SimulationEnd.Failure(rendered, _line) : null;
+        return Severity == "failure" ? SimulationEnd.Failure(rendered, _line, "report failure") : null;
     }
 
 }
