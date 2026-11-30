@@ -1,0 +1,361 @@
+using System.Globalization;
+using Interpreter.Ir;
+using Interpreter.Ir.Expressions;
+
+namespace Interpreter.Synthesis;
+
+/// <summary>
+/// Where the objects of a body read from while it is synthesized: a loop parameter is a
+/// constant, a variable reads its value so far, a subprogram formal reads its actual. Null from
+/// both means the object's own net.
+/// </summary>
+internal interface ISynthFrame
+{
+    /// <summary>The value <paramref name="s"/> holds as a constant here (a loop parameter), or null.</summary>
+    long? ConstantOf(IrSignal s);
+
+    /// <summary>The net a read of <paramref name="s"/> gives here (a variable's value so far, a formal's actual), or null for its own net.</summary>
+    Net? Read(IrSignal s);
+
+    /// <summary>The net of a call of a user function (inlined), or null when it cannot be.</summary>
+    Net? Call(IrFunctionCall call, ExprSynthesizer expressions);
+
+    /// <summary>
+    /// The actual a subprogram formal stands for here, with the caller's expressions to read it in
+    /// (so a part of the formal is that part of the actual); null for anything else.
+    /// </summary>
+    (IrNode Node, ExprSynthesizer Caller)? Actual(IrSignal s);
+}
+
+/// <summary>
+/// Turns an expression tree (<see cref="IrNode"/>) into cells (v3.2.4 G): one cell per operator,
+/// IEEE functions lowered by <see cref="IEEEPrimitives"/>, indexed reads of memories as ROM/RAM
+/// cells, constants folded. A construct it cannot draw throws <see cref="SynthesisUnsupported"/>.
+/// </summary>
+internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, string? sourceLine, int line) : IIrNodeVisitor<Net>
+{
+    /// <summary>The group (cell <c>SourceLine</c>) the cells belong to.</summary>
+    public string? SourceLine { get; } = sourceLine;
+
+    /// <summary>The source line, for diagnostics.</summary>
+    public int Line { get; } = line;
+
+    /// <summary>The context the cells go to.</summary>
+    public SynthesisContext Context { get; } = ctx;
+
+    /// <summary>The net of <paramref name="node"/>.</summary>
+    public Net Of(IrNode node) => node.Accept(this);
+
+    /// <summary>The integer value of <paramref name="node"/> when it is a constant here, else null.</summary>
+    public long? Fold(IrNode node) => node switch
+    {
+        IrConst c => Number(c.Value),
+        IrRef { Signal: { } s } => frame.ConstantOf(s) ?? (s.Kind is IrObjectKind.Constant or IrObjectKind.Generic && s.StaticValue is { } v ? Number(v) : null),
+        IrUnary { Op: IrOp.Negate } u => Fold(u.Operand) is long x ? -x : null,
+        IrUnary { Op: IrOp.Identity } u => Fold(u.Operand),
+        IrBinary b when Fold(b.Left) is long l && Fold(b.Right) is long r => b.Op switch
+        {
+            IrOp.Add => l + r,
+            IrOp.Sub => l - r,
+            IrOp.Mul => l * r,
+            IrOp.Div when r != 0 => l / r,
+            IrOp.Mod when r != 0 => ((l % r) + r) % r,
+            IrOp.Rem when r != 0 => l % r,
+            IrOp.Pow when r is >= 0 and < 63 => (long)Math.Pow(l, r),
+            _ => null,
+        },
+        _ => null,
+    };
+
+    private static long? Number(object? value) => value switch
+    {
+        int i => i,
+        long l => l,
+        string s when long.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long n) => n,
+        _ => null,
+    };
+
+    public Net Visit(IrConst node)
+    {
+        string text = node.Value switch
+        {
+            bool b => b ? "1" : "0",
+            null => node.Text,
+            var v => v.ToString() ?? node.Text,
+        };
+        return ctx.Constant(text, Math.Max(1, node.Width is > 0 and < 64 ? node.Width : WidthOfText(text)));
+    }
+
+    private static int WidthOfText(string text) => text.All(c => c is '0' or '1' or 'U' or 'X' or 'Z' or '-' or 'L' or 'H' or 'W') ? text.Length : 1;
+
+    public Net Visit(IrRef node)
+    {
+        if (node.Signal is not { } s) return ctx.NetOf(ctx.Undescribed(node.Name, node.Width));
+        if (frame.ConstantOf(s) is long k) return ctx.Constant(k.ToString(CultureInfo.InvariantCulture), SynthWidth.Of(s));
+        if (frame.Read(s) is { } read) return read;
+        if (s.Kind is IrObjectKind.Constant or IrObjectKind.Generic && s.StaticValue is { Length: > 0 } value)
+            return ctx.Constant(value.Trim('"', '\''), SynthWidth.Of(s));
+        return ctx.NetOf(s);
+    }
+
+    public Net Visit(IrIndex node)
+    {
+        int width = Math.Max(1, node.Width);
+        long? fixedIndex = Fold(node.Index);
+        if (node.Source is IrRef { Signal: { } formal } && frame.Actual(formal) is { } actual)
+        {
+            // A part of a formal is that part of its actual, read where the call is.
+            if (fixedIndex is long at) return actual.Caller.Of(node with { Source = actual.Node, Index = Constant(at) });
+            var whole = actual.Caller.Of(actual.Node);
+            return Select(whole, Of(node.Index), width, formal.Name);
+        }
+        var (signal, source) = SourceOf(node.Source);
+        if (fixedIndex is long k && signal is not null)
+            return Cut(source, (int)k, (int)k, width);
+        var sel = Of(node.Index);
+        if (signal is { ElementWidth: > 0 } memory)
+        {
+            if (memory.Kind == IrObjectKind.Constant && memory.StaticValue is { } bits
+                && bits.Length >= memory.ElementWidth && bits.Length % memory.ElementWidth == 0)
+            {
+                int n = bits.Length / memory.ElementWidth;
+                var inputs = new List<Pin>(n + 1) { new("Sel", sel.Id) };
+                for (int i = 0; i < n; i++) inputs.Add(new Pin($"D{i}", ctx.Constant(bits.Substring(i * memory.ElementWidth, memory.ElementWidth), memory.ElementWidth).Id));
+                var rom = ctx.NewInternal(memory.ElementWidth, SourceLine);
+                ctx.AddCell(CellKind.ROM_LOOKUP, inputs, [new Pin("Y", rom.Id)], SourceLine, new Dictionary<string, string>
+                {
+                    ["N"] = n.ToString(CultureInfo.InvariantCulture),
+                    ["Element"] = memory.ElementWidth.ToString(CultureInfo.InvariantCulture),
+                    ["Source"] = memory.Name,
+                });
+                return rom;
+            }
+            var ram = ctx.NewInternal(memory.ElementWidth, SourceLine);
+            var attrs = new Dictionary<string, string>
+            {
+                ["Element"] = memory.ElementWidth.ToString(CultureInfo.InvariantCulture),
+                ["Source"] = memory.Name,
+            };
+            if (memory.Length > 0) attrs["N"] = memory.Length.ToString(CultureInfo.InvariantCulture);
+            ctx.AddCell(CellKind.RAM_READ, [new Pin("Src", source.Id), new Pin("Sel", sel.Id)], [new Pin("Y", ram.Id)], SourceLine, attrs);
+            return ram;
+        }
+        // A bit of a vector chosen while running: a selector cell over the source vector.
+        return Select(source, sel, width, signal?.Name ?? source.Name);
+    }
+
+    private static IrConst Constant(long n) => new(n.ToString(CultureInfo.InvariantCulture), n, IrTypeKind.Integer, 32);
+
+    /// <summary>An element chosen while running: a selector cell over <paramref name="source"/>.</summary>
+    private Net Select(Net source, Net sel, int width, string name)
+    {
+        var y = ctx.NewInternal(width, SourceLine);
+        ctx.AddCell(CellKind.RAM_READ, [new Pin("Src", source.Id), new Pin("Sel", sel.Id)], [new Pin("Y", y.Id)], SourceLine,
+            new Dictionary<string, string> { ["Element"] = width.ToString(CultureInfo.InvariantCulture), ["Source"] = name });
+        return y;
+    }
+
+    /// <summary>Bits <paramref name="high"/>..<paramref name="low"/> of a computed value: a BUF that cuts them (attribute <c>Op=slice</c>).</summary>
+    private Net Cut(Net source, int high, int low, int width)
+    {
+        var y = ctx.NewInternal(width, SourceLine);
+        ctx.AddCell(CellKind.BUF, [new Pin("A", source.Id)], [new Pin("Y", y.Id)], SourceLine, new Dictionary<string, string>
+        {
+            ["Op"] = "slice",
+            ["Range"] = $"{high}:{low}",
+        });
+        return y;
+    }
+
+    public Net Visit(IrSlice node)
+    {
+        if (Fold(node.Left) is not long l || Fold(node.Right) is not long r)
+            throw new SynthesisUnsupported(Line, $"slice of '{(node.Source as IrRef)?.Name ?? "an expression"}'", "its bounds are not constant here");
+        if (node.Source is IrRef { Signal: { } formal } && frame.Actual(formal) is { } actual)
+            return actual.Caller.Of(node with { Source = actual.Node, Left = Constant(l), Right = Constant(r) });
+        var (signal, whole) = SourceOf(node.Source);
+        int high = (int)Math.Max(l, r), low = (int)Math.Min(l, r);
+        return Cut(whole, high, low, high - low + 1);
+    }
+
+    /// <summary>The object an index or slice reads (null when it is not a described object) and its net.</summary>
+    private (IrSignal? Signal, Net Whole) SourceOf(IrNode source) => source switch
+    {
+        IrRef { Signal: { } s } r => (s, Visit(r)),
+        _ => (null, Of(source)),
+    };
+
+    public Net Visit(IrField node)
+    {
+        var baseNet = Of(node.Source);
+        return ctx.UniqueNetFor($"{baseNet.Name}.{node.Field}", Math.Max(1, node.Width));
+    }
+
+    public Net Visit(IrUnary node)
+    {
+        var a = Of(node.Operand);
+        switch (node.Op)
+        {
+            case IrOp.Identity:
+                return a;
+            case IrOp.Negate:
+            {
+                var y = ctx.NewInternal(a.Width, SourceLine);
+                ctx.AddCell(CellKind.SUB, [new Pin("A", ctx.Constant("0", a.Width).Id), new Pin("B", a.Id)], [new Pin("Y", y.Id)], SourceLine,
+                    new Dictionary<string, string> { ["Op"] = "-" });
+                return y;
+            }
+            default:
+            {
+                var (kind, width) = node.Op switch
+                {
+                    IrOp.Not => (CellKind.NOT, a.Width),
+                    IrOp.Abs or IrOp.Condition => (CellKind.BUF, node.Op == IrOp.Condition ? 1 : a.Width),
+                    IrOp.And => (CellKind.AND, 1),
+                    IrOp.Or => (CellKind.OR, 1),
+                    IrOp.Nand => (CellKind.NAND, 1),
+                    IrOp.Nor => (CellKind.NOR, 1),
+                    IrOp.Xor => (CellKind.XOR, 1),
+                    IrOp.Xnor => (CellKind.XNOR, 1),
+                    _ => throw new SynthesisUnsupported(Line, $"operator '{node.Symbol}'", "a one-operand operator synthesis does not draw"),
+                };
+                var y = ctx.NewInternal(width, SourceLine);
+                var attrs = new Dictionary<string, string> { ["Op"] = node.Symbol };
+                if (node.Op is not (IrOp.Not or IrOp.Abs or IrOp.Condition)) attrs["Reduction"] = "true";
+                ctx.AddCell(kind, [new Pin("A", a.Id)], [new Pin("Y", y.Id)], SourceLine, attrs);
+                return y;
+            }
+        }
+    }
+
+    public Net Visit(IrBinary node)
+    {
+        if (Fold(node) is long folded && node.Type == IrTypeKind.Integer)
+            return ctx.Constant(folded.ToString(CultureInfo.InvariantCulture), Math.Max(1, node.Width is > 0 and < 64 ? node.Width : 32));
+        // `x = '1'` on one bit is x itself (a condition, an enable): no comparator.
+        if (node.Op == IrOp.Eq && node.Right is IrConst { Value: var one } && (one?.ToString() ?? "").Trim('\'') == "1" && Of(node.Left) is { Width: 1 } bit)
+            return bit;
+        var a = Of(node.Left);
+        var b = Of(node.Right);
+        var kind = Kind(node.Op);
+        int width = node.Op switch
+        {
+            _ when IrOps.IsComparison(node.Op) => 1,
+            IrOp.MatchEq or IrOp.MatchNe => 1,
+            IrOp.Concat => a.Width + b.Width, // S15: a concatenation is as wide as its parts together
+            _ => Math.Max(a.Width, b.Width),
+        };
+        var y = ctx.NewInternal(width, SourceLine);
+        ctx.AddCell(kind, [new Pin("A", a.Id), new Pin("B", b.Id)], [new Pin("Y", y.Id)], SourceLine,
+            new Dictionary<string, string> { ["Op"] = node.Symbol });
+        return y;
+    }
+
+    /// <summary>The cell of a two-operand operator (a concatenation is a BUF joining its inputs, attribute <c>Op=&amp;</c>).</summary>
+    internal static CellKind Kind(IrOp op) => op switch
+    {
+        IrOp.And => CellKind.AND,
+        IrOp.Nand => CellKind.NAND,
+        IrOp.Or => CellKind.OR,
+        IrOp.Nor => CellKind.NOR,
+        IrOp.Xor => CellKind.XOR,
+        IrOp.Xnor => CellKind.XNOR,
+        IrOp.Add => CellKind.ADD,
+        IrOp.Sub => CellKind.SUB,
+        IrOp.Mul => CellKind.MUL,
+        IrOp.Div => CellKind.DIV,
+        IrOp.Pow => CellKind.POW,
+        IrOp.Mod or IrOp.Rem => CellKind.MOD,
+        IrOp.Sll or IrOp.Sla => CellKind.SHL,
+        IrOp.Srl or IrOp.Sra => CellKind.SHR,
+        IrOp.Rol => CellKind.ROL,
+        IrOp.Ror => CellKind.ROR,
+        IrOp.Eq or IrOp.MatchEq => CellKind.EQ,
+        IrOp.Ne or IrOp.MatchNe => CellKind.NEQ,
+        IrOp.Lt => CellKind.LT,
+        IrOp.Le => CellKind.LTE,
+        IrOp.Gt => CellKind.GT,
+        IrOp.Ge => CellKind.GTE,
+        IrOp.Concat => CellKind.BUF,
+        _ => throw new InvalidOperationException($"internal: the operator {op} has no two-operand cell"),
+    };
+
+    public Net Visit(IrFunctionCall node)
+    {
+        if (!node.IsStandard)
+        {
+            if (frame.Call(node, this) is { } inlined) return inlined;
+            ctx.AddDiagnostic("UserFunctionBlackBox",
+                $"function \"{node.Name}\" at line {Line} is drawn as an opaque constant: " +
+                (node.Callee is null ? "its body is not available (declared only, or in a package Kmila did not read)" : "its body could not be inlined (see the diagnostic above)"),
+                SourceLine, DiagnosticSeverity.Info);
+            return ctx.Constant($"UserFunction-{node.Name}", Math.Max(1, node.Width));
+        }
+        var args = node.Arguments.Select(a => a is null ? ctx.Constant("@open", 1) : Of(a)).ToList();
+        if (IEEEPrimitives.TryLower(node.Name, new IEEEPrimitiveArgs(args, ctx, SourceLine)) is { } lowered) return lowered.OutputNet;
+        ctx.AddDiagnostic("UnknownIEEEFunction",
+            $"no synthesis model for the library function \"{node.Name}\" (line {Line}): drawn as a constant placeholder; the simulation evaluates it",
+            SourceLine);
+        return ctx.Constant($"@{node.Name}", Math.Max(1, node.Width));
+    }
+
+    public Net Visit(IrEdge node)
+    {
+        var clk = Of(node.Clock);
+        var y = ctx.NewInternal(1, SourceLine);
+        ctx.AddCell(CellKind.EDGE_DETECT, [new Pin("CLK", clk.Id)], [new Pin("Y", y.Id)], SourceLine,
+            new Dictionary<string, string> { ["Edge"] = node.Rising ? "rising" : "falling" });
+        return y;
+    }
+
+    public Net Visit(IrAttribute node)
+    {
+        var src = Of(node.Signal);
+        switch (node.Kind)
+        {
+            case IrAttributeKind.Event:
+            {
+                var y = ctx.NewInternal(1, SourceLine);
+                ctx.AddCell(CellKind.EDGE_DETECT, [new Pin("CLK", src.Id)], [new Pin("Y", y.Id)], SourceLine,
+                    new Dictionary<string, string> { ["Edge"] = "any" });
+                return y;
+            }
+            case IrAttributeKind.LastValue:
+            {
+                var y = ctx.NewInternal(src.Width, SourceLine);
+                ctx.AddCell(CellKind.LAST_VALUE, [new Pin("Src", src.Id)], [new Pin("Y", y.Id)], SourceLine);
+                return y;
+            }
+            case IrAttributeKind.Stable:
+            {
+                var y = ctx.NewInternal(1, SourceLine);
+                var attrs = node.TimeFs is long fs
+                    ? new Dictionary<string, string> { ["TimeNs"] = (fs / (double)Models.PhysicalTime.FsPerNs).ToString(CultureInfo.InvariantCulture) }
+                    : null;
+                ctx.AddCell(CellKind.STABLE, [new Pin("Src", src.Id)], [new Pin("Y", y.Id)], SourceLine, attrs);
+                return y;
+            }
+            default:
+                return ctx.UniqueNetFor($"attr_{src.Name}__active", 1);
+        }
+    }
+
+    public Net Visit(IrAggregate node)
+    {
+        int width = Math.Max(1, node.Width);
+        // (others => c) and positional constants fold to one constant.
+        if (node.Elements is [{ Choices: [IrChoiceOthers], Value: IrConst only }] && Bits(only) is { Length: 1 } bit)
+            return ctx.Constant(new string(bit[0], width), width);
+        if (node.Elements.All(e => e.Choices is null && e.Value is IrConst) && string.Concat(node.Elements.Select(e => Bits((IrConst)e.Value))) is { Length: > 0 } joined)
+            return ctx.Constant(joined, joined.Length);
+        var net = ctx.NewInternal(width, SourceLine);
+        ctx.AddDiagnostic("Aggregate", $"aggregate at line {Line} with values read while running is drawn as an opaque {width}-bit net", SourceLine, DiagnosticSeverity.Info);
+        return net;
+    }
+
+    private static string? Bits(IrConst c) => c.Value is string s && s.All(ch => ch is '0' or '1' or 'U' or 'X' or 'Z' or '-' or 'L' or 'H' or 'W') ? s : null;
+
+    public Net Visit(IrNow node) => ctx.UniqueNetFor("now", 64);
+
+    public Net Visit(IrOpaque node) => throw new SynthesisUnsupported(Line, $"expression '{node.Text}'", node.Reason);
+}

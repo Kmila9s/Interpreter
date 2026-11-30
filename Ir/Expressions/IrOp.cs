@@ -99,6 +99,9 @@ public static class IrOps
         : throw new InvalidOperationException(
             $"internal: the operator '{symbol}' has no IR form (IrOps covers every operator of Constants.OPERATORS and LOGIC_OPERATORS)");
 
+    /// <summary>True when <paramref name="symbol"/> is an operator the IR describes.</summary>
+    public static bool IsKnown(string symbol) => BySymbol.ContainsKey(symbol.Trim());
+
     /// <summary>True for the relational operators: their result is one boolean.</summary>
     public static bool IsComparison(IrOp op) => op is IrOp.Eq or IrOp.Ne or IrOp.Lt or IrOp.Le or IrOp.Gt or IrOp.Ge;
 

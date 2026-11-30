@@ -1,14 +1,13 @@
+using Interpreter.Ir;
 using Parser.Models;
 using static Parser.Models.Constants;
 
 namespace Interpreter.Synthesis;
 
 /// <summary>
-/// Mutable builder that accumulates nets and cells while a single
-/// <see cref="Synthesizer"/> walks an architecture. Final immutable
-/// <see cref="Netlist"/> comes out of <see cref="Build"/> at the end.
-/// Kept internal to the synthesizer to avoid leaking the mutable state
-/// to callers.
+/// The netlist being built for one design (v3.2.4 G): its nets (by described object, by name
+/// for constants and internal nets), cells, ports and diagnostics, with the folding multiplexer,
+/// checkpoints to roll a process back, and the size budget.
 /// </summary>
 internal sealed class SynthesisContext
 {
@@ -19,24 +18,6 @@ internal sealed class SynthesisContext
     private readonly List<Diagnostic> _diagnostics = new();
     private int _internalCounter;
     private int _cellCounter;
-    // Tier 4.3 B3 (2026-07-28): scope-alias stack. When a callee (function or
-    // procedure body) is being walked at synth time, its formal-parameter
-    // names must resolve to the CALLER-provided nets rather than to
-    // architecture-scope nets that happen to share the identifier. Each frame
-    // is a case-insensitive map of {callee-local-name → caller-net}. Callers
-    // push a frame before walking the body and pop it after. Case-insensitive
-    // to match VHDL identifier rules (parallel to <c>_netsByName</c>).
-    private readonly Stack<Dictionary<string, Net>> _scopeStack = new();
-    // Tier 4.3 B1: recursion / self-call guard. Prevents infinite inlining
-    // when a function body references itself. Also caps mutual-recursion by
-    // aborting after the first re-entry per name.
-    private readonly HashSet<string> _activeInlineFns = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>Attempt to enter an inlining context for the given fn name; returns false on re-entry.</summary>
-    public bool BeginInline(string functionName) => _activeInlineFns.Add(functionName);
-
-    /// <summary>Exit an inlining context. Must pair with a successful BeginInline.</summary>
-    public void EndInline(string functionName) => _activeInlineFns.Remove(functionName);
 
     /// <summary>
     /// Name of the entity being synthesized. Stamped onto the final
@@ -44,6 +25,111 @@ internal sealed class SynthesisContext
     /// label the diagram.
     /// </summary>
     public string EntityName { get; }
+
+    // ── v3.2.4 G: the netlist of an IrDesign ─────────────────────────────────────────────
+    // Nets by described object (reference, never by name: two processes' variables `v` are two
+    // objects, S14), and the variables' names qualified by process.
+    private readonly Dictionary<IrSignal, Net> _byObject = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<IrSignal, string> _qualified = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>At most this many cells per design: past it synthesis stops with <see cref="SynthesisBudgetExceeded"/> (S16).</summary>
+    public const int MaxCells = 200_000;
+
+    /// <summary>At most this many iterations of one unrolled loop (S16).</summary>
+    public const int MaxLoopIterations = 65_536;
+
+    /// <summary>The net of <paramref name="s"/>: its name (ports and signals keep the names the waveform viewer maps), its width.</summary>
+    public Net NetOf(IrSignal s)
+    {
+        if (_byObject.TryGetValue(s, out var net)) return net;
+        var origin = s.Kind == IrObjectKind.Port
+            ? s.PortMode switch
+            {
+                IrPortMode.Out or IrPortMode.Buffer => NetOrigin.PortOut,
+                IrPortMode.InOut => NetOrigin.PortInOut,
+                _ => NetOrigin.PortIn,
+            }
+            : NetOrigin.Signal;
+        net = UniqueNet(_qualified.GetValueOrDefault(s, s.Name), SynthWidth.Of(s), origin);
+        _byObject[s] = net;
+        return net;
+    }
+
+    private readonly Dictionary<string, IrSignal> _undescribed = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// An object the IR does not describe (declared where the front-end did not reach, such as a
+    /// generate's own region), known by its name: one shared net, named as written.
+    /// </summary>
+    public IrSignal Undescribed(string name, int width)
+    {
+        if (_undescribed.TryGetValue(name, out var s)) return s;
+        s = new IrSignal { Name = name, Kind = IrObjectKind.Signal, Type = width > 1 ? IrTypeKind.LogicVector : IrTypeKind.Logic, Width = Math.Max(1, width) };
+        _undescribed[name] = s;
+        _byObject[s] = UniqueNetFor(name, Math.Max(1, width));
+        return s;
+    }
+
+    /// <summary>Names a process variable's net <c>process.name</c> (S14: homonymous variables of two processes are two nets).</summary>
+    public void QualifyVariable(IrSignal variable, string process) => _qualified.TryAdd(variable, $"{process}.{variable.Name}");
+
+    /// <summary>A port of the design (its net, and the pin on the netlist's I/O strip).</summary>
+    public void AddPort(IrSignal port)
+    {
+        var net = NetOf(port);
+        _ports.Add(new PortPin(port.Name, port.PortMode switch
+        {
+            IrPortMode.Out or IrPortMode.Buffer => PortDir.Out,
+            IrPortMode.InOut => PortDir.InOut,
+            _ => PortDir.In,
+        }, net.Width, net.Id));
+    }
+
+    /// <summary>The shared net named <paramref name="name"/> (a record field, an object the IR does not describe), created when first asked.</summary>
+    public Net UniqueNetFor(string name, int width) =>
+        GetOrCreateNet(name, width > 1 ? NetKind.Bus : NetKind.Wire, width, NetOrigin.Internal);
+
+    /// <summary>A net named <paramref name="name"/>, or <c>name#k</c> when the name is taken.</summary>
+    public Net UniqueNet(string name, int width, NetOrigin origin, string? sourceLine = null)
+    {
+        string unique = name;
+        for (int k = 2; _netsByName.ContainsKey(unique); k++) unique = $"{name}#{k}";
+        return GetOrCreateNet(unique, width > 1 ? NetKind.Bus : NetKind.Wire, width, origin, sourceLine);
+    }
+
+    /// <summary>
+    /// <c>sel ? d1 : d0</c>, folded: the same value on both inputs, or a constant selector, needs no cell.
+    /// </summary>
+    public Net Mux(Net sel, Net d1, Net d0, string? sourceLine)
+    {
+        if (ReferenceEquals(d1, d0) || d1.Id == d0.Id) return d0;
+        if (sel.Origin == NetOrigin.Constant && sel.ConstValue is { } v)
+        {
+            string bit = v.Trim('\'', '"').ToLowerInvariant();
+            if (bit is "1" or "true") return d1;
+            if (bit is "0" or "false") return d0;
+        }
+        var y = NewInternal(Math.Max(d1.Width, d0.Width), sourceLine);
+        AddCell(CellKind.MUX, [new Pin("S", sel.Id), new Pin("D1", d1.Id), new Pin("D0", d0.Id)], [new Pin("Y", y.Id)], sourceLine);
+        return y;
+    }
+
+    /// <summary>A point to return to when a process cannot be synthesized (it becomes a black box).</summary>
+    public readonly record struct Mark(int Cells, int Nets, int Diagnostics);
+
+    /// <summary>The netlist's size now.</summary>
+    public Mark Checkpoint() => new(_cells.Count, _nets.Count, _diagnostics.Count);
+
+    /// <summary>Drops every cell, net and diagnostic added after <paramref name="mark"/>.</summary>
+    public void Rollback(Mark mark)
+    {
+        var dropped = _nets.Skip(mark.Nets).ToHashSet();
+        foreach (var n in dropped) _netsByName.Remove(n.Name);
+        foreach (var key in _byObject.Where(kv => dropped.Contains(kv.Value)).Select(kv => kv.Key).ToList()) _byObject.Remove(key);
+        _nets.RemoveRange(mark.Nets, _nets.Count - mark.Nets);
+        _cells.RemoveRange(mark.Cells, _cells.Count - mark.Cells);
+        _diagnostics.RemoveRange(mark.Diagnostics, _diagnostics.Count - mark.Diagnostics);
+    }
 
     /// <summary>
     /// Initializes a new builder bound to a specific entity name.
@@ -73,16 +159,9 @@ internal sealed class SynthesisContext
         return net;
     }
 
-    /// <summary>Returns an already-created net by name (case-insensitive), or
-    /// null. Used by the component schematic pass to tie a port-map bit-slice
-    /// like <c>a(0)</c> back to its existing bus net <c>a</c>.</summary>
-    public Net? TryGetNet(string name)
-        => _netsByName.TryGetValue(name, out var n) ? n : null;
-
     /// <summary>
-    /// Allocates a fresh internal net for an intermediate gate output. The
-    /// generated name embeds the source line when available so the Naive
-    /// view can group cells by origin without an extra side-table.
+    /// A new internal net, named <c>_nK</c> (with <c>_L&lt;line&gt;</c> when it belongs to a
+    /// group), so the schematic view can group cells by origin.
     /// </summary>
     public Net NewInternal(int width = 1, string? sourceLine = null)
     {
@@ -100,7 +179,13 @@ internal sealed class SynthesisContext
     public Net Constant(string value, int width = 1, string? sourceLine = null)
     {
         string name = $"const_{value.Replace("'", "").Replace("\"", "")}";
-        if (_netsByName.TryGetValue(name, out var existing))
+        // One net per (value, width): the same text at another width is another constant.
+        if (_netsByName.TryGetValue(name, out var existing) && existing.Width != Math.Max(1, width))
+        {
+            name = $"{name}_w{Math.Max(1, width)}";
+            existing = _netsByName.GetValueOrDefault(name);
+        }
+        if (existing is not null)
             return existing;
         var net = new Net(
             Id: $"net_{_nets.Count}",
@@ -129,6 +214,8 @@ internal sealed class SynthesisContext
     public Cell AddCell(CellKind kind, IReadOnlyList<Pin> inputs, IReadOnlyList<Pin> outputs,
         string? sourceLine = null, IReadOnlyDictionary<string, string>? attrs = null)
     {
+        if (_cells.Count >= MaxCells)
+            throw new SynthesisBudgetExceeded($"more than {MaxCells} cells");
         var cell = new Cell(
             Id: $"c{_cellCounter++}",
             Kind: kind,
@@ -138,97 +225,6 @@ internal sealed class SynthesisContext
             Attrs: attrs);
         _cells.Add(cell);
         return cell;
-    }
-
-    /// <summary>
-    /// Registers an entity port: creates the corresponding net if missing and
-    /// emits a <see cref="PortPin"/> entry for the netlist boundary.
-    /// </summary>
-    /// <param name="port">VHDL port descriptor parsed from the entity declaration.</param>
-    public void AddPort(Variable port)
-    {
-        var origin = port.PortType switch {
-            PortType.IN => NetOrigin.PortIn,
-            PortType.OUT or PortType.BUFFER => NetOrigin.PortOut,
-            PortType.INOUT => NetOrigin.PortInOut,
-            _ => NetOrigin.PortIn,
-        };
-        int width = port.Type == DATATYPES.STD_LOGIC_VECTOR ? Math.Max(1, port.Size) : 1;
-        var kind = width > 1 ? NetKind.Bus : NetKind.Wire;
-        var net = GetOrCreateNet(port.Name, kind, width, origin);
-        _ports.Add(new PortPin(
-            port.Name,
-            port.PortType switch {
-                PortType.IN => PortDir.In,
-                PortType.OUT or PortType.BUFFER => PortDir.Out,
-                PortType.INOUT => PortDir.InOut,
-                _ => PortDir.In,
-            },
-            width,
-            net.Id));
-    }
-
-    /// <summary>
-    /// Records a declared internal signal so it has a stable named net before
-    /// any cell wires it. No-op if the signal name is already known.
-    /// </summary>
-    /// <param name="signal">Signal descriptor parsed from the architecture.</param>
-    public void AddSignal(Variable signal)
-    {
-        int width = signal.Type == DATATYPES.STD_LOGIC_VECTOR ? Math.Max(1, signal.Size) : 1;
-        GetOrCreateNet(signal.Name, width > 1 ? NetKind.Bus : NetKind.Wire, width, NetOrigin.Signal);
-    }
-
-    /// <summary>
-    /// Tier 4.3 B3: push a scope frame whose callee-local names bind to
-    /// caller-provided nets. Used by function/procedure body walkers so
-    /// references to formal parameters (or local variables materialised as
-    /// intermediate nets) resolve to the right wire during body inlining.
-    /// Every push MUST be matched by a <see cref="PopScope"/>.
-    /// </summary>
-    public void PushScope(IDictionary<string, Net> aliases)
-    {
-        var frame = new Dictionary<string, Net>(aliases, StringComparer.OrdinalIgnoreCase);
-        _scopeStack.Push(frame);
-    }
-
-    /// <summary>Pop the top scope frame. No-op if the stack is empty.</summary>
-    public void PopScope()
-    {
-        if (_scopeStack.Count > 0) _scopeStack.Pop();
-    }
-
-    /// <summary>
-    /// Tier 4.3 (2026-07-28): update or insert a callee-local name binding on
-    /// the top scope frame. Used by the function-body walker to record local-
-    /// variable writes as an SSA rename — each write overwrites the previous
-    /// binding, so later reads resolve to the most-recent driver. No-op if the
-    /// scope stack is empty (guards against callers forgetting PushScope).
-    /// </summary>
-    public void SetAlias(string name, Net net)
-    {
-        if (_scopeStack.Count == 0) return;
-        _scopeStack.Peek()[name] = net;
-    }
-
-    /// <summary>
-    /// Walk the scope stack top-down looking for an alias for <paramref name="name"/>.
-    /// Returns true and sets <paramref name="net"/> on hit; false otherwise. Used by
-    /// <c>NetForVariable</c> in body walkers to shadow architecture-scope names
-    /// with caller-provided nets during callee inlining.
-    /// </summary>
-    public bool TryResolveAlias(string name, out Net? net)
-    {
-        foreach (var frame in _scopeStack)
-        {
-            if (frame.TryGetValue(name, out var aliased))
-            {
-                net = aliased;
-                return true;
-            }
-        }
-        net = null;
-        return false;
     }
 
     /// <summary>

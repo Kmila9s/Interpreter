@@ -37,10 +37,10 @@ public sealed class IrInstance
     public string Label => _parsed.InstanceName;
 
     /// <summary>The instantiated unit's name (entity or component), without its library.</summary>
-    public string Unit => _parsed.EntityName;
+    public string Unit => _parsed.EntityName.LastIndexOf('.') is int dot and >= 0 ? _parsed.EntityName[(dot + 1)..] : _parsed.EntityName;
 
     /// <summary>The library named in the instantiation (<c>work</c> by default).</summary>
-    public string Library => _parsed.LibraryName;
+    public string Library => _parsed.EntityName.LastIndexOf('.') is int dot and > 0 ? _parsed.EntityName[..dot] : _parsed.LibraryName;
 
     /// <summary>The architecture named in <c>entity lib.e(arch)</c>, or null.</summary>
     public string? Architecture => _parsed.ArchitectureName;

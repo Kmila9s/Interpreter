@@ -342,6 +342,16 @@ internal sealed class ExpressionCompiler
                     continue;
                 }
 
+                // G125 (v3.2.4): an element of an element (`t(i)(j)`), or a slice whose right bound is
+                // computed (`a(N-1 downto N-W)`, `x(4*i+1 downto 4*i)`): read through the object's
+                // path, its indices evaluated each time (the index-by-index forms below took only a
+                // literal right bound and one selector, leaving the rest unreduced).
+                if (TryParseGeneralSelectors() is { } selected)
+                {
+                    items.Add(selected);
+                    continue;
+                }
+
                 // Check for array/vector element access: var(index). Use
                 // the deferred form so the bit is re-read at expression
                 // evaluation time rather than frozen at parse time.
@@ -1103,6 +1113,49 @@ internal sealed class ExpressionCompiler
     /// with a record field, consumes it and returns its <see cref="Models.FieldRead"/>.
     /// Null (nothing consumed) when there is no field selector.
     /// </summary>
+    /// <summary>
+    /// At an object followed by selectors: when they are chained (<c>t(i)(j)</c>) or a slice whose
+    /// right bound is not one integer literal, consumes them and returns a read of the object's
+    /// path (<see cref="Models.ValuePath"/>); null otherwise (the simpler forms keep their path).
+    /// </summary>
+    private Models.FieldRead? TryParseGeneralSelectors()
+    {
+        int next = _currentSyntetizeIndex + 1;
+        var groups = new List<(int Open, int Close)>();
+        while (next < _data.Length && _data[next] == "(")
+        {
+            int close = MatchingClose(next);
+            if (close < 0) return null;
+            groups.Add((next, close));
+            next = close + 1;
+        }
+        if (groups.Count == 0) return null;
+        bool computedSlice = false;
+        if (groups.Count == 1)
+        {
+            var (open, end) = groups[0];
+            for (int k = open + 1, depth = 0; k < end; k++)
+            {
+                string t = _data[k];
+                if (t == "(") depth++;
+                else if (t == ")") depth--;
+                else if (depth == 0 && (t.Equals("downto", StringComparison.OrdinalIgnoreCase) || t.Equals("to", StringComparison.OrdinalIgnoreCase)))
+                {
+                    // A right bound that is not one integer literal, or a left bound with an attribute
+                    // (`x(x'high - W downto 0)`), is computed.
+                    computedSlice = !(end - k - 1 == 1 && int.TryParse(_data[k + 1], out _))
+                        || _data[(open + 1)..k].Any(t => t.Contains('\''));
+                    break;
+                }
+            }
+            if (!computedSlice) return null;
+        }
+        string text = string.Join(" ", _data[_currentSyntetizeIndex..next]);
+        if (Models.ValuePath.Parse(text, Variables) is not { } path) return null;
+        _currentSyntetizeIndex = next;
+        return new Models.FieldRead(path);
+    }
+
     private Models.FieldRead? TryParseFieldPath()
     {
         var parts = new List<string> { _data[_currentSyntetizeIndex] };

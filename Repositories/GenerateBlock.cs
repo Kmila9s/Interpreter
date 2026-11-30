@@ -339,7 +339,8 @@ public class GenerateBlock : ISControl
     private void UnrollIteration(List<Token> bodyTokens, int iterationValue)
     {
         // Create loop variable
-        Variable loopVar = new(LoopVariableName, iterationValue.ToString(), Constants.DATATYPES.INTEGER);
+        // The generate parameter is a constant in each copy (LRM 11.8): readers may fold it.
+        Variable loopVar = new(LoopVariableName, iterationValue.ToString(), Constants.DATATYPES.INTEGER) { IsConstant = true };
         HashSet<Variable> iterationVariables = [.. _variables, loopVar];
 
         // Create a new token stream from body tokens

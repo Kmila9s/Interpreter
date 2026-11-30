@@ -1,0 +1,374 @@
+using System.Globalization;
+using Interpreter.Ir;
+using Interpreter.Ir.Expressions;
+
+namespace Interpreter.Synthesis;
+
+/// <summary>
+/// What an assignment writes: an object whole, or one of its record fields (<c>".lo"</c>);
+/// elements and slices with constant bounds are inserted into the whole value.
+/// </summary>
+internal sealed record DriveKey(IrSignal Signal, string Part)
+{
+    public static DriveKey Whole(IrSignal s) => new(s, "");
+}
+
+/// <summary>
+/// Synthesizes the statements of a body (v3.2.4 G): the value each object holds after them, as
+/// nets (<see cref="Running"/>), with one merge rule for <c>if</c> and <c>case</c> (multiplexers),
+/// loops unrolled over constant bounds, and calls inlined (<see cref="SubprogramInliner"/>). What it
+/// cannot draw throws <see cref="SynthesisUnsupported"/>; the caller turns the process into a black box.
+/// </summary>
+internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
+{
+    protected readonly SynthesisContext Ctx;
+    protected readonly string? Group;
+    private readonly Dictionary<IrSignal, long> _env = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<IrSubprogram> _inlining;
+
+    /// <summary>The value of each object written so far (absent: its own net).</summary>
+    public Dictionary<DriveKey, Net> Running { get; private set; } = [];
+
+    /// <summary>The objects whose own (previous) value was read before being written: a clocked variable that needs a register.</summary>
+    public HashSet<DriveKey> ReadBeforeWrite { get; } = [];
+
+    /// <summary>The constant parts each object had written (selector → width), for objects never written whole.</summary>
+    public Dictionary<DriveKey, Dictionary<string, int>> Parts { get; } = [];
+
+    /// <summary>The objects written whole somewhere in the body (their register is the whole object).</summary>
+    public HashSet<DriveKey> WrittenWhole { get; } = [];
+
+    /// <summary>The objects last written by a memory write (their register is a memory).</summary>
+    public HashSet<DriveKey> Memories { get; } = [];
+
+    public BodySynthesizer(SynthesisContext ctx, string? group, HashSet<IrSubprogram>? inlining = null)
+    {
+        Ctx = ctx;
+        Group = group;
+        _inlining = inlining ?? new HashSet<IrSubprogram>(ReferenceEqualityComparer.Instance);
+    }
+
+    /// <summary>Synthesizes <paramref name="body"/> in order.</summary>
+    public void Run(IReadOnlyList<IrStatement> body)
+    {
+        foreach (var statement in body) statement.Accept(this);
+    }
+
+    /// <summary>The expressions of a statement at <paramref name="line"/>, read in this body.</summary>
+    public ExprSynthesizer Expressions(int line) => new(Ctx, this, Group, line);
+
+    // ── ISynthFrame ──────────────────────────────────────────────────────────────────────
+
+    public virtual long? ConstantOf(IrSignal s) => _env.TryGetValue(s, out long v) ? v : null;
+
+    public virtual Net? Read(IrSignal s)
+    {
+        if (s.Kind is not (IrObjectKind.Variable or IrObjectKind.Parameter)) return null;
+        var key = DriveKey.Whole(s);
+        if (Running.TryGetValue(key, out var value)) return value;
+        ReadBeforeWrite.Add(key);
+        return null;
+    }
+
+    public virtual (IrNode Node, ExprSynthesizer Caller)? Actual(IrSignal s) => null;
+
+    public virtual Net? Call(IrFunctionCall call, ExprSynthesizer expressions) =>
+        call.Callee is { } callee ? SubprogramInliner.Function(callee, call, expressions, Ctx, Group, _inlining) : null;
+
+    // ── writes ───────────────────────────────────────────────────────────────────────────
+
+    /// <summary>The net an object (or part) is named by: what its register drives, what a read of it before any write gives.</summary>
+    public Net KeyNet(DriveKey key) =>
+        key.Part.Length == 0 ? Ctx.NetOf(key.Signal) : Ctx.UniqueNetFor($"{Ctx.NetOf(key.Signal).Name}{key.Part}", 1);
+
+    /// <summary>The current value of <paramref name="key"/> (its own net when not written yet).</summary>
+    public virtual Net Current(DriveKey key) => Running.TryGetValue(key, out var v) ? v : KeyNet(key);
+
+    /// <summary>Writes <paramref name="value"/> to <paramref name="target"/> (whole, constant part, field or memory word).</summary>
+    public virtual void Write(IrObjectTarget target, Net value, int line)
+    {
+        var signal = target.Signal ?? Ctx.Undescribed(target.Name, value.Width);
+        var expressions = Expressions(line);
+        switch (target.Path)
+        {
+            case IrOpaque:
+            case IrRef:
+                WrittenWhole.Add(DriveKey.Whole(signal));
+                Running[DriveKey.Whole(signal)] = value;
+                Memories.Remove(DriveKey.Whole(signal));
+                return;
+            case IrField field when field.Source is IrRef:
+                Running[new DriveKey(signal, "." + field.Field)] = value;
+                return;
+            case IrIndex or IrSlice or IrField when StaticPath(target.Path, expressions) is { } selectors:
+                Insert(signal, selectors, value);
+                return;
+            case IrIndex or IrSlice or IrField when FirstRuntimeIndex(target.Path, expressions) is { } index:
+            {
+                // A word (or bit, or a field of a word) chosen while running: a memory write over the whole object.
+                var whole = DriveKey.Whole(signal);
+                var memIn = Current(whole);
+                var sel = expressions.Of(index);
+                var memOut = Ctx.NewInternal(memIn.Width, Group);
+                var attrs = new Dictionary<string, string>
+                {
+                    ["Element"] = Math.Max(1, signal.ElementWidth).ToString(CultureInfo.InvariantCulture),
+                    ["Source"] = signal.Name,
+                };
+                if (signal.Length > 0) attrs["N"] = signal.Length.ToString(CultureInfo.InvariantCulture);
+                if (signal.Kind == IrObjectKind.Variable) attrs["IsVariable"] = "true";
+                if (target.Path is not IrIndex { Source: IrRef }) attrs["Path"] = target.Name + " " + Describe(target.Path);
+                Ctx.AddCell(CellKind.RAM_WRITE, [new Pin("MemIn", memIn.Id), new Pin("Sel", sel.Id), new Pin("Din", value.Id)],
+                    [new Pin("MemOut", memOut.Id)], Group, attrs);
+                Running[whole] = memOut;
+                WrittenWhole.Add(whole);
+                if (signal.ElementWidth > 0) Memories.Add(whole);
+                return;
+            }
+            default:
+                throw new SynthesisUnsupported(line, $"assignment to '{target.Name}'", "a target whose selectors synthesis does not draw");
+        }
+    }
+
+    /// <summary>
+    /// A write of the constant part <paramref name="high"/>..<paramref name="low"/> (an element, a
+    /// slice) puts those bits into the object's whole value: one register per object, not one per part.
+    /// </summary>
+    private void Insert(IrSignal signal, string selectors, Net part)
+    {
+        var whole = DriveKey.Whole(signal);
+        var before = Current(whole);
+        var after = Ctx.NewInternal(before.Width, Group);
+        Ctx.AddCell(CellKind.BUF, [new Pin("A", before.Id), new Pin("B", part.Id)], [new Pin("Y", after.Id)], Group,
+            new Dictionary<string, string> { ["Op"] = "insert", ["Range"] = selectors });
+        Running[whole] = after;
+        if (!Parts.TryGetValue(whole, out var parts)) Parts[whole] = parts = [];
+        parts[selectors] = part.Width;
+    }
+
+    /// <summary>
+    /// What a register (or a combinational driver) of <paramref name="key"/> drives: the whole
+    /// object, or — when the body only wrote some of its constant parts — each of those parts
+    /// (several processes may drive different parts of one signal), with its value cut from
+    /// <paramref name="value"/>.
+    /// </summary>
+    public IEnumerable<(Net Q, Net D)> Drivers(DriveKey key, Net value)
+    {
+        if (WrittenWhole.Contains(key) || !Parts.TryGetValue(key, out var parts))
+        {
+            yield return (KeyNet(key), value);
+            yield break;
+        }
+        foreach (var (selectors, width) in parts)
+        {
+            string name = selectors.Contains('(') || selectors.Contains('.') || selectors.Contains(':')
+                ? $"{Ctx.NetOf(key.Signal).Name}({selectors})"
+                : Models.VectorIndexing.PartName(Ctx.NetOf(key.Signal).Name, int.Parse(selectors, CultureInfo.InvariantCulture));
+            var q = Ctx.UniqueNetFor(name, width);
+            var d = Ctx.NewInternal(width, Group);
+            Ctx.AddCell(CellKind.BUF, [new Pin("A", value.Id)], [new Pin("Y", d.Id)], Group,
+                new Dictionary<string, string> { ["Op"] = "slice", ["Range"] = selectors });
+            yield return (q, d);
+        }
+    }
+
+    /// <summary>The first index of a target path (from the object outwards) that is read while running, or null.</summary>
+    private static IrNode? FirstRuntimeIndex(IrNode path, ExprSynthesizer expressions)
+    {
+        IrNode? first = null;
+        for (var node = path; node is not IrRef; )
+        {
+            switch (node)
+            {
+                case IrIndex i: if (expressions.Fold(i.Index) is null) first = i.Index; node = i.Source; break;
+                case IrSlice sl: node = sl.Source; break;
+                case IrField f: node = f.Source; break;
+                default: return null;
+            }
+        }
+        return first;
+    }
+
+    /// <summary>A target path's selectors as text, for the memory write's <c>Path</c> attribute.</summary>
+    private static string Describe(IrNode path) => path switch
+    {
+        IrIndex i => $"{Describe(i.Source)}({(i.Index is IrRef r ? r.Name : i.Index is IrConst c ? c.Text : "…")})",
+        IrSlice sl => $"{Describe(sl.Source)}(…)",
+        IrField f => $"{Describe(f.Source)}.{f.Field}",
+        _ => "",
+    };
+
+    /// <summary>
+    /// The selectors of a target path whose indices are all constant here, as text (<c>3</c>,
+    /// <c>7:4</c>, <c>(2)(1)</c>, <c>(2).lo</c>); null when one is read while running.
+    /// </summary>
+    private static string? StaticPath(IrNode path, ExprSynthesizer expressions)
+    {
+        var parts = new List<string>();
+        for (var node = path; node is not IrRef; )
+        {
+            switch (node)
+            {
+                case IrIndex i when expressions.Fold(i.Index) is long k: parts.Add($"{k}"); node = i.Source; break;
+                case IrSlice sl when expressions.Fold(sl.Left) is long l && expressions.Fold(sl.Right) is long r: parts.Add($"{Math.Max(l, r)}:{Math.Min(l, r)}"); node = sl.Source; break;
+                case IrField f: parts.Add("." + f.Field); node = f.Source; break;
+                default: return null;
+            }
+        }
+        parts.Reverse();
+        return parts.Count == 1 && parts[0][0] != '.' ? parts[0] : string.Concat(parts.Select(p => p[0] == '.' ? p : $"({p})"));
+    }
+
+    // ── statements ───────────────────────────────────────────────────────────────────────
+
+    public bool Visit(IrAssign statement)
+    {
+        if (statement.Target is not IrObjectTarget target)
+        {
+            Ctx.AddDiagnostic("Unsupported", $"{Synthesizer.AggregateTargetNote} (line {statement.SourceLine})", Group);
+            return true;
+        }
+        var value = AssignSynthesizer.Value(statement, Expressions(statement.SourceLine), Current(KeyOf(target, statement.SourceLine)));
+        Write(target, value, statement.SourceLine);
+        return true;
+    }
+
+    /// <summary>The key a target writes (its whole object for a memory word chosen while running).</summary>
+    internal DriveKey KeyOf(IrObjectTarget target, int line)
+    {
+        var signal = target.Signal ?? Ctx.Undescribed(target.Name, 1);
+        var expressions = Expressions(line);
+        return target.Path switch
+        {
+            IrField f when f.Source is IrRef => new DriveKey(signal, "." + f.Field),
+            _ => DriveKey.Whole(signal),
+        };
+    }
+
+    public bool Visit(IrIf statement)
+    {
+        var conditions = new List<Net>();
+        var branches = new List<Dictionary<DriveKey, Net>>();
+        Dictionary<DriveKey, Net>? otherwise = null;
+        foreach (var branch in statement.Branches)
+        {
+            if (!branch.IsElse)
+                conditions.Add(Expressions(branch.ConditionLine).Of(branch.Condition!.Root));
+            var walked = Walk(branch.Body);
+            if (branch.IsElse) otherwise = walked;
+            else branches.Add(walked);
+        }
+        Merge(conditions, branches, otherwise);
+        return true;
+    }
+
+    public bool Visit(IrCase statement)
+    {
+        var expressions = Expressions(statement.SourceLine);
+        var selector = expressions.Of(statement.Selector);
+        var conditions = new List<Net>();
+        var branches = new List<Dictionary<DriveKey, Net>>();
+        Dictionary<DriveKey, Net>? otherwise = null;
+        foreach (var alternative in statement.Alternatives)
+        {
+            var walked = Walk(alternative.Body);
+            if (alternative.IsOthers) { otherwise = walked; continue; }
+            conditions.Add(ChoiceMatcher.Match(selector, alternative.Choices, statement.Matching, expressions));
+            branches.Add(walked);
+        }
+        Merge(conditions, branches, otherwise);
+        return true;
+    }
+
+    /// <summary>Runs <paramref name="body"/> on a copy of the current values and returns the values after it.</summary>
+    public Dictionary<DriveKey, Net> Walk(IReadOnlyList<IrStatement> body)
+    {
+        var saved = Running;
+        Running = new Dictionary<DriveKey, Net>(saved);
+        try
+        {
+            Run(body);
+            return Running;
+        }
+        finally { Running = saved; }
+    }
+
+    /// <summary>
+    /// The one merge rule of <c>if</c> and <c>case</c>: each object a branch changes takes
+    /// <c>cond1 ? v1 : cond2 ? v2 : … : otherwise</c> (otherwise: the else branch, or the value
+    /// before the statement).
+    /// </summary>
+    public void Merge(IReadOnlyList<Net> conditions, IReadOnlyList<Dictionary<DriveKey, Net>> branches, Dictionary<DriveKey, Net>? otherwise)
+    {
+        var touched = new List<DriveKey>();
+        void Touch(Dictionary<DriveKey, Net> walked)
+        {
+            foreach (var (k, v) in walked)
+                if ((!Running.TryGetValue(k, out var before) || !ReferenceEquals(before, v)) && !touched.Contains(k)) touched.Add(k);
+        }
+        foreach (var b in branches) Touch(b);
+        if (otherwise is not null) Touch(otherwise);
+
+        foreach (var key in touched)
+        {
+            var before = Current(key);
+            var chain = otherwise?.GetValueOrDefault(key) ?? before;
+            for (int i = branches.Count - 1; i >= 0; i--)
+                chain = Ctx.Mux(conditions[i], branches[i].GetValueOrDefault(key) ?? before, chain, Group);
+            Running[key] = chain;
+        }
+    }
+
+    public bool Visit(IrLoop statement)
+    {
+        if (statement.Kind != IrLoopKind.For || statement.Parameter is not { } parameter)
+            throw new SynthesisUnsupported(statement.SourceLine, statement.Kind == IrLoopKind.While ? "while loop" : "loop",
+                "only for loops with constant bounds are unrolled");
+        var expressions = Expressions(statement.SourceLine);
+        if (expressions.Fold(statement.First!) is not long first || expressions.Fold(statement.Last!) is not long last)
+            throw new SynthesisUnsupported(statement.SourceLine, $"loop '{statement.Text}'",
+                $"its bounds are not constant (they read objects while running); unrolling needs constant bounds");
+        long count = statement.Ascending ? last - first + 1 : first - last + 1;
+        if (count > SynthesisContext.MaxLoopIterations)
+            throw new SynthesisBudgetExceeded($"the loop at line {statement.SourceLine} would unroll {count} iterations (more than {SynthesisContext.MaxLoopIterations})");
+        bool had = _env.TryGetValue(parameter, out long saved);
+        try
+        {
+            for (long i = first; statement.Ascending ? i <= last : i >= last; i += statement.Ascending ? 1 : -1)
+            {
+                _env[parameter] = i;
+                Run(statement.Body);
+            }
+        }
+        finally
+        {
+            if (had) _env[parameter] = saved;
+            else _env.Remove(parameter);
+        }
+        return true;
+    }
+
+    public virtual bool Visit(IrWait statement) =>
+        throw new SynthesisUnsupported(statement.SourceLine, $"'{statement.Text}'",
+            "a wait inside the body; only one clock-edge wait at the start or end of a process is a register");
+
+    public bool Visit(IrCall statement)
+    {
+        if (statement.Callee is not { } callee)
+            throw new SynthesisUnsupported(statement.SourceLine, $"call of '{statement.Name}'", "the procedure's body is not available");
+        SubprogramInliner.Procedure(callee, statement, this, Ctx, Group, _inlining);
+        return true;
+    }
+
+    public bool Visit(IrAction statement) => statement.Kind switch
+    {
+        IrActionKind.Null or IrActionKind.Report or IrActionKind.Assert => true, // no hardware
+        _ => throw new SynthesisUnsupported(statement.SourceLine, $"'{statement.Text}'", "simulation-only statement (textio, end of simulation)"),
+    };
+
+    public virtual bool Visit(IrReturn statement) =>
+        throw new SynthesisUnsupported(statement.SourceLine, "return", "a return outside a function being inlined");
+
+    public bool Visit(IrLoopControl statement) =>
+        throw new SynthesisUnsupported(statement.SourceLine, $"'{statement.Text}'", "exit/next are not unrolled yet");
+}

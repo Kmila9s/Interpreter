@@ -73,13 +73,6 @@ public class FunctionDefinition
     public bool HasBody => Body.Count > 0;
 
     /// <summary>
-    /// The body as one line of text (its tokens joined by spaces), for the synthesis inliner
-    /// that renames formals in the text. Temporary: synthesis reads the IR from v3.2.4 G on.
-    /// </summary>
-    public string BodyText => string.Join(" ", Body.Select(t => t.Value));
-
-
-    /// <summary>
     /// Gets or sets the local variable declarations for the function.
     /// </summary>
     public List<Variable> LocalVariables { get; set; } = new();
@@ -90,13 +83,6 @@ public class FunctionDefinition
     /// its own <see cref="Activation"/>.
     /// </summary>
     public Dictionary<string, SubprogramBody> Bodies { get; } = new();
-
-    /// <summary>
-    /// Synthesis only: the procedure's body inlined for a call signature — key (procedure
-    /// name, joined actuals) — by <c>Synthesis.ProcedureInliner</c> (formals renamed to the
-    /// actuals). Simulation never inlines; it runs <see cref="Bodies"/>. Null until first used.
-    /// </summary>
-    public Dictionary<(string, string), List<object>>? BoundBodyCache { get; set; }
 
     /// <summary>
     /// Gets or sets the package this function belongs to.

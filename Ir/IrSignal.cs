@@ -102,6 +102,9 @@ public sealed class IrSignal
     /// <summary>The literals of an enumeration (<see cref="IrTypeKind.Enum"/>), or null.</summary>
     public IReadOnlyList<string>? EnumLiterals { get; init; }
 
+    /// <summary>The values an integer subtype allows (<c>natural</c>, <c>range 0 to 15</c>): low and high; null for anything else.</summary>
+    public (long Low, long High)? ValueRange { get; init; }
+
     /// <summary>Width of one element of an array (<see cref="IrTypeKind.Array"/>): a memory word; 0 otherwise.</summary>
     public int ElementWidth { get; init; }
 

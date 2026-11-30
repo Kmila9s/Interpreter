@@ -80,8 +80,9 @@ public sealed class IrAssign(IAssignment assignment) : IrStatement
             };
             if (destination is not null) return ObjectTarget(destination, scope);
             if (aggregate is not null) return new IrAggregateTarget([.. aggregate.Elements.Select(e => ObjectTarget(e, scope))]);
-            throw new InvalidOperationException(
-                $"internal: the assignment \"{text}\" (line {SourceLine}) has no resolved target (the parser rejects an undeclared target)");
+            // A target the parser could not resolve here (an object declared in a generate's own region):
+            // described by its text; readers that need the object say so.
+            return new IrObjectTarget(null, TargetText, new IrOpaque(TargetText, $"the target of \"{text}\" (line {SourceLine}) is not resolved to a declared object"));
         }
     }
 

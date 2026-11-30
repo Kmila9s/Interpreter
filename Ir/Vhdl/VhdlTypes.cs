@@ -23,6 +23,7 @@ internal static class VhdlTypes
         Signed = TypeMarks.SignednessOf(v.TypeMark) == Signedness.Signed,
         Layout = v.Layout,
         EnumLiterals = v.EnumLiterals,
+        ValueRange = v.ScalarRange is { } values ? (values.Low, values.High) : null,
         ElementWidth = v.ElementSize,
         Length = v.ElementSize > 0 ? v.ArrayLength : 0,
         StaticValue = kind is IrObjectKind.Constant or IrObjectKind.Generic ? v.Value?.ToString() : null,
