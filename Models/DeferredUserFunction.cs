@@ -89,9 +89,12 @@ public class DeferredUserFunction
         }
         _args = [.. ParameterAssociation.Bind(_definition.Parameters, argExpressions, functionName, line)
             .Select(a => a is null ? null : ExpressionCompiler.Compile(a, variables))];
-        // Compiled now when the formals' shapes are fixed; a body that does not compile fails when called.
+        // Compiled now when the formals' shapes are fixed (else per call shape, and checked now with the
+        // declared formals): a body that does not compile, or a function that waits, is an analysis error (v3.2.4 E).
         if (!_definition.Parameters.Any(p => p.IsUnconstrained))
-            _body = SubprogramBody.TryFor(_definition, i => _definition.Parameters[i].CreateVariable(), variables);
+            _body = SubprogramBody.For(_definition, i => _definition.Parameters[i].CreateVariable(), variables);
+        else
+            SubprogramBody.ForAnalysis(_definition, variables);
     }
 
     /// <summary>The body for formals shaped by these actuals (unconstrained formals), compiled per shape.</summary>

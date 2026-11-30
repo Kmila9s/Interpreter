@@ -46,6 +46,9 @@ public sealed class IrCall(ProcedureCallStatement call) : IrStatement
         }
     }
 
+    /// <summary>True when the procedure waits, directly or through the procedures it calls (LRM wait rules, v3.2.4 E).</summary>
+    public bool MayWait => VhdlWaitRules.FirstWait([this]) is not null;
+
     /// <inheritdoc />
     public override string Text => Call.Arguments.Count == 0 ? Name : $"{Name}({string.Join(", ", Call.Arguments)})";
 

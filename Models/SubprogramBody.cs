@@ -59,13 +59,38 @@ public sealed class SubprogramBody
         string shapeKey = key.ToString();
         if (definition.Bodies.TryGetValue(shapeKey, out var body)) return body;
 
-        Parser.Services.ParseProfile.RecordCompile();
         var formals = new Variable[parameters.Count];
         for (int i = 0; i < formals.Length; i++) formals[i] = shaped[i] ?? formal(i);
+        return Compile(definition, formals, outer,
+            b => definition.Bodies[shapeKey] = b, () => definition.Bodies.Remove(shapeKey));
+    }
+
+    /// <summary>
+    /// A body of <paramref name="definition"/> to check at analysis (v3.2.4 E): one already
+    /// compiled for a call, else one compiled now with the declared formals and kept apart
+    /// (<see cref="FunctionDefinition.AnalysisBody"/>), never run. Its compile errors and its
+    /// wait rules are the design's errors, as in GHDL, whether the subprogram is called or not.
+    /// </summary>
+    internal static SubprogramBody ForAnalysis(FunctionDefinition definition, HashSet<Variable> outer)
+    {
+        if (definition.Bodies.Values.FirstOrDefault() is { } compiled) return compiled;
+        if (definition.AnalysisBody is { } checkedBody) return checkedBody;
+        var formals = definition.Parameters.Select(p => p.CreateVariable()).ToArray();
+        return Compile(definition, formals, outer, b => definition.AnalysisBody = b, () => definition.AnalysisBody = null);
+    }
+
+    /// <summary>
+    /// Reads and lowers the body for <paramref name="formals"/>, registered (through
+    /// <paramref name="register"/>) before its statements are read so a recursive call finds it,
+    /// and unregistered when it is not a body (a syntax error, or a function that waits: R2).
+    /// </summary>
+    private static SubprogramBody Compile(FunctionDefinition definition, Variable[] formals, HashSet<Variable> outer,
+        Action<SubprogramBody> register, Action unregister)
+    {
+        Parser.Services.ParseProfile.RecordCompile();
         var locals = definition.LocalVariables.Select(Writable).ToArray();
-        body = new SubprogramBody(definition, formals, locals);
-        // Registered before its statements are read: a recursive call in them finds it.
-        definition.Bodies[shapeKey] = body;
+        var body = new SubprogramBody(definition, formals, locals);
+        register(body);
 
         HashSet<Variable> scope = [.. formals, .. locals];
         scope.UnionWith(outer); // the formals and locals hide outer objects of the same name
@@ -73,31 +98,24 @@ public sealed class SubprogramBody
         {
             // The tokens as read, with their lines: the statements cite the lines the user wrote.
             body.Tasks = ParseStatements(new TokenStream([.. definition.Body]), scope);
+            body.Statements = Ir.Vhdl.VhdlStatementLowering.Lower(body.Tasks);
+            // R2 (LRM 4.2): a function must not wait, directly or through a procedure it calls.
+            if (definition.IsFunction && Ir.Vhdl.VhdlWaitRules.FirstWait(body.Statements) is { } site)
+                throw Ir.Vhdl.VhdlWaitRules.FunctionWaits(definition.Name, site);
         }
         catch (ParserException e) when (definition.SourceFile is { } file && e.File is null)
         {
-            definition.Bodies.Remove(shapeKey); // not a body: the next call reports the error again
+            unregister(); // not a body: the next call reports the error again
             throw e.Relocated(file, e.Line); // a body of another file: its lines are that file's
         }
         catch
         {
-            definition.Bodies.Remove(shapeKey); // not a body: the next call reports the error again
+            unregister(); // not a body: the next call reports the error again
             throw;
         }
-        body.Statements = Ir.Vhdl.VhdlStatementLowering.Lower(body.Tasks);
         body.Loops = [.. Ir.IrWalk.Descendants(body.Statements).OfType<Ir.IrLoop>().Select(l => l.Range?.LoopVar).OfType<Variable>()];
         body.SlotArray = [.. formals, .. locals, .. body.Loops];
         return body;
-    }
-
-    /// <summary>
-    /// <see cref="For"/>, or null when the body does not compile: the call compiles it again
-    /// when it runs and reports the error then, as before v3.2.2.
-    /// </summary>
-    internal static SubprogramBody? TryFor(FunctionDefinition definition, Func<int, Variable> formal, HashSet<Variable> outer)
-    {
-        try { return For(definition, formal, outer); }
-        catch (Exception e) when (e is not SimulationRuntimeException) { return null; }
     }
 
     /// <summary>The statements of a subprogram body read from <paramref name="streamer"/> against <paramref name="scope"/>.</summary>

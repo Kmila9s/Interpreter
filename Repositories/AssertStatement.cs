@@ -90,7 +90,8 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
             _streamer.MoveNext();
         }
         ConditionString = cond.ToString().Trim();
-        if (ConditionString.Length > 0) _condition = ExpressionCompiler.TryCompile(ConditionString, _variables, _line);
+        // A condition that does not compile is an analysis error, as in GHDL (v3.2.4 E).
+        if (ConditionString.Length > 0) _condition = ExpressionCompiler.Compile(ConditionString, _variables, _line);
 
         // Optional `report <expr>`.
         if (_streamer.Current?.Value?.ToLowerInvariant() == "report")

@@ -49,15 +49,6 @@ internal sealed class ExpressionCompiler
     public static IrExpr Compile(string text, HashSet<Variable> scope, int sourceLine = 0) =>
         new ExpressionCompiler(text, scope, sourceLine).Compile();
 
-    /// <summary>
-    /// <see cref="Compile(string, HashSet{Variable}, int)"/>, or null when the text does not compile:
-    /// for statements that keep reporting such an error when they run, as before v3.2.2.
-    /// </summary>
-    public static IrExpr? TryCompile(string text, HashSet<Variable> scope, int sourceLine = 0)
-    {
-        try { return Compile(text, scope, sourceLine); }
-        catch (Exception e) when (e is not SimulationRuntimeException) { return null; }
-    }
 
     /// <summary>The compiled expression.</summary>
     public IrExpr Compile()

@@ -90,25 +90,47 @@ public static class VhdlDesignAdapter
         };
     }
 
+    /// <summary>The signals read by the actuals of <paramref name="call"/>'s <c>in</c> and <c>inout</c> formals (LRM 11.4).</summary>
+    private static IEnumerable<Variable> InputSignals(ProcedureCallStatement call)
+    {
+        var formals = call.Definition!.Parameters;
+        var texts = new List<string>();
+        for (int i = 0; i < formals.Count && i < call.BoundActuals.Length; i++)
+            if (formals[i].Mode != Models.ParameterMode.Out && call.BoundActuals[i] is { } actual) texts.Add(actual);
+        return ImplicitSensitivity.SignalsIn(texts, call.Scope);
+    }
+
     /// <summary>The concurrent unit <paramref name="task"/> (a process or a concurrent statement).</summary>
     private static IrProcess ProcessOf(object task, HashSet<Variable> objects,
         Func<IEnumerable<Variable>, List<IrSignal>> named, Func<Variable, IrObjectKind, IrSignal> lower)
     {
         switch (task)
         {
+            case Process { IsEquivalent: true, Tasks: [ProcedureCallStatement call], FirstWait: not null } p:
+                // G120 (LRM 11.4): a concurrent call of a procedure that waits is a process without a
+                // sensitivity list: the call, then `wait on` the signals of its in/inout actuals.
+                return new IrProcess
+                {
+                    Label = p.Label,
+                    SourceLine = p.SourceLine,
+                    Origin = IrProcessOrigin.Equivalent,
+                    SensitivityKind = IrSensitivityKind.Wait,
+                    Body = [.. p.Statements, new IrWait(WaitForStatement.On(InputSignals(call), call.SourceLine)) { SourceLine = call.SourceLine }],
+                };
             case Process p:
+                bool waits = p.FirstWait is not null;
                 return new IrProcess
                 {
                     Label = p.Label,
                     SourceLine = p.SourceLine,
                     Origin = p.IsEquivalent ? IrProcessOrigin.Equivalent : IrProcessOrigin.Written,
-                    SensitivityKind = p.HasWait ? IrSensitivityKind.Wait
+                    SensitivityKind = waits ? IrSensitivityKind.Wait
                         : p.SensitiveToAll ? IrSensitivityKind.All
                         : p.IsEquivalent ? IrSensitivityKind.Implicit
                         : IrSensitivityKind.Explicit,
-                    Sensitivity = p.HasWait ? [] : named(p.SensitiveList),
+                    Sensitivity = waits ? [] : named(p.SensitiveList),
                     Variables = [.. p.Variables.Select(v => lower(v, v.IsConstant ? IrObjectKind.Constant : IrObjectKind.Variable))],
-                    Body = VhdlStatementLowering.Lower(p.Tasks),
+                    Body = p.Statements,
                 };
             case IConcurrentStatement statement:
                 var reads = ImplicitSensitivity.OfStatement(statement, objects);

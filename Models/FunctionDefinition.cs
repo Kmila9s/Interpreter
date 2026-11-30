@@ -106,6 +106,13 @@ public class FunctionDefinition
     /// <summary>True for a function, false for a procedure (v3.2.4: was <c>IsPure</c>, which meant the same).</summary>
     public bool IsFunction { get; set; } = true;
 
+    /// <summary>
+    /// The body compiled with the declared formals to check it at analysis (v3.2.4 E): wait rules
+    /// and compile errors of a body whose formals take their shape from each call, or that is
+    /// never called. Never run (a run uses <see cref="Bodies"/>).
+    /// </summary>
+    internal SubprogramBody? AnalysisBody { get; set; }
+
 
     /// <summary>
     /// Creates a unique signature for the function (for overload resolution).

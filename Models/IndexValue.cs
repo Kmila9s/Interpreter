@@ -30,7 +30,8 @@ public sealed class IndexValue
         Source = source;
         Expression = expression;
         Scope = scope;
-        if (expression is not null && scope is not null) _expression = Services.ExpressionCompiler.TryCompile(expression, scope);
+        // An index expression that does not compile is an analysis error, as in GHDL (v3.2.4 E).
+        if (expression is not null && scope is not null) _expression = Services.ExpressionCompiler.Compile(expression, scope);
     }
 
     /// <summary>A fixed index.</summary>
