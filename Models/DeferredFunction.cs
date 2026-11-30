@@ -128,7 +128,7 @@ public class DeferredFunction
             }
             case DeferredUserFunction call:
             {
-                var value = Packed(call.Evaluate(), out var f);
+                var value = call.EvaluateValue(out var f);
                 return new(value, f, null, null, true);
             }
             case DeferredIndex index:

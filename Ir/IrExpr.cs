@@ -212,13 +212,18 @@ public sealed class IrExpr
                     value = call.EvaluateValue(out f);
                     values = t_values!; forms = t_forms!;   // its expression arguments are evaluated on this stack
                 }
+                else if (item is Models.DeferredUserFunction userCall)
+                {
+                    t_top = sp;
+                    value = userCall.EvaluateValue(out f);
+                    values = t_values!; forms = t_forms!;   // its body evaluates expressions on this stack
+                }
                 else
                 {
                     t_top = sp;
                     var result = item switch
                     {
                         Models.DeferredAttribute da => da.Evaluate(),
-                        Models.DeferredUserFunction du => du.Evaluate(),
                         Models.IDeferredOperand deferred => deferred.Evaluate(),
                         _ => throw new InvalidOperationException(
                             $"internal: the expression \"{Text}\" (line {SourceLine}) holds an item the evaluator does not read ({item?.GetType().Name ?? "null"})"),

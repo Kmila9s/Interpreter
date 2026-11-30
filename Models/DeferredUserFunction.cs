@@ -108,6 +108,59 @@ public class DeferredUserFunction
     /// </summary>
     public Variable Evaluate()
     {
+        var resultVar = new Variable(_resultName, Run() ?? "0", ResultType);
+        if (ReturnTypeSize > 0) resultVar.Size = ReturnTypeSize;
+        resultVar.PortType = PortType.OUT;
+        resultVar.TypeMark = ResultTypeMark;
+        return resultVar;
+    }
+
+    /// <summary>
+    /// The current result packed, and its form — what <see cref="Evaluate"/> returns, without the
+    /// result object (v3.2.5 C5; the actuals still go through objects until activations bind slots, D9).
+    /// </summary>
+    internal Ir.IrValue EvaluateValue(out Ir.Values.OperandForm form)
+    {
+        var (stored, size) = FitReturn(Run() ?? "0");
+        var boxed = Ir.Values.BoxedShapes.Of(stored);
+        form = _lastForm is { } l && l.Size == size && l.Boxed == boxed
+            ? l
+            : (_lastForm = new Ir.Values.OperandForm(ResultType, ResultTypeMark, size, false, _resultName, null, boxed));
+        return Ir.IrValues.Of(stored, form.Kind);
+    }
+
+    private Ir.Values.OperandForm? _lastForm;
+
+    /// <summary>
+    /// The returned value as the result object stores it: the value setter of the return type,
+    /// then — for a declared return width — Variable's Size rule (a vector of another length is
+    /// truncated keeping the right or padded with 'U'; plan v325CD point 11, to «Pendientes»: GHDL
+    /// rejects a return of the wrong length instead).
+    /// </summary>
+    private (object Value, int Size) FitReturn(object rv)
+    {
+        object stored = Ir.Values.ValueSetter.As(rv, ResultType) ?? new object();
+        if (ReturnTypeSize <= 0) return (stored, 0);
+        return ResultType == DATATYPES.STD_LOGIC_VECTOR && stored is string bits
+            ? Ir.Values.ValueSetter.Sized(bits, ReturnTypeSize)
+            : (stored, ReturnTypeSize);
+    }
+
+    private DATATYPES ResultType => ReturnType == DATATYPES.UNKNOWN ? DATATYPES.STD_LOGIC_VECTOR : ReturnType;
+
+    private string? ResultTypeMark
+    {
+        get
+        {
+            _returnTypeMark ??= (Services.FunctionRegistry.Instance.Get(FunctionName)
+                ?? Services.PackageRegistry.Instance.GetFunction(FunctionName))?.ReturnTypeMark ?? string.Empty;
+            return _returnTypeMark.Length == 0 ? null : _returnTypeMark;
+        }
+    }
+
+    // Copy-in of the actuals, the body in a fresh activation, and its return value ("0" without a definition).
+    private object? Run()
+    {
         object? rv = "0";
         if (_definition is not null)
         {
@@ -126,19 +179,6 @@ public class DeferredUserFunction
             for (int i = 0; i < cells.Length; i++) cells[i] = Activation.CopyIn(body, i, values[i]);
             rv = Services.Execution.Executor.RunFunction(new Activation(body, cells, [], []), _line);
         }
-
-        var resultType = ReturnType == DATATYPES.UNKNOWN
-            ? DATATYPES.STD_LOGIC_VECTOR
-            : ReturnType;
-        var resultVar = new Variable(
-            _resultName,
-            rv ?? "0",
-            resultType);
-        if (ReturnTypeSize > 0) resultVar.Size = ReturnTypeSize;
-        resultVar.PortType = PortType.OUT;
-        resultVar.TypeMark = _returnTypeMark ??= (Services.FunctionRegistry.Instance.Get(FunctionName)
-            ?? Services.PackageRegistry.Instance.GetFunction(FunctionName))?.ReturnTypeMark ?? string.Empty;
-        if (resultVar.TypeMark.Length == 0) resultVar.TypeMark = null;
-        return resultVar;
+        return rv;
     }
 }
