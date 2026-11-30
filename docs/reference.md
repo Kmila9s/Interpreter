@@ -185,7 +185,7 @@ Models
 ├── DeferredIndex           - Deferred array/vector index resolution
 ├── DynamicIndex            - Run-time-computed index into an array/vector
 ├── SimTime                 - The engine's one time key: (Fs, Delta), ordered; Settled(fs) (v3.2.3)
-├── SimulationEndException  - The design asked the simulation to end (std.env.stop, severity failure)
+├── SimulationEnd           - The design ended the run (std.env.stop/finish, severity failure): Failed, Message, Line, AtFs, Error (v3.2.4; a result, not an exception)
 ├── SimulationConfig        - IrDesign + DurationFs + clocks + stimuli (input to SimulationRunner)
 ├── ClockConfig             - Auto-toggling clock spec (IrSignal port + HalfPeriodFs + initial state)
 ├── StimulusEvent           - "set port (or Part of it, an IrPath) to Value at AtFs" stimulus record

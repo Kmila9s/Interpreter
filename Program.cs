@@ -367,6 +367,14 @@ class Program
                 {
                     Console.Write($"\rCycle {cycle + 1}/{cycles}");
                 }
+
+                // The design ended the run (std.env.stop/finish, severity failure).
+                if (engine.EndRequest is { } end)
+                {
+                    Console.WriteLine();
+                    Console.WriteLine(end.Error ?? $"{end.Message} at {Interpreter.Models.PhysicalTime.Readable(end.AtFs)}");
+                    break;
+                }
             }
             Console.WriteLine();
 

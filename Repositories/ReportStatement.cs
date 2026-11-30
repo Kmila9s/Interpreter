@@ -65,6 +65,7 @@ public sealed class ReportStatement : ISControl, ISimpleStatement
     {
         if (_streamer == null) return;
 
+        _line = _streamer.Current?.SourceLine ?? 0;
         _streamer.Expect(Constants.TYPE.KEYWORDS); // consume 'report'
 
         // String literals are single tokens (G56), so a `;` or `severity`
@@ -101,19 +102,22 @@ public sealed class ReportStatement : ISControl, ISimpleStatement
     // The message, compiled once when the statement is read (v3.2.2).
     private ReportMessage? _message;
 
+    // 1-based line of the `report` keyword (the end of a `severity failure` cites it).
+    private int _line;
+
     /// <summary>
     /// Fires the report to <see cref="ReportBus"/>. Best-effort renders the
     /// captured tokens: string literals lose their quotes, bare identifiers
     /// that resolve to a variable with a printable value get substituted,
     /// everything else round-trips as source text.
     /// </summary>
-    public void Run()
+    public SimulationEnd? Run()
     {
         var rendered = _message?.Render() ?? string.Empty;
         if (string.IsNullOrEmpty(rendered)) rendered = RawExpression;
         ReportBus.Instance.Emit(rendered);
         // `severity failure` ends the simulation with an error, as in GHDL.
-        if (Severity == "failure") throw new SimulationEndException(true, rendered);
+        return Severity == "failure" ? SimulationEnd.Failure(rendered, _line) : null;
     }
 
 }

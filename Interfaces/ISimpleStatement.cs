@@ -1,12 +1,14 @@
+using Interpreter.Models;
+
 namespace Interpreter.Interfaces;
 
 /// <summary>
 /// A sequential statement that runs to completion in one step and leaves the flow of
-/// control alone (<c>null</c>, <c>report</c>, <c>assert</c>, a textio call, <c>std.env.stop</c>
-/// — which ends the run): the IR wraps it as one action (v3.2.3).
+/// control alone (<c>null</c>, <c>report</c>, <c>assert</c>, a textio call, <c>std.env.stop</c>):
+/// the IR wraps it as one action (v3.2.3).
 /// </summary>
 public interface ISimpleStatement
 {
-    /// <summary>Runs the statement.</summary>
-    void Run();
+    /// <summary>Runs the statement; returns the end of the simulation it asks for (<c>std.env.stop</c>, <c>severity failure</c>), else null.</summary>
+    SimulationEnd? Run();
 }

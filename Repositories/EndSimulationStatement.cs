@@ -17,6 +17,5 @@ public sealed class EndSimulationStatement(string procedure) : ISControl, ISimpl
     public void Syntetize() { }
 
     /// <inheritdoc/>
-    public void Run() =>
-        throw new SimulationEndException(false, Procedure == "stop" ? "simulation stopped" : "simulation finished");
+    public SimulationEnd? Run() => SimulationEnd.Stop(Procedure);
 }

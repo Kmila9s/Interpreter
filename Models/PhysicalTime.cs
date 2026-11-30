@@ -46,6 +46,18 @@ public static class PhysicalTime
         return false;
     }
 
+    /// <summary>
+    /// <paramref name="fs"/> in the largest unit that holds it exactly (<c>4 ns</c>,
+    /// <c>500 ps</c>, <c>3 fs</c>; <c>0 fs</c>): the instant in a message for the user.
+    /// </summary>
+    public static string Readable(ulong fs)
+    {
+        foreach (var (unit, scale) in UnitFs.OrderByDescending(u => u.Value))
+            if (fs != 0 && fs % (ulong)scale == 0)
+                return $"{(fs / (ulong)scale).ToString(CultureInfo.InvariantCulture)} {unit}";
+        return $"{fs.ToString(CultureInfo.InvariantCulture)} fs";
+    }
+
     /// <summary><c>time'image</c>: GHDL prints the value in its primary unit (<c>15000000 fs</c>).</summary>
     public static string Image(long fs) => $"{fs.ToString(CultureInfo.InvariantCulture)} fs";
 

@@ -192,9 +192,11 @@ public class DeltaCycleEngine : IDisposable
             foreach (var process in list)
             {
                 if (process.IsTerminated || seen?.Contains(process) == true) continue;
-                // A wait inside a procedure reads its formals: its calls' cells first.
-                process.Executor.Reinstate();
-                if (!process.ConditionWait!.EvaluateCondition()) continue;
+                if (!process.Executor.ConditionHolds(process.ConditionWait!))
+                {
+                    if (EndedBy(process.Executor)) return false; // a function in the condition ended the run
+                    continue;
+                }
                 (seen ??= []).Add(process);
                 (toWake ??= []).Add(process);
             }
@@ -441,25 +443,36 @@ public class DeltaCycleEngine : IDisposable
     /// (<c>std.env.stop</c>/<c>finish</c>, <c>severity failure</c>); null while it runs on.
     /// The runners stop at this instant when it is set.
     /// </summary>
-    public SimulationEndException? EndRequest { get; private set; }
+    public SimulationEnd? EndRequest { get; private set; }
 
     /// <summary>
-    /// Runs simulation for one time step (all delta cycles until stable). A request
-    /// from the design to end the simulation stops the step and sets <see cref="EndRequest"/>.
+    /// The run of <paramref name="x"/> ended the simulation: records it as <see cref="EndRequest"/>
+    /// (stamped with the current instant) and answers true. Every caller then returns at once —
+    /// no further process runs and the current delta is not committed, as GHDL does.
     /// </summary>
-    public async Task RunTimeStepAsync()
+    private bool EndedBy(Executor x)
     {
-        try { await RunTimeStepCoreAsync(); }
-        catch (SimulationEndException end) { EndRequest = end; }
+        if (x.Ended is not { } end) return false;
+        EndRequest = end with { AtFs = _nowFs };
+        // GHDL dumps an instant once all its delta cycles are done; the run ends before that,
+        // so nothing of this instant is ever dumped (G123) — at 0 fs not even the initial
+        // values. Its samples leave the history too.
+        _signalHistory.DropInstant(_nowFs);
+        return true;
     }
 
-    /// <summary>One time step: wake-ups, then delta cycles until stable.</summary>
-    private async Task RunTimeStepCoreAsync()
+    /// <summary>
+    /// Runs simulation for one time step (all delta cycles until stable). A request from the
+    /// design to end the simulation stops the step there and sets <see cref="EndRequest"/>;
+    /// after it, a time step does nothing.
+    /// </summary>
+    public async Task RunTimeStepAsync()
     {
         if (!_isInitialized)
         {
             throw new InvalidOperationException("DeltaCycleEngine must be initialized before running");
         }
+        if (EndRequest is not null) return;
 
         await PauseGateAsync();
         _currentDelta = 0;
@@ -480,6 +493,7 @@ public class DeltaCycleEngine : IDisposable
         // signal writes enter SignalScheduler and propagate through the delta
         // cycles below just like any other write.
         DrainReadyProcessWakes();
+        if (EndRequest is not null) return;
 
         if (_nowFs == 0 && _currentDelta == 0)
         {
@@ -492,6 +506,7 @@ public class DeltaCycleEngine : IDisposable
             // them; a process blocked in `wait on`/`wait until` on an input also wakes.
             Wake(changedSignals);
             if (WakeConditionBlockedProcesses(changedSignals)) DrainReadyProcessWakes();
+            if (EndRequest is not null) return;
         }
 
         // Run delta cycles until stable
@@ -500,6 +515,7 @@ public class DeltaCycleEngine : IDisposable
         do
         {
             hasMoreWork = await RunDeltaCycleAsync();
+            if (EndRequest is not null) return;
             _currentDelta++;
 
             // Safety check for infinite loops
@@ -580,7 +596,7 @@ public class DeltaCycleEngine : IDisposable
                 break;
 
             unit.Triggered = false;
-            RunSensitive(unit);
+            if (RunSensitive(unit)) return false;
         }
 
         // Commit the delta (drivers, resolution, history, attributes, events).
@@ -598,7 +614,9 @@ public class DeltaCycleEngine : IDisposable
         // queued at the current instant; drain them now so their signal writes
         // enter SignalScheduler and get applied on the NEXT delta cycle.
         WakeConditionBlockedProcesses(changedSignals);
+        if (EndRequest is not null) return false;
         DrainReadyProcessWakes();
+        if (EndRequest is not null) return false;
 
         // More deltas while anything changed, is due, is woken or waits for the next delta.
         return changedSignals.Count > 0
@@ -648,15 +666,17 @@ public class DeltaCycleEngine : IDisposable
     /// <summary>
     /// Runs a sensitivity-driven unit's body to its end: a process with a sensitivity
     /// list cannot wait (LRM 11.3), so a <c>wait</c> it reaches — in a procedure it calls —
-    /// is an error, as in GHDL.
+    /// is an error, as in GHDL. True when it ended the simulation.
     /// </summary>
-    private void RunSensitive(ProcessState unit)
+    private bool RunSensitive(ProcessState unit)
     {
         using var owner = _signalScheduler.OwnedBy(unit);
         unit.Executor.Start(unit.Unit.Body);
-        if (unit.Executor.Run() == RunOutcome.Suspended)
+        var outcome = unit.Executor.Run();
+        if (outcome == RunOutcome.Suspended)
             throw new SimulationRuntimeException(
                 "a process with a sensitivity list cannot contain a wait statement", unit.Executor.SuspendedOn!.SourceLine);
+        return outcome == RunOutcome.Ended && EndedBy(unit.Executor);
     }
 
     /// <summary>
@@ -670,9 +690,11 @@ public class DeltaCycleEngine : IDisposable
         if (process.Executor.IsIdle) process.Executor.Start(process.Unit.Body);
         while (true)
         {
-            if (process.Executor.Run() == RunOutcome.Suspended)
+            var outcome = process.Executor.Run();
+            if (outcome == RunOutcome.Ended) { EndedBy(process.Executor); return; }
+            if (outcome == RunOutcome.Suspended)
             {
-                YieldOnWait(process, process.Executor.SuspendedOn!);
+                YieldOnWait(process, process.Executor.SuspendedOn!, process.Executor.SuspendedDelayFs);
                 return;
             }
             if (!process.YieldedSinceStart)
@@ -690,7 +712,7 @@ public class DeltaCycleEngine : IDisposable
     /// condition-blocked, schedules a timed wake (the next delta for a zero delay),
     /// or marks it terminal, based on the wait's shape.
     /// </summary>
-    private void YieldOnWait(ProcessState process, WaitForStatement waitStmt)
+    private void YieldOnWait(ProcessState process, WaitForStatement waitStmt, long delayFs)
     {
         process.YieldedSinceStart = true;
         if (!waitStmt.IsCondition && !waitStmt.IsTimed)
@@ -707,7 +729,6 @@ public class DeltaCycleEngine : IDisposable
         }
         if (waitStmt.IsTimed)
         {
-            long delayFs = waitStmt.CurrentDelayFs();
             if (delayFs <= 0)
             {
                 // Zero: the next delta cycle of this instant, not a later instant (G116).
@@ -754,6 +775,7 @@ public class DeltaCycleEngine : IDisposable
                 if (process.IsTerminated) continue;
                 CancelPendingWait(process);
                 RunWaitDriven(process);
+                if (EndRequest is not null) return; // the rest of the list stays dequeued, as before
             }
         }
     }
@@ -851,6 +873,7 @@ public class DeltaCycleEngine : IDisposable
         _deltaWakes.Clear();
         _deposited.Clear();
         _commits = 0;
+        EndRequest = null;
         _isRunning = true;
 
         _signalScheduler.Clear();

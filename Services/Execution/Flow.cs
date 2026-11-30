@@ -15,6 +15,8 @@ internal enum FlowKind : byte
     NextIteration,
     /// <summary><c>return</c>: end the innermost subprogram call.</summary>
     Return,
+    /// <summary>End the simulation (<c>std.env.stop</c>, <c>severity failure</c>): the value is the <see cref="Models.SimulationEnd"/>.</summary>
+    End,
 }
 
 /// <summary>
@@ -38,4 +40,7 @@ internal readonly record struct Flow(FlowKind Kind, string? Label = null, object
 
     /// <summary>End the call, with a function's result.</summary>
     public static Flow Return(object? value) => new(FlowKind.Return, Value: value);
+
+    /// <summary>End the simulation.</summary>
+    public static Flow End(Models.SimulationEnd end) => new(FlowKind.End, Value: end);
 }

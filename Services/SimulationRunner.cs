@@ -84,9 +84,16 @@ public class SimulationRunner : IDisposable
     /// </summary>
     private static string? SealRun(DeltaCycleEngine engine, Ir.IrDesign design, ulong durationFs, ulong? endFs)
     {
+        // Each object's value held up to the last instant. After an end it is the last value
+        // recorded — the instant of the end is not dumped (G123) — and an object with none
+        // left (an end at 0 fs) stays without samples, as in GHDL's dump.
         var at = new SimTime(endFs ?? durationFs, 0);
-        foreach (var signal in design.Objects) engine.History.RecordChange(signal, at, engine.Read(signal)!);
-        return engine.EndRequest is { Failed: true } failure ? $"severity failure: {failure.Message}" : null;
+        foreach (var signal in design.Objects)
+        {
+            if (endFs is null) engine.History.RecordChange(signal, at, engine.Read(signal)!);
+            else if (engine.History.LastValue(signal) is { } last) engine.History.RecordChange(signal, at, last);
+        }
+        return engine.EndRequest?.Error;
     }
 
     /// <summary>Runs the simulation described by <paramref name="config"/> to completion.</summary>

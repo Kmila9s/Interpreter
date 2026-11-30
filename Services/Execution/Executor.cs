@@ -11,6 +11,8 @@ internal enum RunOutcome
     Completed,
     /// <summary>A <c>wait</c> suspended it (<see cref="Executor.SuspendedOn"/>); its frames stay for the resume.</summary>
     Suspended,
+    /// <summary>A statement ended the simulation (<see cref="Executor.Ended"/>); its frames were unwound.</summary>
+    Ended,
 }
 
 /// <summary>
@@ -45,6 +47,16 @@ internal sealed class Executor
 
     /// <summary>True when no frame is left: a process body ended (or never started).</summary>
     public bool IsIdle => _frames.Count == 0;
+
+    /// <summary>
+    /// The timeout of the <c>wait</c> the last <see cref="Run"/> suspended on, in fs (0 when it
+    /// has none): evaluated when the <c>wait</c> runs (LRM 10.2), inside the run, so a function
+    /// in it that ends the simulation ends the run like any other statement.
+    /// </summary>
+    public long SuspendedDelayFs { get; private set; }
+
+    /// <summary>The end of the simulation a statement asked for (the last run's outcome was <see cref="RunOutcome.Ended"/>).</summary>
+    public SimulationEnd? Ended { get; private set; }
 
     /// <summary>The <c>wait</c> the last <see cref="Run"/> suspended on.</summary>
     public WaitForStatement? SuspendedOn { get; private set; }
@@ -106,8 +118,24 @@ internal sealed class Executor
         }
         if (t_depth > saved) Reinstate();
         try { return Loop(); }
+        catch (FunctionEndedRun e) { Unwind(); Ended = e.End; return RunOutcome.Ended; }
         catch { Unwind(); throw; }
         finally { t_depth = saved; }
+    }
+
+    /// <summary>
+    /// Whether the condition of <paramref name="wait"/> (the one this process is blocked on)
+    /// holds now, with the suspended calls' cells in place. A function in it that ends the
+    /// simulation leaves <see cref="Ended"/> set and answers false.
+    /// </summary>
+    public bool ConditionHolds(WaitForStatement wait)
+    {
+        try
+        {
+            Reinstate(); // a wait inside a procedure reads its formals: its calls' cells first
+            return wait.EvaluateCondition();
+        }
+        catch (FunctionEndedRun e) { Ended = e.End; return false; }
     }
 
     /// <summary>
@@ -122,7 +150,9 @@ internal sealed class Executor
         try
         {
             x.PushCall(activation, line);
-            if (x.Loop() == RunOutcome.Suspended)
+            var outcome = x.Loop();
+            if (outcome == RunOutcome.Ended) throw new FunctionEndedRun(x.Ended!);
+            if (outcome == RunOutcome.Suspended)
                 throw new SimulationRuntimeException(
                     $"a function cannot wait (\"{activation.Body.Definition.Name}\")", x.SuspendedOn!.SourceLine);
             return x._returned;
@@ -147,7 +177,12 @@ internal sealed class Executor
             {
                 case FlowKind.Suspend:
                     SuspendedOn = flow.Wait;
+                    SuspendedDelayFs = flow.Wait!.IsTimed ? flow.Wait.CurrentDelayFs() : 0;
                     return RunOutcome.Suspended;
+                case FlowKind.End:
+                    Ended = (SimulationEnd)flow.Value!;
+                    Unwind();
+                    return RunOutcome.Ended;
                 case FlowKind.Exit:
                     Targeted(flow.Label);
                     _frames.Pop(); // the loop itself
