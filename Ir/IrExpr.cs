@@ -140,15 +140,7 @@ public sealed class IrExpr
                 variables.Push(nested.EvaluateResult());
             }
             else if(item is Operator op){
-                // Only treat as unary NOT if it's actually a logic operation with NOT precedence
-                // v0.13.0 Fix: Added type check to prevent ** (power) operator from being treated as NOT
-                // Issue: PrecedencesArithOperators.UNARY has value 0, same as PrecedencesLogicOperators.NOT
-                // Without type check, (int)PrecedencesArithOperators.UNARY == (int)PrecedencesLogicOperators.NOT
-                bool isUnaryNot = op.OperatorType == Constants.OperatorType.LOGIC_OPERATION &&
-                                  op.Precedence is Models.PrecedencesLogicOperators &&
-                                  (Models.PrecedencesLogicOperators)op.Precedence == Models.PrecedencesLogicOperators.NOT;
-
-                if(isUnaryNot){
+                if(op.IsUnary){
                     var value = variables.Pop();
                     variables.Push(Shaped(new("Temp", op.Execute(value), value.Type), value.TypeMark));
                 } else {
