@@ -50,6 +50,12 @@ public class FunctionDefinition
     public string? ReturnTypeMark { get; set; }
 
     /// <summary>
+    /// Why the body could not be read, once it was found broken (rule 26, v3.2.5 I): the design
+    /// still runs and every call reads its type's unknown value (<see cref="Models.BrokenCall"/>).
+    /// </summary>
+    internal Parser.Models.ParserException? Broken { get; set; }
+
+    /// <summary>
     /// Gets or sets the return type size (for vectors).
     /// </summary>
     public int ReturnTypeSize { get; set; } = 0;

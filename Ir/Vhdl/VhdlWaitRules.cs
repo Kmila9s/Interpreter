@@ -70,24 +70,30 @@ public static class VhdlWaitRules
         $"wait at line {site.Wait.SourceLine}{(site.WaitFile is { } file ? $" in {Path.GetFileName(file)}" : "")}";
 
     /// <summary>R1: a process with a sensitivity list that reaches a wait (LRM 11.3), with GHDL's location.</summary>
-    internal static ParserException SensitizedProcessWaits(WaitSite site) =>
+    internal static WaitRuleException SensitizedProcessWaits(WaitSite site) =>
         site.Through.Count == 0
-            ? new ParserException(
+            ? new WaitRuleException(
                 "wait statement not allowed in a process with a sensitivity list (LRM 11.3): remove the sensitivity list or the wait",
                 site.At.SourceLine, 0)
-            : new ParserException(
+            : new WaitRuleException(
                 $"a process with a sensitivity list cannot contain a wait statement, but calls \"{site.Through[0].Name}\", which has (indirectly) a wait statement ({WaitLocation(site)}); remove the sensitivity list or move the wait out of the procedure",
                 site.At.SourceLine, 0);
 
     /// <summary>R2: a function body that reaches a wait (LRM 4.2), at GHDL's location.</summary>
-    internal static ParserException FunctionWaits(string function, WaitSite site) =>
+    internal static WaitRuleException FunctionWaits(string function, WaitSite site) =>
         site.Through.Count == 0
-            ? new ParserException(
+            ? new WaitRuleException(
                 $"wait statement not allowed in a function subprogram (\"{function}\"): a function cannot wait; move the wait to a procedure or to the calling process",
                 site.At.SourceLine, 0)
-            : new ParserException(
+            : new WaitRuleException(
                 $"a function cannot wait: function \"{function}\" calls \"{site.Through[0].Name}\", which has (indirectly) a wait statement ({WaitLocation(site)})",
                 site.At.SourceLine, 0);
+
+    /// <summary>
+    /// A wait where the LRM forbids it (R1, R2): a rule with a clear intent, kept apart from text
+    /// that cannot be read so rule 26 can decide how to run it (v3.2.5 I).
+    /// </summary>
+    internal sealed class WaitRuleException(string message, int line, int column) : ParserException(message, line, column);
 
     /// <summary>
     /// R3 (v3.2.4 E): each written process of <paramref name="entities"/> with neither a

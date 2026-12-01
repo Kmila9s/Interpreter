@@ -89,9 +89,9 @@ public sealed class SkipDiagnosticLog
     /// what GHDL says, <paramref name="executedAs"/> how Kmila runs it; <paramref name="broken"/>
     /// when the text has no meaning at all and that part reads 'U'.
     /// </summary>
-    public void AddConformance(string code, string subject, string ghdl, string executedAs, int line, bool broken = false) =>
+    public void AddConformance(string code, string subject, string ghdl, string executedAs, int line, bool broken = false, string? file = null) =>
         Add(broken ? SkipSeverity.Broken : SkipSeverity.NonConforming, code, subject,
-            $"{ghdl} (GHDL rejects this); Kmila {executedAs}", line);
+            $"{ghdl} (GHDL rejects this); Kmila {executedAs}", line, file);
 
     /// <summary>Convenience for Warning severity (logic actually lost).</summary>
     public void AddWarning(string code, string subject, string message, int line = 0, string? file = null)

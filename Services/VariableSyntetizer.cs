@@ -24,12 +24,18 @@ public class VariableSyntetizer : ISControl
     private readonly List<FunctionDefinition> _regionBodies = [];
 
     /// <summary>
-    /// Checks the subprogram bodies of the region just read (v3.2.4 E): their compile errors and R2
-    /// are analysis errors, as in GHDL, whether they are called or not.
+    /// Checks the subprogram bodies of the region just read (v3.2.4 E), called or not. A body that
+    /// cannot be read no longer stops the design (rule 26, v3.2.5 I): it is reported once at its
+    /// own line and every call of it reads its unknown value (<see cref="BrokenCall"/>).
     /// </summary>
     private void CheckRegionBodies()
     {
-        foreach (var definition in _regionBodies) SubprogramBody.ForAnalysis(definition, [.. _comparator, .. Variables]);
+        foreach (var definition in _regionBodies)
+        {
+            try { SubprogramBody.ForAnalysis(definition, [.. _comparator, .. Variables]); }
+            // A wait rule (R1/R2) is not unreadable text: it still stops the design (to be run per rule 26, sub-stage I4).
+            catch (ParserException e) when (e is not Ir.Vhdl.VhdlWaitRules.WaitRuleException) { BrokenCall.Report(definition, e); }
+        }
         _regionBodies.Clear();
     }
 

@@ -954,9 +954,10 @@ internal sealed class ExpressionCompiler
         // wrapper that re-evaluates on every Operation.Execute. Falls back
         // to the legacy "0" stub Variable when the function is unknown or
         // has no body (keeps black-box / IEEE stubs working as before).
+        FunctionDefinition? def = null;
         try
         {
-            var def = PackageRegistry.Instance.GetFunction(functionName);
+            def = PackageRegistry.Instance.GetFunction(functionName);
             if (def is { HasBody: true })
             {
                 var deferred = new Models.DeferredUserFunction(
@@ -968,6 +969,12 @@ internal sealed class ExpressionCompiler
                     SourceLine);
                 return (true, deferred);
             }
+        }
+        catch (Parser.Models.ParserException e) when (def is { HasBody: true } && e is not Ir.Vhdl.VhdlWaitRules.WaitRuleException)
+        {
+            // Rule 26: a body that cannot be read does not stop the design; this call reads its
+            // type's unknown value and the error is reported once, where the body breaks.
+            return (true, Models.BrokenCall.Of(def, e));
         }
         catch (Exception e)
         {
