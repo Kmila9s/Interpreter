@@ -7,13 +7,13 @@ namespace Interpreter.Services;
 /// <summary>
 /// G110 (v3.2.5): which of the functions declared with one name a call means — the one whose
 /// parameter types match the static types of the actuals, as GHDL resolves an overloaded name
-/// (LRM 12.5). A name declared once is that function; no match or more than one is an analysis
-/// error that lists the candidates.
+/// (LRM 12.5). A name declared once is that function. No match, or more than one, is what GHDL
+/// rejects; by rule 26 Kmila still runs the call with the last declared candidate of the call's
+/// arity and says so (an error for the strict validator).
 /// </summary>
 internal static class OverloadResolution
 {
     /// <summary>The function <paramref name="name"/> called with <paramref name="actuals"/> means; null when it is not declared.</summary>
-    /// <exception cref="ParserException">No overload takes the actuals, or more than one does.</exception>
     public static FunctionDefinition? Resolve(string name, IReadOnlyList<string> actuals, HashSet<Variable> scope, int line)
     {
         var candidates = PackageRegistry.Instance.Overloads(name);
@@ -23,15 +23,14 @@ internal static class OverloadResolution
         var matches = candidates.Where(c => Accepts(c, kinds)).ToList();
         if (matches.Count == 1) return matches[0];
         string call = $"{name}({string.Join(", ", kinds.Select(Show))})";
-        string list = string.Join("; ", candidates.Select(c => c.GetSignature()));
-        throw new OverloadException(matches.Count == 0
-            ? $"no function \"{name}\" takes the actuals of {call}; declared: {list}"
-            : $"the call {call} is ambiguous: {string.Join("; ", matches.Select(c => c.GetSignature()))}", line, 0, name);
+        var pool = matches.Count > 1 ? matches : candidates.Where(c => c.Parameters.Count == kinds.Count).ToList();
+        var chosen = (pool.Count > 0 ? pool : candidates)[^1];
+        string list = string.Join("; ", (matches.Count > 1 ? matches : candidates).Select(c => c.GetSignature()));
+        SkipDiagnosticLog.Instance.AddConformance("GHDL-OVERLOAD", name,
+            matches.Count == 0 ? $"no overloaded function found matching \"{name}\" for {call}" : $"can't resolve overload for {call}",
+            $"runs {chosen.GetSignature()} (declared: {list})", line);
+        return chosen;
     }
-
-    /// <summary>An overloaded name no declaration (or more than one) matches: the design's analysis error.</summary>
-    internal sealed class OverloadException(string message, int line, int column, string context)
-        : ParserException(message, line, column, context);
 
     private enum Kind { Unknown, Integer, Real, Vector, Logic, Boolean, Text }
 

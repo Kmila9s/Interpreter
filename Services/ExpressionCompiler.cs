@@ -969,9 +969,8 @@ internal sealed class ExpressionCompiler
                 return (true, deferred);
             }
         }
-        catch (Exception e) when (e is not OverloadResolution.OverloadException)
+        catch (Exception e)
         {
-            // No overload taking the actuals is the design's analysis error and propagates (G110).
             // Best effort: on a registry error the call falls through to the stub below so the rest
             // of the expression still compiles; the log says which function and why.
             SkipDiagnosticLog.Instance.AddWarning("VHD-CALL-UNRESOLVED", functionName,
