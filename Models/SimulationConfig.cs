@@ -37,6 +37,14 @@ public class SimulationConfig
     public InitialValuePolicy InitialValues { get; init; } = InitialValuePolicy.Lrm;
 
     /// <summary>
+    /// Run with GHDL's run-time checks for forms the standard rejects (rule 26): the bench and the
+    /// GHDL oracles set it to compare with GHDL; the App and <c>kmila sim</c> run permissive
+    /// (e.g. a vector of another width is aligned to the right, with a notice, instead of
+    /// «bound check failure»).
+    /// </summary>
+    public bool Strict { get; set; }
+
+    /// <summary>
     /// The file the design was read from, as its messages name it (<c>tb.vhdl:20:@5ns:(report note): …</c>);
     /// when null, <c>&lt;design&gt;.vhdl</c>.
     /// </summary>

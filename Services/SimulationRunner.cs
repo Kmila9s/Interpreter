@@ -94,6 +94,7 @@ public class SimulationRunner : IDisposable
             throw new InvalidOperationException("Simulation is already running.");
 
         _isRunning = true;
+        RunRules.Strict = config.Strict;
         Error = null;
         Failure = null;
         _isPaused = false;
