@@ -1219,6 +1219,16 @@ internal sealed class ExpressionCompiler
             : _shape;
         bool othersOnly = _data[open + 1].Equals("others", StringComparison.OrdinalIgnoreCase)
                           && !inner.Contains(',');
+        // Rule 26: `v = (others => '0')` — GHDL rejects an `others` aggregate whose type only the
+        // other operand of a comparison or logical operator gives; Kmila runs it with that width.
+        if (othersOnly && items.Count >= 2 && items[^1] is Operator op && SameLengthOperands(op.OperatorName)
+            && items[^2] is Variable { Type: Constants.DATATYPES.STD_LOGIC_VECTOR, Size: > 0, Layout: null, ElementSize: <= 1 } plain)
+        {
+            shape = plain;
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-OTHERS-CONTEXT", "others",
+                "'others' choice not allowed for an aggregate in this context",
+                $"gives the aggregate ({inner}) the width of '{plain.Name}' ({plain.Size} bits)", SourceLine);
+        }
         // With a known width the aggregate yields the bits itself (G85, G87); only an
         // unknown width keeps the `(others=>X)` marker, expanded at the write.
         if (othersOnly && shape?.Layout == null && shape is not { Size: > 0 })
@@ -1227,6 +1237,10 @@ internal sealed class ExpressionCompiler
         _currentSyntetizeIndex = close + 1;
         return Models.Aggregate.Parse(inner, shape, Variables);
     }
+
+    // The operators whose vector operands have one length: comparisons and the logical operators.
+    private static bool SameLengthOperands(string op) => op.ToLowerInvariant() is
+        "=" or "/=" or "<" or "<=" or ">" or ">=" or "?=" or "?/=" or "and" or "or" or "xor" or "nand" or "nor" or "xnor";
 
     private (bool success, Models.DeferredIndex? deferred) ParseIndexedAccessDeferred(Variable variable)
     {

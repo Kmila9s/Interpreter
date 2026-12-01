@@ -8,7 +8,11 @@ public enum SkipSeverity
     /// <summary>Construct was registered as a placeholder; no synth effect.</summary>
     Info,
     /// <summary>Construct was dropped entirely; logic may be missing from netlist.</summary>
-    Warning
+    Warning,
+    /// <summary>GHDL rejects the construct; Kmila executes it with its natural meaning (rule 26, v3.2.5 I).</summary>
+    NonConforming,
+    /// <summary>Text with no possible meaning; the rest runs and this part reads 'U' (rule 26, v3.2.5 I).</summary>
+    Broken
 }
 
 /// <summary>
@@ -31,7 +35,13 @@ public sealed record SkipDiagnostic(SkipSeverity Severity, string Code, string S
     /// </summary>
     public Parser.Models.Diagnostic ToDiagnostic() => new()
     {
-        Severity = Severity == SkipSeverity.Warning ? Parser.Models.DiagnosticSeverity.Warning : Parser.Models.DiagnosticSeverity.Info,
+        Severity = Severity switch
+        {
+            SkipSeverity.Broken => Parser.Models.DiagnosticSeverity.Error,
+            SkipSeverity.Warning or SkipSeverity.NonConforming => Parser.Models.DiagnosticSeverity.Warning,
+            _ => Parser.Models.DiagnosticSeverity.Info,
+        },
+        GhdlRejects = Severity is SkipSeverity.NonConforming or SkipSeverity.Broken,
         Code = Code,
         Line = Math.Max(1, Line),
         StartColumn = 1,
@@ -73,6 +83,15 @@ public sealed class SkipDiagnosticLog
     /// <summary>Convenience for the very common Info severity.</summary>
     public void AddInfo(string code, string subject, string message, int line = 0, string? file = null)
         => Add(SkipSeverity.Info, code, subject, message, line, file);
+
+    /// <summary>
+    /// Records a form GHDL rejects that Kmila executes anyway (rule 26): <paramref name="ghdl"/> is
+    /// what GHDL says, <paramref name="executedAs"/> how Kmila runs it; <paramref name="broken"/>
+    /// when the text has no meaning at all and that part reads 'U'.
+    /// </summary>
+    public void AddConformance(string code, string subject, string ghdl, string executedAs, int line, bool broken = false) =>
+        Add(broken ? SkipSeverity.Broken : SkipSeverity.NonConforming, code, subject,
+            $"{ghdl} (GHDL rejects this); Kmila {executedAs}", line);
 
     /// <summary>Convenience for Warning severity (logic actually lost).</summary>
     public void AddWarning(string code, string subject, string message, int line = 0, string? file = null)

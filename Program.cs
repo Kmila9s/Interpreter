@@ -220,7 +220,7 @@ class Program
                     {
                         foreach (var d in diags)
                         {
-                            string sev = d.Severity == SkipSeverity.Warning ? "WARN" : "INFO";
+                            string sev = d.Severity switch { SkipSeverity.Warning => "WARN", SkipSeverity.NonConforming => "GHDL-REJECTS", SkipSeverity.Broken => "BROKEN", _ => "INFO" };
                             string subj = string.IsNullOrEmpty(d.Subject) ? "" : $" [{d.Subject}]";
                             string at = d.Line > 0 ? $" line {d.Line}:" : "";
                             Console.WriteLine($"    [{sev} {d.Code}]{subj}{at} {d.Message}");
