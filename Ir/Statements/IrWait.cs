@@ -44,5 +44,7 @@ public sealed class IrWait(WaitForStatement wait) : IrStatement
 
     internal override IEnumerable<IrNode> Nodes() => Until is { } until ? [until] : [];
 
-    internal override Flow Execute(Executor x) => Flow.Suspend(Wait);
+    // A function evaluates in one instant (no scheduler): a wait reached in it does nothing (rule 26, R2);
+    // analysis reports it as what GHDL rejects.
+    internal override Flow Execute(Executor x) => x.Scheduler is null ? Flow.Next : Flow.Suspend(Wait);
 }

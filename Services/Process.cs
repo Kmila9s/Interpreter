@@ -62,6 +62,9 @@ public partial class Process : ISControl
     /// <summary>Written with a sensitivity list (<c>process (…)</c>, also <c>process (all)</c>).</summary>
     private bool _hasSensitivityList;
 
+    /// <summary>True when the process was written with a sensitivity list (<c>process (a, b)</c>, <c>process (all)</c>).</summary>
+    internal bool HasSensitivityList => _hasSensitivityList;
+
     /// <summary>True for the equivalent process of a concurrent statement (assertion, procedure call).</summary>
     public bool IsEquivalent { get; private set; }
 
@@ -143,8 +146,11 @@ public partial class Process : ISControl
         SyntetizeBehaviour(cancellationToken);
         Describe();
         // R1 (LRM 11.3, G118): a process with a sensitivity list cannot wait, nor call a procedure that does.
+        // Rule 26: it runs — suspending at its wait, and at its end waiting for its list — and says so.
         if (_hasSensitivityList && FirstWait is { } site)
-            throw Ir.Vhdl.VhdlWaitRules.SensitizedProcessWaits(site);
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-WAIT-SENSITIVITY", "wait",
+                Ir.Vhdl.VhdlWaitRules.SensitizedProcessWaits(site).Reason,
+                "suspends the process at that wait and, at the end of the process, waits for its sensitivity list", site.At.SourceLine);
         progress.ReportPhase(1f, $"Process complete ({Tasks.Count} tasks)", ProcessingPhase.ParsingProcess);
     }
 

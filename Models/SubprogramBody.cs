@@ -112,9 +112,12 @@ public sealed class SubprogramBody
             // The tokens as read, with their lines: the statements cite the lines the user wrote.
             body.Tasks = ParseStatements(new TokenStream([.. definition.Body]), scope, ReturnShapeOf(definition));
             body.Statements = Ir.Vhdl.VhdlStatementLowering.Lower(body.Tasks);
-            // R2 (LRM 4.2): a function must not wait, directly or through a procedure it calls.
+            // R2 (LRM 4.2): a function must not wait, directly or through a procedure it calls. Rule 26:
+            // it runs, the wait doing nothing (a function evaluates in one instant), and says so.
             if (definition.IsFunction && Ir.Vhdl.VhdlWaitRules.FirstWait(body.Statements) is { } site)
-                throw Ir.Vhdl.VhdlWaitRules.FunctionWaits(definition.Name, site);
+                SkipDiagnosticLog.Instance.AddConformance("GHDL-WAIT-IN-FUNCTION", "wait",
+                    Ir.Vhdl.VhdlWaitRules.FunctionWaits(definition.Name, site).Reason,
+                    "evaluates the function in one instant: the wait does nothing", site.At.SourceLine, file: definition.SourceFile);
         }
         catch (ParserException e) when (definition.SourceFile is { } file && e.File is null)
         {

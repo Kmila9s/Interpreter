@@ -33,8 +33,7 @@ public class VariableSyntetizer : ISControl
         foreach (var definition in _regionBodies)
         {
             try { SubprogramBody.ForAnalysis(definition, [.. _comparator, .. Variables]); }
-            // A wait rule (R1/R2) is not unreadable text: it still stops the design (to be run per rule 26, sub-stage I4).
-            catch (ParserException e) when (e is not Ir.Vhdl.VhdlWaitRules.WaitRuleException) { BrokenCall.Report(definition, e); }
+            catch (ParserException e) { BrokenCall.Report(definition, e); }
         }
         _regionBodies.Clear();
     }

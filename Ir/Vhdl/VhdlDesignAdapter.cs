@@ -153,7 +153,10 @@ public static class VhdlDesignAdapter
                         : IrSensitivityKind.Explicit,
                     Sensitivity = waits ? [] : named(p.SensitiveList),
                     Variables = [.. p.Variables.Select(v => lower(v, v.IsConstant ? IrObjectKind.Constant : IrObjectKind.Variable))],
-                    Body = p.Statements,
+                    // R1 under rule 26: a process with a list that also waits keeps the list as its final wait.
+                    Body = waits && p.HasSensitivityList
+                        ? [.. p.Statements, new IrWait(WaitForStatement.On(p.SensitiveList, p.SourceLine)) { SourceLine = p.SourceLine }]
+                        : p.Statements,
                 };
             case IConcurrentStatement statement:
                 var reads = ImplicitSensitivity.OfStatement(statement, objects);

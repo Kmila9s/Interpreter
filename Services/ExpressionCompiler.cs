@@ -970,7 +970,7 @@ internal sealed class ExpressionCompiler
                 return (true, deferred);
             }
         }
-        catch (Parser.Models.ParserException e) when (def is { HasBody: true } && e is not Ir.Vhdl.VhdlWaitRules.WaitRuleException)
+        catch (Parser.Models.ParserException e) when (def is { HasBody: true })
         {
             // Rule 26: a body that cannot be read does not stop the design; this call reads its
             // type's unknown value and the error is reported once, where the body breaks.
