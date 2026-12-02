@@ -45,7 +45,10 @@ public static class ParameterAssociation
                 actual = sides[1].Trim();
             }
             if (given[index])
-                throw new ParserException($"formal \"{formals[index].Name}\" of \"{subprogram}\" is associated twice", line, 0, formals[index].Name);
+                // GHDL rejects it; the last association is the one that holds (rule 26).
+                Services.SkipDiagnosticLog.Instance.AddConformance("GHDL-ASSOCIATED-TWICE", formals[index].Name,
+                    $"cannot match \"{subprogram}\" with actuals: formal \"{formals[index].Name}\" is associated twice",
+                    $"uses the last actual of \"{formals[index].Name}\" ({actual})", line);
             given[index] = true;
             bound[index] = actual.Equals("open", StringComparison.OrdinalIgnoreCase) ? null : actual;
         }

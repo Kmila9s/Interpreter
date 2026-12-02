@@ -140,7 +140,10 @@ public class ForLoopStructure : ISControl
         LoopVariableName = _streamer.Current?.Value ?? "";
         _streamer.MoveNext(); // consume variable name
 
-        if (_streamer.Current?.Value.ToLower() != "in")
+        if (_streamer.Current?.Value is "=" or ":=" && _streamer.Current is { } eq)
+            // `for i = 0 to 7`: GHDL rejects it; Kmila reads it as `in` (rule 26).
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-FOR-IN", eq, $"'in' is expected instead of '{eq.Value}'", "reads it as 'in'");
+        else if (_streamer.Current?.Value.ToLower() != "in")
             throw new ParserException("'in' expected after the loop parameter", _streamer.Current ?? _streamer.Previous);
         _streamer.MoveNext(); // consume 'in'
 

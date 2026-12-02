@@ -88,6 +88,15 @@ public sealed class SequentialStatementReader
             var cur = Stream.Current
                 ?? throw new ParserException($"Unexpected end of input — '{stopWords[^1]}' expected", Stream.Previous);
             if (cur.Type == KEYWORDS && IsStopWord(cur.Value, stopWords)) return;
+            if (cur.Type == IDENTIFIERS && cur.Value.Equals("elseif", StringComparison.OrdinalIgnoreCase) && IsStopWord("elsif", stopWords))
+            {
+                // `elseif`: GHDL reads it as a name; Kmila reads it as `elsif` (rule 26).
+                SkipDiagnosticLog.Instance.AddConformance("GHDL-ELSEIF", cur,
+                    "\"<=\" or \":=\" expected instead of an identifier", "reads 'elseif' as 'elsif'");
+                cur.Value = "elsif";
+                cur.Type = KEYWORDS;
+                return;
+            }
             if (ParseTrace.Enabled)
                 ParseTrace.Log($"Sequential tok='{cur.Value}' @{cur.Line + 1}");
             sink.Add(ReadStatement());
@@ -158,7 +167,9 @@ public sealed class SequentialStatementReader
                 return nul;
             case "return":
                 if (_body != SequentialBody.Subprogram)
-                    throw new ParserException("return statement not allowed in a process", cur);
+                    // GHDL rejects it; the process activation ends there and it waits again (rule 26).
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-RETURN-IN-PROCESS", cur,
+                        "return statement not allowed in a process", "ends this activation of the process there");
                 var ret = new ReturnStatement(Scope, Stream, ReturnShape) { SourceLine = cur.SourceLine };
                 ret.Syntetize();
                 return ret;
@@ -195,7 +206,7 @@ public sealed class SequentialStatementReader
         }
 
         int line = first.SourceLine;
-        var st = SimpleStatement.Read(Stream, StatementRegion.Sequential);
+        var st = SimpleStatement.Read(Stream, StatementRegion.Sequential, Scope);
         if (st.IsCall) return StandardProcedures.Resolve(st, Scope);
 
         if (st.Operator is "<=" or ":=" && st.HasTopLevelWhen)

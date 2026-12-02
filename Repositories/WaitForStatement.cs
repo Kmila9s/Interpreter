@@ -150,12 +150,27 @@ public sealed class WaitForStatement : ISControl
                 case "until": until.Add(cur.Value); break;
                 case "for": forTokens.Add(cur); break;
                 default:
-                    throw new ParserException("'on', 'until', 'for' or ';' expected after 'wait'", cur);
+                    // `wait 10 ns;`: GHDL rejects the missing clause word; Kmila reads `for` when the
+                    // rest is a time (it has a unit), else `until` (rule 26).
+                    clause = RestHasTimeUnit() ? "for" : "until";
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-WAIT-CLAUSE", cur,
+                        "'on', 'until', 'for' or ';' expected", $"reads it as 'wait {clause} …'");
+                    continue;
             }
             _streamer.MoveNext();
         }
         if (_streamer.Current is null)
             throw new ParserException("';' expected at the end of the wait statement", _streamer.Previous);
+
+        bool RestHasTimeUnit()
+        {
+            for (int i = _streamer.Position; i < _streamer.Position + 64 && _streamer.Slice(i, i + 1) is [var t]; i++)
+            {
+                if (t.Value == ";") return false;
+                if (PhysicalTime.IsUnit(t.Value)) return true;
+            }
+            return false;
+        }
         _streamer.MoveNext(); // consume ';'
 
         if (on.Count == 0 && until.Count == 0)

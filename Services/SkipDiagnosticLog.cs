@@ -74,7 +74,10 @@ public sealed class SkipDiagnosticLog
 
     private readonly List<SkipDiagnostic> _entries = new();
 
-    private SkipDiagnosticLog() { }
+    // The parser raises the forms GHDL rejects that it reads anyway; they join this log.
+    private SkipDiagnosticLog() =>
+        Parser.Models.ParserNotices.NonConforming += (code, subject, ghdl, executedAs, line) =>
+            AddConformance(code, subject, ghdl, executedAs, line);
 
     /// <summary>Records a single diagnostic.</summary>
     public void Add(SkipSeverity severity, string code, string subject, string message, int line = 0, string? file = null)

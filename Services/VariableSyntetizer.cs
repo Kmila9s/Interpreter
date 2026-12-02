@@ -250,16 +250,26 @@ public class VariableSyntetizer : ISControl
                     break;
                 }
                 string varName = _streamer.Current?.Value ?? string.Empty;
+                var nameToken = _streamer.Current;
                 _streamer.Expect(IDENTIFIERS);
                 if (_streamer.Current?.Value == ",")
                     _streamer.MoveNext();
-                if (Variables.Contains(varName))
+                if (Variables.FirstOrDefault(v => v.Name.Equals(varName, StringComparison.OrdinalIgnoreCase)) is { } earlier)
                 {
-                    throw new ParserException(
-                        Constants.ParseExceptions.DUPLICATE_DECLARATION,
-                        (int)(_streamer.Current?.Line ?? 0) + 1,
-                        (int)(_streamer.Current?.Col ?? 0) + 1,
-                        varName);
+                    // A homograph spelled with other letter case (constant H_ACTIVE and signal h_active,
+                    // literal RX_PARITY and signal rx_parity) is two objects to its author: telling them
+                    // apart needs the spelling at each use — still an error until I7.
+                    if (!string.Equals(earlier.Name, varName, StringComparison.Ordinal))
+                        throw new ParserException(
+                            Constants.ParseExceptions.DUPLICATE_DECLARATION,
+                            (int)(_streamer.Current?.Line ?? 0) + 1,
+                            (int)(_streamer.Current?.Col ?? 0) + 1,
+                            varName);
+                    // GHDL rejects the second declaration; Kmila lets it replace the first (rule 26).
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-DUPLICATE-DECLARATION", nameToken!,
+                        $"identifier \"{varName.ToLowerInvariant()}\" already used for a declaration",
+                        $"uses this declaration of \"{varName}\" in place of the earlier one");
+                    Variables.Remove(earlier);
                 }
                 // Note: Don't check if varName is in _comparator here - we're DECLARING the variable,
                 // not using it. Forward reference checks belong in initializer parsing.
@@ -292,6 +302,7 @@ public class VariableSyntetizer : ISControl
                 portType = Constants.PortType.IN;
             }
 
+        retypePort:
             var mark = PeekTypeMark();
             var dataType = mark.Type;
             TypeDefinition? customTypeDef = mark.Custom;
@@ -338,13 +349,15 @@ public class VariableSyntetizer : ISControl
                 // path isn't reachable from the App's pipeline, this one is.
                 var typoTok = _streamer.Current;
                 var suggestion = Constants.FindTypoSuggestion(typoTok?.Value ?? string.Empty);
-                if (suggestion != null)
+                if (suggestion != null && typoTok is not null)
                 {
-                    throw new ParserException(
-                        $"Unknown port type '{typoTok?.Value}'. Did you mean '{suggestion}'?",
-                        (int)(typoTok?.Line ?? 0) + 1,
-                        (int)(typoTok?.Col ?? 0) + 1,
-                        typoTok?.Value);
+                    // GHDL rejects the unknown type; Kmila uses the type it was surely meant to be (rule 26).
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-UNKNOWN-TYPE", typoTok,
+                        $"no declaration for \"{typoTok.Value.ToLowerInvariant()}\"",
+                        $"reads the port type '{typoTok.Value}' as '{suggestion}' (did you mean '{suggestion}'?)");
+                    typoTok.Value = suggestion;
+                    typoTok.Type = KEYWORDS;
+                    goto retypePort; // read the declaration's type again, now with the suggested name
                 }
                 // F-G-04 (Phase G audit 2026-07-09): package-declared subtypes
                 // (e.g. `subtype q16_t is signed(31 downto 0);` in `types_pkg`)
@@ -453,6 +466,7 @@ public class VariableSyntetizer : ISControl
                     // can distinguish them from signals. Audit F-G-03 (2026-07-09).
                     // Generics are constants too (fixed at elaboration).
                     IsConstant = _isGeneric || varType.Equals("constant", StringComparison.OrdinalIgnoreCase),
+                    IsVariableObject = varType.ToLowerInvariant() is "variable" or "shared",
                     Size = VectorSize,  // Set Size BEFORE Value to avoid Size setter issues
                     Value = initValue,
                     HasInitializer = hasInitializer,

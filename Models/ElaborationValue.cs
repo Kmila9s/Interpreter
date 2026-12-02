@@ -22,9 +22,11 @@ internal static class ElaborationValue
     public static Variable Of(Ir.IrExpr expression, string text, int line, string what, bool requireStatic = true)
     {
         if (requireStatic && ChangingObject(expression.Postfix) is { } read)
-            throw new ParserException(
-                $"{what} is not static: '{text}' reads {(read.IsPort ? "port" : "the signal or variable")} \"{read.Name}\"; " +
-                "it can use only literals, constants, generics and generate parameters (LRM 11.8)", line, 0, text);
+            // GHDL rejects it; Kmila elaborates with the value the object has then (rule 26).
+            Services.SkipDiagnosticLog.Instance.AddConformance("GHDL-NOT-STATIC", read.Name,
+                $"{what} must be a static expression: '{text}' reads {(read.IsPort ? "port" : "the signal or variable")} \"{read.Name}\" " +
+                "(only literals, constants, generics and generate parameters, LRM 11.8)",
+                $"elaborates it with the value \"{read.Name}\" has before the simulation starts (its initial value)", line);
         return expression.EvaluateResult();
     }
 

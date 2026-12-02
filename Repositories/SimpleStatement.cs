@@ -62,8 +62,10 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
     /// </summary>
     /// <param name="stream">Stream positioned on the statement's first token.</param>
     /// <param name="region">Concurrent (no <c>:=</c>) or sequential.</param>
+    /// <param name="scope">Objects visible to a sequential statement: <c>x = e;</c> takes the
+    /// assignment of its target (<c>:=</c> for a variable); null in the concurrent region.</param>
     /// <exception cref="ParserException">The statement is malformed.</exception>
-    public static SimpleStatement Read(TokenStream stream, StatementRegion region)
+    public static SimpleStatement Read(TokenStream stream, StatementRegion region, IEnumerable<Variable>? scope = null)
     {
         var first = stream.Current
             ?? throw new ParserException("Unexpected end of input where a statement was expected", stream.Previous);
@@ -96,12 +98,26 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
                 $"Statement starting with '{first.Value}' is missing its assignment operator or terminator", stream.Previous);
         bool isCall = sep.Type == OPERATORS && sep.Value == ";";
         bool isAssignment = sep.Type == OPERATORS && (sep.Value == "<=" || sep.Value == ":=");
-        if (!isCall && !isAssignment)
+        bool isEquals = sep.Type == OPERATORS && sep.Value == "=";
+        if (!isCall && !isAssignment && !isEquals)
             throw new ParserException(
                 $"Unexpected token '{sep.Value}' after '{first.Value}' — expected '<=', ':=', or ';'", sep);
-        if (region == StatementRegion.Concurrent && sep.Value == ":=")
-            throw new ParserException(
-                $"':=' cannot assign to signal '{first.Value}' in a concurrent statement; use '<='", sep);
+        string op = sep.Value;
+        if (isEquals)
+        {
+            // `y = a;`: GHDL rejects '=' as an assignment; Kmila assigns as the target takes it (rule 26).
+            op = region == StatementRegion.Sequential
+                 && scope?.FirstOrDefault(v => v.Name.Equals(first.Value, StringComparison.OrdinalIgnoreCase)) is { IsVariableObject: true }
+                ? ":=" : "<=";
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-EQUALS-ASSIGN", sep,
+                $"'{op}' is expected instead of '='", $"reads it as the assignment '{first.Value} {op} …'");
+        }
+        else if (region == StatementRegion.Concurrent && sep.Value == ":=")
+        {
+            op = "<=";
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-VARIABLE-ASSIGN", sep,
+                "':=' not allowed in concurrent statement, replaced by '<='", $"assigns signal '{first.Value}' with '<='");
+        }
         stream.MoveNext();
         string targetText = string.Join(' ', target.Select(t => t.Value));
         if (isCall) return new SimpleStatement(first, targetText, null, string.Empty, false, target);
@@ -112,9 +128,9 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
             guarded = true;
             stream.MoveNext();
         }
-        var (rhs, topLevelWhen, terminated) = ReadRhs(stream, first, sep.Value);
+        var (rhs, topLevelWhen, terminated) = ReadRhs(stream, first, op);
         if (terminated) stream.MoveNext(); // ;
-        return new SimpleStatement(first, targetText, sep.Value, rhs, guarded, target) { HasTopLevelWhen = topLevelWhen };
+        return new SimpleStatement(first, targetText, op, rhs, guarded, target) { HasTopLevelWhen = topLevelWhen };
     }
 
     /// <summary>A name with its selectors: <c>bus(7 downto 0)</c>, <c>mem(i)(j)</c>, <c>m(i).lo</c>.</summary>
