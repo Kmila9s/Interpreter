@@ -93,6 +93,13 @@ public sealed class SkipDiagnosticLog
         Add(broken ? SkipSeverity.Broken : SkipSeverity.NonConforming, code, subject,
             $"{ghdl} (GHDL rejects this); Kmila {executedAs}", line, file);
 
+    /// <summary>
+    /// <see cref="AddConformance(string, string, string, string, int, bool, string?)"/> placed on a
+    /// token: its 1-based line, and its text as the subject the column is found from.
+    /// </summary>
+    public void AddConformance(string code, Parser.Models.Token at, string ghdl, string executedAs, bool broken = false, string? file = null) =>
+        AddConformance(code, at.Value, ghdl, executedAs, at.SourceLine, broken, file);
+
     /// <summary>Convenience for Warning severity (logic actually lost).</summary>
     public void AddWarning(string code, string subject, string message, int line = 0, string? file = null)
         => Add(SkipSeverity.Warning, code, subject, message, line, file);

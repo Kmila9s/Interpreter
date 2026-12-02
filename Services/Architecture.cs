@@ -396,7 +396,7 @@ public class Architecture
                                 }
                                 catch
                                 {
-                                    SkipToSemicolon();
+                                    _streamer.SkipPastSemicolon();
                                 }
                                 return;
                             default:
@@ -434,7 +434,7 @@ public class Architecture
                         }
                         catch
                         {
-                            SkipToSemicolon();
+                            _streamer.SkipPastSemicolon();
                         }
                         return;
                     }
@@ -889,27 +889,6 @@ public class Architecture
         for (int depth = 1; _streamer.Current != null && depth > 0; _streamer.MoveNext())
             depth += _streamer.Current.Value switch { "(" => 1, ")" => -1, _ => 0 };
         into.AddRange(AssociationsFrom(open));
-    }
-
-    /// <summary>
-    /// Skips tokens until semicolon is found.
-    /// </summary>
-    private void SkipToSemicolon()
-    {
-        int parenDepth = 0;
-        while (_streamer.Current != null)
-        {
-            if (_streamer.Current.Value == "(")
-                parenDepth++;
-            else if (_streamer.Current.Value == ")")
-                parenDepth--;
-            else if (_streamer.Current.Value == ";" && parenDepth == 0)
-            {
-                _streamer.MoveNext(); // consume ';'
-                break;
-            }
-            _streamer.MoveNext();
-        }
     }
 
     /// <summary>

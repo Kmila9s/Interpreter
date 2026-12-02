@@ -412,8 +412,7 @@ public class GenerateBlock : ISControl
         {
             // A component instance in a generate body is flattened by SourceElaborator
             // when it can be; one it left here is not modelled yet (G57).
-            while (stream.Current is not null && stream.Current.Value != ";") stream.MoveNext();
-            stream.MoveNext();
+            stream.SkipPastSemicolon();
             return;
         }
         if (ConcurrentStatements.IsProcedureCall(stream))
@@ -574,8 +573,7 @@ public class GenerateBlock : ISControl
                 case "variable" or "type" or "subtype" or "attribute" or "alias" or "component":
                     // Other generate-local declarations are not modelled yet (G57): skip the
                     // declaration as a whole instead of reading its pieces as statements.
-                    while (stream.Current is not null && stream.Current.Value != ";") stream.MoveNext();
-                    stream.MoveNext();
+                    stream.SkipPastSemicolon();
                     break;
                 default:
                     throw new ParserException(

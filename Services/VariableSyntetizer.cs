@@ -161,7 +161,7 @@ public class VariableSyntetizer : ISControl
             // binds instances (the elaborator applies it) and declares no object.
             if (_streamer.Current?.Value?.ToLower() == "for")
             {
-                SkipToSemicolon();
+                _streamer.SkipPastSemicolon();
                 continue;
             }
             // Skip type declarations
@@ -232,7 +232,7 @@ public class VariableSyntetizer : ISControl
                 if (_streamer.Current?.Type != KEYWORDS)
                 {
                     // Skip this entire declaration until ';'
-                    SkipToSemicolon();
+                    _streamer.SkipPastSemicolon();
                     continue;
                 }
                 _streamer.Expect(KEYWORDS);
@@ -314,7 +314,7 @@ public class VariableSyntetizer : ISControl
                         CustomTypeName = fallbackSignalType,
                     });
                 }
-                SkipToSemicolon();
+                _streamer.SkipPastSemicolon();
                 continue;
             }
             // For ports with unknown type, try to skip gracefully
@@ -1442,13 +1442,9 @@ public class VariableSyntetizer : ISControl
     /// type mem_t is array (0 to 255) of std_logic;                 -- Array
     /// type packet_t is record valid: std_logic; end record;        -- Record
     /// </code>
-    /// <para>v0.13.0: Added safety limit to prevent infinite loops.</para>
     /// </remarks>
     private void ParseTypeDeclaration()
     {
-        int iterations = 0;
-        const int MAX_ITERATIONS = 10000;
-
         // Skip 'type' keyword
         if (_streamer.Current?.Value.ToLower() == "type")
         {
@@ -1488,7 +1484,7 @@ public class VariableSyntetizer : ISControl
         else
         {
             // Unknown or subtype - skip to semicolon
-            SkipToSemicolonSafe(ref iterations, MAX_ITERATIONS);
+            _streamer.SkipPastSemicolon(EndsDeclarativeRegion);
         }
 
         // Register the parsed type
@@ -1642,8 +1638,7 @@ public class VariableSyntetizer : ISControl
             _streamer.MoveNext(); // ':'
 
             var field = ParseElementSubtype();
-            int skipped = 0;
-            SkipToSemicolonSafe(ref skipped, 1000);
+            _streamer.SkipPastSemicolon(EndsDeclarativeRegion);
             fields.AddRange(names.Select(n => field with { Name = n }));
         }
         if (_streamer.Current?.Value == ";")
@@ -1689,34 +1684,6 @@ public class VariableSyntetizer : ISControl
             Constants.DATATYPES.STD_LOGIC or Constants.DATATYPES.BIT => new FieldSlot(string.Empty, 0, 1, FieldKind.Logic, shape),
             _ => new FieldSlot(string.Empty, 0, Math.Max(subtype.Width, 1), FieldKind.Vector, shape),
         };
-    }
-
-
-    /// <summary>
-    /// Safely skips to semicolon with iteration limit.
-    /// </summary>
-    private void SkipToSemicolonSafe(ref int iterations, int maxIterations)
-    {
-        int parenDepth = 0;
-        while (_streamer.Current != null && iterations < maxIterations)
-        {
-            iterations++;
-            string val = _streamer.Current.Value;
-
-            if (val == "(") parenDepth++;
-            else if (val == ")") parenDepth--;
-            else if (val == ";" && parenDepth == 0)
-            {
-                _streamer.MoveNext();
-                break;
-            }
-            else if (val.ToLower() == "begin" || val.ToLower() == _breaker)
-            {
-                break;
-            }
-
-            _streamer.MoveNext();
-        }
     }
 
     /// <summary>
@@ -2470,20 +2437,13 @@ public class VariableSyntetizer : ISControl
     }
 
     /// <summary>
-    /// Skips to the next semicolon (used for unknown declarations).
+    /// Where a declaration skip must stop even without its ';': the end of this
+    /// declarative region ('begin', or the region's own closing word).
     /// </summary>
-    private void SkipToSemicolon()
+    private bool EndsDeclarativeRegion(Token token)
     {
-        int _iter = 0;
-        while (_streamer.Current != null && _streamer.Current.Value != ";")
-        {
-            ParseTrace.Step(ref _iter, _streamer, _currentCt);
-            _streamer.MoveNext();
-        }
-        if (_streamer.Current?.Value == ";")
-        {
-            _streamer.MoveNext(); // skip ';'
-        }
+        string value = token.Value.ToLowerInvariant();
+        return value == "begin" || value == _breaker;
     }
 
     /// <summary>

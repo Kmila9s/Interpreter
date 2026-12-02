@@ -221,7 +221,7 @@ public class EntityRegistry
             else if (currentVal == "end")
             {
                 // End of entity declaration
-                SkipToSemicolon(stream);
+                stream.SkipPastSemicolon();
                 break;
             }
             else
@@ -353,19 +353,6 @@ public class EntityRegistry
         }
 
         return result;
-    }
-
-    /// <summary>
-    /// Skips tokens until semicolon.
-    /// </summary>
-    private void SkipToSemicolon(TokenStream stream)
-    {
-        while (stream.Current != null && stream.Current.Value != ";")
-        {
-            stream.MoveNext();
-        }
-        if (stream.Current?.Value == ";")
-            stream.MoveNext();
     }
 
     /// <summary>
