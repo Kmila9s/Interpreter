@@ -161,6 +161,8 @@ public sealed class SequentialStatementReader
                 next.Syntetize();
                 CheckLoopTarget(cur, next);
                 return next;
+            case "variable" or "constant":
+                return DeclareAmongStatements(cur);
             case "null":
                 var nul = new NullStatement(Stream) { SourceLine = cur.SourceLine };
                 nul.Syntetize();
@@ -193,6 +195,24 @@ public sealed class SequentialStatementReader
             default:
                 return ReadSimple(cur); // reports the misplaced reserved word
         }
+    }
+
+    /// <summary>
+    /// <c>variable v : t := e;</c> after the <c>begin</c> of a process or subprogram: GHDL rejects a
+    /// declaration among statements; Kmila declares it for the whole body, as if it were written
+    /// before <c>begin</c> (rule 26). Leaves a statement that does nothing in its place.
+    /// </summary>
+    private NullStatement DeclareAmongStatements(Token word)
+    {
+        int from = Stream.Position;
+        Stream.SkipPastSemicolon();
+        var declaration = new VariableSyntetizer(new TokenStream([.. Stream.Slice(from, Stream.Position)]), Scope);
+        declaration.Syntetize(_cancellation);
+        foreach (var declared in declaration.Variables) { Scope.Remove(declared); Scope.Add(declared); }
+        SkipDiagnosticLog.Instance.AddConformance("GHDL-LATE-DECLARATION", word,
+            "declaration not allowed within statements",
+            $"declares {string.Join(", ", declaration.Variables.Select(v => $"\"{v.Name}\""))} for the whole body, as if before 'begin'");
+        return new NullStatement { SourceLine = word.SourceLine };
     }
 
     /// <summary>Reads an assignment or a procedure call.</summary>

@@ -260,20 +260,8 @@ public class ForLoopStructure : ISControl
 
     private (int Value, Ir.IrExpr? Dynamic) ParseRangeValue()
     {
-        // Collect tokens until we hit 'to', 'downto', 'loop', or 'generate'
-        StringBuilder exprBuilder = new();
-        while (_streamer.Current != null)
-        {
-            string currentVal = _streamer.Current.Value.ToLower();
-            // Stop at direction/boundary keywords
-            if (currentVal == "to" || currentVal == "downto" || currentVal == "loop" || currentVal == "generate")
-                break;
-
-            exprBuilder.Append(_streamer.Current.Value + " ");
-            _streamer.MoveNext();
-        }
-
-        string expr = exprBuilder.ToString().Trim();
+        // Tokens up to 'to', 'downto', 'loop' or 'generate' (or, without 'loop', up to the body's first statement).
+        string expr = string.Join(' ', StatementHeader.Read(_streamer, "to", "downto", "loop", "generate").Tokens.Select(t => t.Value));
         // `for j in std_logic range '0' to '1'`: the subtype's name and `range` precede the first bound.
         var prefix = System.Text.RegularExpressions.Regex.Match(expr, @"^[A-Za-z_][\w.]*\s+range\s+(.+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         if (prefix.Success) expr = prefix.Groups[1].Value.Trim();
@@ -295,9 +283,10 @@ public class ForLoopStructure : ISControl
     /// <summary>Consumes the <c>loop</c> that ends the iteration scheme (required).</summary>
     private void ExpectLoopKeyword()
     {
-        if (_streamer.Current?.Value.ToLower() != "loop")
+        if (_streamer.Current?.Value.ToLower() == "loop") { _streamer.MoveNext(); return; }
+        if (_streamer.Current is null || EndClause.Is(_streamer.Current, "to") || EndClause.Is(_streamer.Current, "downto") || EndClause.Is(_streamer.Current, "generate"))
             throw new ParserException("'loop' expected after the for range", _streamer.Current ?? _streamer.Previous);
-        _streamer.MoveNext();
+        StatementHeader.ReportMissing(_streamer, "loop", "'for' range");
     }
 
     /// <summary>

@@ -142,17 +142,13 @@ public class IfStructure : ISControl
         var branch = new IfBranch { ConditionLine = keyword.SourceLine }; // line of 'if'/'elsif' (#5)
         _streamer.MoveNext(); // consume 'if' / 'elsif'
 
-        var rawDataBuilder = new StringBuilder();
-        while (_streamer.Current?.Value.ToLower() != "then")
-        {
-            if (_streamer.Current is null)
-                throw new ParserException($"'then' expected after the '{keyword.Value}' condition", _streamer.Previous);
-            rawDataBuilder.Append(_streamer.Current.Value + " ");
-            _streamer.MoveNext();
-        }
-        _streamer.MoveNext(); // consume 'then'
+        var (condition, closed) = StatementHeader.Read(_streamer, "then");
+        if (closed) _streamer.MoveNext(); // consume 'then'
+        else if (_streamer.Current is null || condition.Count == 0)
+            throw new ParserException($"'then' expected after the '{keyword.Value}' condition", _streamer.Current ?? _streamer.Previous);
+        else StatementHeader.ReportMissing(_streamer, "then", $"'{keyword.Value.ToLowerInvariant()}' condition");
 
-        branch.Condition = ExpressionCompiler.Compile(rawDataBuilder.ToString().Trim(), _variables, branch.ConditionLine);
+        branch.Condition = ExpressionCompiler.Compile(string.Join(' ', condition.Select(t => t.Value)), _variables, branch.ConditionLine);
         SyntetizeBranchBody(branch);
         Branches.Add(branch);
     }

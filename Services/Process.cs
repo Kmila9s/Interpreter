@@ -140,7 +140,7 @@ public partial class Process : ISControl
             _variables = syntetizer.Variables;
             progress.ReportPhase(0.6f, $"Parsed {_variables.Count} variable(s)", ProcessingPhase.ParsingProcess);
         }
-        _streamer.Expect(KEYWORDS); // begin
+        syntetizer.ConsumeBegin("process");
 
         progress.ReportPhase(0.7f, "Synthesizing process behavior", ProcessingPhase.ParsingProcess);
         SyntetizeBehaviour(cancellationToken);
@@ -221,6 +221,9 @@ public partial class Process : ISControl
         int start = _streamer.Position;
         new SequentialStatementReader(_streamer, allVariables, SequentialBody.Process, cancellationToken)
             .ReadUntil(Tasks, "end");
+        // A variable declared among the statements (rule 26) is a process variable too.
+        foreach (var declared in allVariables)
+            if (!SignalsPorts.Contains(declared)) _variables.Add(declared);
         // process (all): the signals the statement part reads (GHDL: not those read
         // only inside the subprograms it calls).
         if (SensitiveToAll)

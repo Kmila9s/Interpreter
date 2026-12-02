@@ -144,6 +144,14 @@ public class VariableSyntetizer : ISControl
             // Check for cancellation at each iteration
             cancellationToken.ThrowIfCancellationRequested();
 
+            // A statement where a declaration should be: the `begin` of this region is missing
+            // (GHDL rejects it). The region ends here; the caller reads the statements (rule 26).
+            if (!_isPort && !_isGeneric && _breaker == "begin" && StartsStatement(_streamer.Current!))
+            {
+                StatementStartedAt = _streamer.Current;
+                break;
+            }
+
             // F-G-08 pass 4 diag: one trace per declaration so we can see
             // exactly which decl the outer loop is about to dispatch.
             int _declStartLine = (_streamer.Current?.Line ?? 0) + 1;
@@ -2466,11 +2474,48 @@ public class VariableSyntetizer : ISControl
             "disconnect timing is not modelled.");
     }
 
+    /// <summary>
+    /// The first token of the statement where this declarative region ended without its
+    /// <c>begin</c> (GHDL rejects that; the caller reads the statements from here), or null.
+    /// </summary>
+    public Token? StatementStartedAt { get; private set; }
+
+    /// <summary>
+    /// Consumes the <c>begin</c> that ends this declarative region (of a <paramref name="region"/>).
+    /// Without it, when a statement started the region's statements (<see cref="StatementStartedAt"/>),
+    /// GHDL rejects it and Kmila reads them from there with a notice (rule 26).
+    /// </summary>
+    public void ConsumeBegin(string region)
+    {
+        if (Interpreter.Repositories.EndClause.Is(_streamer.Current, "begin")) { _streamer.MoveNext(); return; }
+        if (StatementStartedAt is { } at && ReferenceEquals(at, _streamer.Current))
+        {
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-BEGIN", at,
+                "object class keyword such as 'variable' is expected",
+                $"ends the declarations of the {region} before '{at.Value}' and reads its statements from there (the 'begin' is missing)");
+            return;
+        }
+        _streamer.Expect(KEYWORDS); // begin
+    }
+
+    /// <summary>Reserved words that start a statement and never a declaration.</summary>
+    private static readonly HashSet<string> StatementKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "process", "if", "case", "while", "loop", "wait", "assert", "report", "with", "block", "postponed", "null",
+    };
+
+    /// <summary>
+    /// True when <paramref name="token"/> starts a statement, not a declaration: a name (every
+    /// declaration starts with its reserved word) or a statement's reserved word.
+    /// </summary>
+    private static bool StartsStatement(Token token) =>
+        token.Type == IDENTIFIERS ? !IsDeclarationWord(token.Value) : token.Type == KEYWORDS && StatementKeywords.Contains(token.Value);
+
     /// <summary>Words that start a declaration in a declarative region.</summary>
     private static readonly HashSet<string> DeclarationWords = new(StringComparer.OrdinalIgnoreCase)
     {
         "signal", "variable", "constant", "shared", "type", "subtype", "file", "alias", "attribute",
-        "component", "function", "procedure", "pure", "impure", "for", "use", "disconnect",
+        "component", "function", "procedure", "pure", "impure", "for", "use", "disconnect", "group", "package",
     };
 
     /// <summary>True when <paramref name="word"/> starts a declaration.</summary>

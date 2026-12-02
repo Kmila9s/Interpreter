@@ -155,7 +155,7 @@ public class Architecture
         _streamer.Expect(KEYWORDS);
         EntityName = _streamer.Current?.Value ?? string.Empty;
         _streamer.Expect(IDENTIFIERS);
-        _streamer.Expect(KEYWORDS);
+        ConsumeHeaderIs();
         progress.ReportPhase(0.3f, "Found architecture", ProcessingPhase.ParsingArchitecture, $"{Name} of {EntityName}");
         progress.ReportPhase(0.4f, "Parsing signals and types", ProcessingPhase.ParsingSignals);
         VariableSyntetizer syntetizer = new(_streamer, [.._ports, .._generics], IsSignal: true, TypeRegistry: CustomTypes);
@@ -169,10 +169,26 @@ public class Architecture
             foreach (var typeDef in syntetizer.ParsedTypes.Types.Values)
                 CustomTypes.TryRegister(typeDef);
         }
-        _streamer.Expect(KEYWORDS); // begin
+        syntetizer.ConsumeBegin("architecture");
         progress.ReportPhase(0.8f, "Synthesizing behavior", ProcessingPhase.SynthesizingBehavior);
         SyntetizeBehaviour(cancellationToken);
         progress.ReportPhase(1f, $"Architecture complete ({Tasks.Count} tasks)", ProcessingPhase.ParsingArchitecture, Name);
+    }
+
+    /// <summary>
+    /// The <c>is</c> of <c>architecture a of e is</c>. Without it (GHDL: «'is' is expected instead
+    /// of …») the declarations or the <c>begin</c> follow directly; Kmila reads them (rule 26).
+    /// </summary>
+    private void ConsumeHeaderIs()
+    {
+        if (Repositories.EndClause.Is(_streamer.Current, "is")) { _streamer.MoveNext(); return; }
+        if (_streamer.Current is { Type: KEYWORDS } next)
+        {
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-IS", next,
+                $"'is' is expected instead of '{next.Value}'", $"reads architecture \"{Name}\" as if the 'is' were there");
+            return;
+        }
+        _streamer.Expect(KEYWORDS); // is
     }
 
     /// <summary>
@@ -203,7 +219,7 @@ public class Architecture
         _streamer.Expect(KEYWORDS); // of
         EntityName = _streamer.Current?.Value ?? string.Empty;
         _streamer.Expect(IDENTIFIERS);
-        _streamer.Expect(KEYWORDS); // is
+        ConsumeHeaderIs();
 
         progress.ReportPhase(0.3f, "Found architecture", ProcessingPhase.ParsingArchitecture, $"{Name} of {EntityName}");
 
@@ -235,7 +251,7 @@ public class Architecture
         }
 #endif
 
-        _streamer.Expect(KEYWORDS); // begin
+        syntetizer.ConsumeBegin("architecture");
         progress.ReportPhase(0.8f, "Synthesizing behavior", ProcessingPhase.SynthesizingBehavior);
         SyntetizeBehaviour(cancellationToken);
         progress.ReportPhase(1f, $"Architecture complete ({Tasks.Count} tasks)", ProcessingPhase.ParsingArchitecture, Name);
