@@ -778,12 +778,14 @@ public class VariableSyntetizer : ISControl
         // Check for identifier reference
         else if (_streamer.Current?.Type == IDENTIFIERS)
         {
-            // First check comparator (ports/generics), then check Variables (constants/signals being declared)
+            // First check comparator (ports/generics), then Variables (constants/signals being declared),
+            // then the package constants in scope (G137: a generic whose default is `SYS_CLK_FREQ`).
             var refVar = _comparator.FirstOrDefault(p => p.Name.Equals(_streamer.Current?.Value, StringComparison.OrdinalIgnoreCase));
             if (ReferenceEquals(refVar, null))
             {
                 refVar = Variables.FirstOrDefault(p => p.Name.Equals(_streamer.Current?.Value, StringComparison.OrdinalIgnoreCase));
             }
+            refVar ??= PackageRegistry.Instance.GetConstant(_streamer.Current?.Value ?? string.Empty);
             value = refVar?.Value ?? _streamer.Current?.Value ?? string.Empty;
             _streamer.MoveNext();
         }
