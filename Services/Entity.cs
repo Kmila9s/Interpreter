@@ -164,9 +164,30 @@ public class Entity {
                 default:
                     throw new NotImplementedException();
             }
-            _streamer.Expect(PARENTHESIS);
-            _streamer.Expect(OPERATORS); // ;
+            CloseClause(type ?? "port");
         }
+    }
+
+    /// <summary>
+    /// The <c>);</c> that closes a <c>generic</c>/<c>port</c> clause. GHDL rejects the clause
+    /// without its <c>)</c> or <c>;</c>; when the entity part goes on (<c>port</c>, <c>end</c>,
+    /// <c>begin</c>) Kmila closes the clause there with a notice (rule 26).
+    /// </summary>
+    private void CloseClause(string clause)
+    {
+        if (_streamer.Current?.Value == ")") _streamer.MoveNext();
+        else if (_streamer.Current is { Type: KEYWORDS } following && _streamer.Previous is { } last)
+        {
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-PARENTHESIS", following,
+                "';' or ')' expected after interface", $"closes the {clause} clause after '{last.Value}'");
+            return;
+        }
+        else _streamer.Expect(PARENTHESIS);
+        if (_streamer.Current?.Value == ";") { _streamer.MoveNext(); return; }
+        if (_streamer.Current is { Type: KEYWORDS } && _streamer.Previous is { } close)
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-SEMICOLON", close,
+                $"missing \";\" at end of {clause} clause", $"ends the {clause} clause at its ')'");
+        else _streamer.Expect(OPERATORS); // ;
 
     }
 

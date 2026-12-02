@@ -237,8 +237,18 @@ public class VariableSyntetizer : ISControl
                 }
                 _streamer.Expect(KEYWORDS);
             }
+            bool colonMissing = false;
             while (_streamer.Current?.Value != ":")
             {
+                if (variables.Count > 0 && _streamer.Current is { Type: KEYWORDS } typeWord
+                    && _streamer.Peek()?.Value is not (":" or ","))
+                {
+                    // `signal p, q std_logic;`: the ':' is missing; GHDL rejects it (rule 26).
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-COLON", typeWord,
+                        $"':' is expected instead of \"{typeWord.Value}\"", "reads the declaration as if the ':' were there");
+                    colonMissing = true;
+                    break;
+                }
                 string varName = _streamer.Current?.Value ?? string.Empty;
                 _streamer.Expect(IDENTIFIERS);
                 if (_streamer.Current?.Value == ",")
@@ -255,7 +265,7 @@ public class VariableSyntetizer : ISControl
                 // not using it. Forward reference checks belong in initializer parsing.
                 variables.Add(new() { Name = varName });
             }
-            _streamer.Expect(OPERATORS); // :
+            if (!colonMissing) _streamer.Expect(OPERATORS); // :
 
             // v0.16.1: Handle port direction - VHDL allows omitting direction (defaults to 'in')
             Constants.PortType portType = Constants.PortType.IN; // Default per VHDL spec
@@ -461,21 +471,27 @@ public class VariableSyntetizer : ISControl
             {
                 // We just finished a port/generic declaration but the next
                 // token isn't `;` — and it isn't `)` either (the outer port
-                // loop would already have broken on `)`). That means the
-                // user forgot the trailing `;` between two consecutive
-                // declarations. Throw a precise diagnostic that points at
-                // the offending token's source line/col instead of letting
-                // the caller fail later with a generic "expected `(` or
-                // `)`" message that landed on the wrong line for years.
-                if (_streamer.Current?.Type == IDENTIFIERS)
+                // loop would already have broken on `)`). An identifier means the
+                // user forgot the `;` between two consecutive declarations: GHDL
+                // rejects it, Kmila reads the next declaration (rule 26).
+                if (_streamer.Current is { Type: IDENTIFIERS } nextName && _streamer.Previous is { } last)
                 {
-                    string nextName = _streamer.Current.Value ?? string.Empty;
-                    throw new Parser.Repositories.TokenStream.StreamerException(
-                        $"Missing ';' before '{nextName}' at Line {_streamer.Current.Line + 1}. " +
-                        "Each port / generic declaration must end with a semicolon (except the last one before ')').",
-                        _streamer.Current);
+                    // Placed on the next declaration, where GHDL reports it.
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-SEMICOLON", nextName,
+                        "';' or ')' expected after interface",
+                        $"ends the declaration after '{last.Value}' and reads '{nextName.Value}' as the next one");
+                    continue;
                 }
                 break;
+            }
+            if (_streamer.Current is { Type: KEYWORDS } following && _streamer.Previous is { } end
+                && (following.Value.Equals("begin", StringComparison.OrdinalIgnoreCase) || IsDeclarationWord(following.Value)))
+            {
+                // The `;` of this declaration is missing and the next one (or the body) begins.
+                SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-SEMICOLON", end,
+                    "missing \";\" at end of object declaration",
+                    $"ends the declaration after '{end.Value}' and reads '{following.Value}' as what follows it");
+                continue;
             }
             _streamer.Expect(OPERATORS); // ;
             if (ParseTrace.Enabled)
@@ -2435,6 +2451,16 @@ public class VariableSyntetizer : ISControl
             "Disconnect specification dropped — guarded-signal driver " +
             "disconnect timing is not modelled.");
     }
+
+    /// <summary>Words that start a declaration in a declarative region.</summary>
+    private static readonly HashSet<string> DeclarationWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "signal", "variable", "constant", "shared", "type", "subtype", "file", "alias", "attribute",
+        "component", "function", "procedure", "pure", "impure", "for", "use", "disconnect",
+    };
+
+    /// <summary>True when <paramref name="word"/> starts a declaration.</summary>
+    private static bool IsDeclarationWord(string word) => DeclarationWords.Contains(word);
 
     /// <summary>
     /// Where a declaration skip must stop even without its ';': the end of this

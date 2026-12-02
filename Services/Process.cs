@@ -176,6 +176,14 @@ public partial class Process : ISControl
             }
             while (_streamer.Current?.Value != ")")
             {
+                if (_streamer.Current is { Type: KEYWORDS } word && word.Value.ToLowerInvariant() is "is" or "begin" or "variable"
+                    or "constant" or "signal" or "type" or "subtype" or "file" or "alias")
+                {
+                    // `process (a begin`: GHDL rejects the list without its ')'; it ends here (rule 26).
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-PARENTHESIS", word,
+                        $"')' is expected instead of '{word.Value}'", "ends the sensitivity list there");
+                    goto listEnded;
+                }
                 string varName = _streamer.Current?.Value ?? string.Empty;
                 _streamer.Expect(IDENTIFIERS);
                 var variable = SignalsPorts.FirstOrDefault(p => p.Name.Equals(varName, StringComparison.OrdinalIgnoreCase));
@@ -187,9 +195,14 @@ public partial class Process : ISControl
                 }
                 if (_streamer.Current?.Value == ",")
                     _streamer.MoveNext();
+                else if (_streamer.Current is { Type: IDENTIFIERS } missingComma)
+                    // `process (a b)`: GHDL wants ')' there; Kmila reads the names as a list (rule 26).
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-COMMA", missingComma,
+                        $"')' is expected instead of \"{missingComma.Value}\"", $"reads '{missingComma.Value}' as one more name of the list");
             }
             _streamer.Expect(PARENTHESIS);
         }
+        listEnded:
         // The optional `is` of `process [(…)] is` (VHDL-93).
         if (string.Equals(_streamer.Current?.Value, "is", StringComparison.OrdinalIgnoreCase))
             _streamer.MoveNext();

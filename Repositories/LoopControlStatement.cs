@@ -27,6 +27,12 @@ public abstract class LoopControlStatement : ISControl
     /// <summary>The label of the loop it targets, or null for the innermost loop.</summary>
     public string? Label { get; private set; }
 
+    /// <summary>
+    /// Makes the statement target the innermost loop: its label names no enclosing loop,
+    /// which GHDL rejects and Kmila runs this way (rule 26).
+    /// </summary>
+    internal void TargetInnermostLoop() => Label = null;
+
     /// <summary>1-based source line of the statement (0 when unknown).</summary>
     public int SourceLine { get; init; }
 

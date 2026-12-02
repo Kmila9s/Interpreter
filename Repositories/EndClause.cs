@@ -1,3 +1,4 @@
+using Interpreter.Services;
 using Parser.Models;
 using Parser.Repositories;
 using static Parser.Models.Constants.TYPE;
@@ -7,9 +8,11 @@ namespace Interpreter.Repositories;
 /// <summary>
 /// The single reader of a closing clause <c>end [postponed] &lt;keyword&gt; [?] [label] ;</c>
 /// (VHDL LRM §10/§11: <c>end if</c>, <c>end case</c>, <c>end loop</c>, <c>end process</c>,
-/// <c>end generate</c>, <c>end block</c>). Strict like GHDL: the keyword and the <c>;</c>
-/// are required, and a closing label must repeat the statement's own label (an
-/// unlabeled statement cannot have one).
+/// <c>end generate</c>, <c>end block</c>). GHDL requires the keyword and the <c>;</c>, and a
+/// closing label must repeat the statement's own label (an unlabeled statement cannot have
+/// one). Since v3.2.5 I (rule 26) each of those forms runs with its natural meaning and a
+/// conformance notice: a missing <c>end &lt;keyword&gt;</c> closes the statement where the
+/// enclosing one closes, a wrong or extra label is ignored, a missing <c>;</c> is implied.
 /// </summary>
 public static class EndClause
 {
@@ -25,6 +28,7 @@ public static class EndClause
     {
         if (!Is(stream.Current, "end"))
             throw new ParserException($"'end {keyword};' expected", stream.Current ?? stream.Previous);
+        if (ClosesImplicitly(stream, keyword, allowPostponed)) return;
         stream.MoveNext();
         if (allowPostponed && Is(stream.Current, "postponed")) stream.MoveNext();
         if (!Is(stream.Current, keyword))
@@ -32,17 +36,53 @@ public static class EndClause
         stream.MoveNext();
         // VHDL-2008 matching case closes with `end case?;`.
         if (stream.Current?.Value == "?") stream.MoveNext();
-        if (stream.Current is { Type: IDENTIFIERS } closing)
+        // An identifier not followed by ';' is the next statement (the ';' is missing), not a label.
+        if (stream.Current is { Type: IDENTIFIERS } closing && stream.Peek()?.Value == ";")
         {
             if (label is null)
-                throw new ParserException($"'end {keyword}' of an unlabeled statement cannot have a label", closing);
-            if (!closing.Value.Equals(label, StringComparison.OrdinalIgnoreCase))
-                throw new ParserException($"misspelling, \"{label}\" expected", closing);
+                SkipDiagnosticLog.Instance.AddConformance("GHDL-END-LABEL", closing,
+                    "end label for an unlabeled declaration or statement", $"ignores the label of 'end {keyword}'");
+            else if (!closing.Value.Equals(label, StringComparison.OrdinalIgnoreCase))
+                SkipDiagnosticLog.Instance.AddConformance("GHDL-END-LABEL", closing,
+                    $"misspelling, \"{label}\" expected", $"ignores the label and closes \"{label}\"");
             stream.MoveNext();
         }
         if (stream.Current?.Value != ";")
-            throw new ParserException($"';' expected after 'end {keyword}'", stream.Current ?? stream.Previous);
+        {
+            var last = stream.Previous ?? throw new ParserException($"';' expected after 'end {keyword}'", stream.Current);
+            if (stream.Current is null)
+                throw new ParserException($"';' expected after 'end {keyword}'", last);
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-SEMICOLON", last,
+                $"';' expected at end of {keyword}",
+                $"ends 'end {keyword}' here and reads '{stream.Current.Value}' as what follows it");
+            return;
+        }
         stream.MoveNext();
+    }
+
+    /// <summary>
+    /// <c>end</c> that does not name <paramref name="keyword"/> (the statement's own
+    /// <c>end &lt;keyword&gt;</c> is missing): <c>end;</c> closes it, and <c>end
+    /// &lt;other keyword&gt;</c> closes it implicitly and is left to the enclosing
+    /// statement, with a notice (rule 26). Anything else is not handled here.
+    /// </summary>
+    private static bool ClosesImplicitly(TokenStream stream, string keyword, bool allowPostponed)
+    {
+        var after = stream.Peek();
+        if (after is null || Is(after, keyword) || (allowPostponed && Is(after, "postponed"))) return false;
+        if (after.Value == ";")
+        {
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-END", after,
+                $"'{keyword}' is expected instead of ';'", $"reads 'end;' as 'end {keyword};'");
+            stream.MoveNext(); // end
+            stream.MoveNext(); // ;
+            return true;
+        }
+        if (after.Type != KEYWORDS) return false;
+        SkipDiagnosticLog.Instance.AddConformance("GHDL-END", after,
+            $"'{keyword}' is expected instead of '{after.Value}'",
+            $"closes the '{keyword}' here and leaves 'end {after.Value}' to the statement around it");
+        return true;
     }
 
     /// <summary>True when <paramref name="token"/> is the (case-insensitive) word <paramref name="word"/>.</summary>

@@ -287,6 +287,7 @@ public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
             // Parse choices until ',' or ';' — one choice per `|` (a range `1 to 3` is one choice).
             bool sawOthers = false;
             var choiceTokens = new List<string>();
+            var listTokens = new List<Token>(); // the choice list read so far, to find a next statement in it
             void EndChoice()
             {
                 if (choiceTokens.Count > 0) choice.Choices.Add(string.Join(" ", choiceTokens));
@@ -300,9 +301,20 @@ public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
                 // an assignment operator. A '<=' / ':=' here means the previous
                 // choices ran past a missing ';' into the next statement.
                 if (val == "<=" || val == ":=")
-                    throw new ValidationException(
-                        $"';' expected to terminate the selected assignment to '{TargetName}' (found '{val}' — missing ';'?)",
-                        _streamer.Current);
+                {
+                    int next = ConcurrentAssignmentTermination.StrayTargetStart(_streamer.Current, 0, listTokens);
+                    int back = listTokens.Count - next;
+                    if (next <= 0 || back > choiceTokens.Count)
+                        throw new ValidationException(
+                            $"';' expected to terminate the selected assignment to '{TargetName}' (found '{val}' — missing ';'?)",
+                            _streamer.Current);
+                    choiceTokens.RemoveRange(choiceTokens.Count - back, back);
+                    _streamer.Seek(_streamer.Position - back);
+                    EndChoice();
+                    Choices.Add(choice);
+                    MissingSemicolon(listTokens[next - 1], listTokens[next]);
+                    return;
+                }
 
                 if (val.ToLower() == "others")
                 {
@@ -314,15 +326,19 @@ public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
                     // C11 (v1.23.0): nothing may follow an `others` choice except ';';
                     // more content here means a missing ';'.
                     if (sawOthers)
-                        throw new ValidationException(
-                            $"';' expected to terminate the selected assignment to '{TargetName}' (found '{val}' — missing ';'?)",
-                            _streamer.Current);
+                    {
+                        EndChoice();
+                        Choices.Add(choice);
+                        MissingSemicolon(_streamer.Previous!, _streamer.Current);
+                        return;
+                    }
 
                     // Add as a choice value
                     choiceTokens.Add(val);
                 }
                 else EndChoice();
 
+                listTokens.Add(_streamer.Current);
                 _streamer.MoveNext();
             }
             EndChoice();
@@ -342,5 +358,14 @@ public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
             _streamer.MoveNext();
         }
     }
+
+    /// <summary>
+    /// The selected assignment ends after <paramref name="last"/> without its ';' and the
+    /// stream is on <paramref name="next"/>, the first token of the next statement (rule 26).
+    /// </summary>
+    private void MissingSemicolon(Token last, Token next) =>
+        SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-SEMICOLON", last,
+            "';' expected at end of signal assignment",
+            $"ends the selected assignment to '{TargetName}' after '{last.Value}' and reads '{next.Value}' as the next statement");
 
 }

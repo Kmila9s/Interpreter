@@ -145,12 +145,12 @@ public sealed class SequentialStatementReader
             case "exit":
                 var exit = new ExitStatement(Scope, Stream) { SourceLine = cur.SourceLine };
                 exit.Syntetize();
-                CheckLoopTarget(cur, exit.Label);
+                CheckLoopTarget(cur, exit);
                 return exit;
             case "next":
                 var next = new NextStatement(Scope, Stream) { SourceLine = cur.SourceLine };
                 next.Syntetize();
-                CheckLoopTarget(cur, next.Label);
+                CheckLoopTarget(cur, next);
                 return next;
             case "null":
                 var nul = new NullStatement(Stream) { SourceLine = cur.SourceLine };
@@ -208,14 +208,19 @@ public sealed class SequentialStatementReader
     }
 
     /// <summary>
-    /// <c>exit</c>/<c>next</c> must sit inside a loop, and a label must name an
-    /// enclosing loop (GHDL: <c>exit/next must be inside a loop</c>).
+    /// <c>exit</c>/<c>next</c> must sit inside a loop (GHDL: <c>exit/next must be inside a
+    /// loop</c>). A label that names no enclosing loop is rejected by GHDL; Kmila targets the
+    /// innermost loop with a notice (rule 26).
     /// </summary>
-    private void CheckLoopTarget(Token keyword, string? label)
+    private void CheckLoopTarget(Token keyword, LoopControlStatement statement)
     {
         if (_loops.Count == 0)
             throw new ParserException($"{keyword.Value.ToLowerInvariant()} must be inside a loop", keyword);
-        if (label is not null && !_loops.Any(l => label.Equals(l, StringComparison.OrdinalIgnoreCase)))
-            throw new ParserException($"\"{label}\" is not the label of an enclosing loop", keyword);
+        if (statement.Label is { } label && !_loops.Any(l => label.Equals(l, StringComparison.OrdinalIgnoreCase)))
+        {
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-LOOP-LABEL", label, $"no declaration for \"{label}\"",
+                $"applies '{keyword.Value.ToLowerInvariant()}' to the innermost loop", keyword.SourceLine);
+            statement.TargetInnermostLoop();
+        }
     }
 }
