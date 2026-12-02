@@ -39,6 +39,12 @@ public class Architecture
     public string EntityName { get; private set; } = string.Empty;
     private readonly HashSet<Variable> _ports = new(), _generics = new();
     private HashSet<Variable> _signals = new();
+
+    /// <summary>
+    /// The objects declared in the entity's own declarative part (C16: <c>constant K : … ;</c> after
+    /// the port clause), visible to the architecture as its own declarations.
+    /// </summary>
+    public HashSet<Variable> EntityDeclarations { get; init; } = [];
     /// <summary>
     /// F-G-08 pass 5 (2026-07-22): pre-materialized union of
     /// <c>_ports ∪ _generics ∪ _signals</c>, populated at the start of
@@ -158,9 +164,10 @@ public class Architecture
         ConsumeHeaderIs();
         progress.ReportPhase(0.3f, "Found architecture", ProcessingPhase.ParsingArchitecture, $"{Name} of {EntityName}");
         progress.ReportPhase(0.4f, "Parsing signals and types", ProcessingPhase.ParsingSignals);
-        VariableSyntetizer syntetizer = new(_streamer, [.._ports, .._generics], IsSignal: true, TypeRegistry: CustomTypes);
+        VariableSyntetizer syntetizer = new(_streamer, [.._ports, .._generics, .. EntityDeclarations], IsSignal: true, TypeRegistry: CustomTypes);
         syntetizer.Syntetize(cancellationToken);
         _signals = syntetizer.Variables;
+        _signals.UnionWith(EntityDeclarations);
         progress.ReportPhase(0.6f, $"Parsed {_signals.Count} signal(s)", ProcessingPhase.ParsingSignals);
         cancellationToken.ThrowIfCancellationRequested();
         if (syntetizer.ParsedTypes.Count > 0)
@@ -225,9 +232,10 @@ public class Architecture
 
         // Pass TypeRegistry to VariableSyntetizer for custom type parsing
         progress.ReportPhase(0.4f, "Parsing signals and types", ProcessingPhase.ParsingSignals);
-        VariableSyntetizer syntetizer = new(_streamer, [.._ports, .._generics], IsSignal: true, TypeRegistry: CustomTypes);
+        VariableSyntetizer syntetizer = new(_streamer, [.._ports, .._generics, .. EntityDeclarations], IsSignal: true, TypeRegistry: CustomTypes);
         syntetizer.Syntetize(cancellationToken);
         _signals = syntetizer.Variables;
+        _signals.UnionWith(EntityDeclarations);
 
         progress.ReportPhase(0.6f, $"Parsed {_signals.Count} signal(s)", ProcessingPhase.ParsingSignals);
 

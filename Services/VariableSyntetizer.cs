@@ -137,7 +137,8 @@ public class VariableSyntetizer : ISControl
             else
             {
                 // For signals/variables, use the string breaker (typically "begin")
-                if (_breaker == _streamer.Current?.Value.ToLower())
+                // A region also ends at `end` (an entity's declarations with no statement part, C16).
+                if (_streamer.Current?.Value.ToLower() is { } word && (word == _breaker || word == "end"))
                     break;
             }
 
@@ -260,20 +261,28 @@ public class VariableSyntetizer : ISControl
                 }
                 string varName = _streamer.Current?.Value ?? string.Empty;
                 var nameToken = _streamer.Current;
+                int namePosition = _streamer.Position;
                 _streamer.Expect(IDENTIFIERS);
                 if (_streamer.Current?.Value == ",")
                     _streamer.MoveNext();
                 if (Variables.FirstOrDefault(v => v.Name.Equals(varName, StringComparison.OrdinalIgnoreCase)) is { } earlier)
                 {
                     // A homograph spelled with other letter case (constant H_ACTIVE and signal h_active,
-                    // literal RX_PARITY and signal rx_parity) is two objects to its author: telling them
-                    // apart needs the spelling at each use — still an error until I7.
+                    // literal RX_PARITY and signal rx_parity) is two objects to its author: GHDL rejects
+                    // it; Kmila keeps them apart by their exact spelling (I7) — this declaration and the
+                    // later uses spelled like it get a name of their own.
                     if (!string.Equals(earlier.Name, varName, StringComparison.Ordinal))
-                        throw new ParserException(
-                            Constants.ParseExceptions.DUPLICATE_DECLARATION,
-                            (int)(_streamer.Current?.Line ?? 0) + 1,
-                            (int)(_streamer.Current?.Col ?? 0) + 1,
-                            varName);
+                    {
+                        string own = $"{varName}__";
+                        while (Variables.Concat(_comparator).Any(v => v.Name.Equals(own, StringComparison.OrdinalIgnoreCase))) own += "_";
+                        SkipDiagnosticLog.Instance.AddConformance("GHDL-HOMOGRAPH", nameToken!,
+                            $"identifier \"{varName.ToLowerInvariant()}\" already used for a declaration",
+                            $"keeps \"{earlier.Name}\" and \"{varName}\" apart by their spelling (this one is shown as \"{own}\")");
+                        foreach (var token in _streamer.Slice(namePosition, int.MaxValue))
+                            if (token.Value == varName) token.Value = own;
+                        variables.Add(new() { Name = own });
+                        continue;
+                    }
                     // GHDL rejects the second declaration; Kmila lets it replace the first (rule 26).
                     SkipDiagnosticLog.Instance.AddConformance("GHDL-DUPLICATE-DECLARATION", nameToken!,
                         $"identifier \"{varName.ToLowerInvariant()}\" already used for a declaration",
@@ -1562,8 +1571,25 @@ public class VariableSyntetizer : ISControl
             if (typeDef.Kind == TypeKind.Enumeration)
             {
                 foreach (var literal in typeDef.LiteralConstants())
-                    if (!Variables.Any(v => v.Name.Equals(literal.Name, StringComparison.OrdinalIgnoreCase)))
-                        Variables.Add(literal);
+                {
+                    var earlier = Variables.FirstOrDefault(v => v.Name.Equals(literal.Name, StringComparison.OrdinalIgnoreCase))
+                                  ?? _comparator.FirstOrDefault(v => v.Name.Equals(literal.Name, StringComparison.OrdinalIgnoreCase));   // a port
+                    if (earlier is null) { Variables.Add(literal); continue; }
+                    if (string.Equals(earlier.Name, literal.Name, StringComparison.Ordinal)) continue;
+                    // A homograph spelled with other letter case (signal rx_data, then literal RX_DATA):
+                    // GHDL rejects it; Kmila keeps them apart by spelling (I7) — the literal and its later
+                    // uses spelled like it get a name of their own; its value stays the literal.
+                    string own = $"{literal.Name}__";
+                    while (Variables.Concat(_comparator).Any(v => v.Name.Equals(own, StringComparison.OrdinalIgnoreCase))) own += "_";
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-HOMOGRAPH", literal.Name,
+                        $"identifier \"{literal.Name.ToLowerInvariant()}\" already used for a declaration",
+                        $"keeps \"{earlier.Name}\" and the literal \"{literal.Name}\" of {typeName} apart by their spelling",
+                        _streamer.Previous?.SourceLine ?? 0);
+                    foreach (var token in _streamer.Slice(_streamer.Position, int.MaxValue))
+                        if (token.Value == literal.Name) token.Value = own;
+                    literal.Name = own;
+                    Variables.Add(literal);
+                }
             }
         }
     }

@@ -25,6 +25,15 @@ public class Entity {
     /// </summary>
     public HashSet<Variable> Generics { get; private set; } = new();
 
+    /// <summary>The objects of the entity's declarative part (C16), visible to its architectures.</summary>
+    public HashSet<Variable> Declarations { get; } = new();
+
+    /// <summary>
+    /// The entity's statement part (C16: passive concurrent assertions, processes and procedure
+    /// calls after <c>begin</c>), run with every architecture of the entity.
+    /// </summary>
+    public List<object> Statements { get; } = new();
+
     /// <summary>
     /// Gets the architecture of the entity.
     /// </summary>
@@ -56,7 +65,12 @@ public class Entity {
     /// Sets the architecture of the entity (resources are estimated from its synthesis: <c>Synthesis.ResourceEstimator</c>).
     /// </summary>
     /// <param name="architecture">The architecture to set.</param>
-    public void SetArchitecture(Architecture architecture) => Architecture = architecture;
+    public void SetArchitecture(Architecture architecture)
+    {
+        Architecture = architecture;
+        foreach (var statement in Statements)
+            if (!architecture.Tasks.Contains(statement)) architecture.Tasks.Insert(0, statement);
+    }
 
     /// <summary>
     /// Synthesizes the entity from raw data.
@@ -142,6 +156,20 @@ public class Entity {
             cancellationToken.ThrowIfCancellationRequested();
 
             var type = _streamer.Current?.Value.ToLower();
+            if (type == "begin")
+            {
+                _streamer.MoveNext();
+                ReadStatements(cancellationToken);
+                continue;
+            }
+            if (type is not ("generic" or "port"))
+            {
+                // C16: the entity's declarative part (constant, type, subtype, attribute, use, alias…).
+                var declarations = new VariableSyntetizer(_streamer, [.. Generics, .. Ports, .. Declarations]);
+                declarations.Syntetize(cancellationToken);
+                Declarations.UnionWith(declarations.Variables);
+                continue;
+            }
             _streamer.Expect(KEYWORDS);
             _streamer.Expect(PARENTHESIS);
             VariableSyntetizer syntetizer;
@@ -192,6 +220,28 @@ public class Entity {
                 $"missing \";\" at end of {clause} clause", $"ends the {clause} clause at its ')'");
         else _streamer.Expect(OPERATORS); // ;
 
+    }
+
+    /// <summary>
+    /// The entity's statement part (C16), up to its <c>end</c>: passive concurrent assertions,
+    /// processes and procedure calls, read with the entity's ports, generics and declarations.
+    /// </summary>
+    private void ReadStatements(CancellationToken cancellationToken)
+    {
+        HashSet<Variable> scope = [.. Generics, .. Ports, .. Declarations];
+        while (_streamer.Current is { } current && !Repositories.EndClause.Is(current, "end"))
+        {
+            string? label = null;
+            if (current.Type == IDENTIFIERS && _streamer.Peek()?.Value == ":")
+            {
+                label = current.Value;
+                _streamer.MoveNext();
+                _streamer.MoveNext();
+            }
+            Statements.Add(_streamer.Current is { } word && (Repositories.EndClause.Is(word, "assert") || Repositories.EndClause.Is(word, "process") || Repositories.EndClause.Is(word, "postponed"))
+                ? Repositories.ConcurrentStatements.ProcessOrAssert(_streamer, scope, label, null, cancellationToken)
+                : Repositories.ConcurrentStatements.ProcedureCall(_streamer, scope, label));
+        }
     }
 
     /// <summary>
