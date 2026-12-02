@@ -578,7 +578,10 @@ public class GenerateBlock : ISControl
                     break;
                 case "variable" or "type" or "subtype" or "attribute" or "alias" or "component":
                     // Other generate-local declarations are not modelled yet (G57): skip the
-                    // declaration as a whole instead of reading its pieces as statements.
+                    // declaration as a whole instead of reading its pieces as statements, and say so.
+                    SkipDiagnosticLog.Instance.AddWarning("VHD-LEFT-OUT", stream.Current.Value,
+                        $"Kmila does not model a generate-local '{stream.Current.Value.ToLowerInvariant()}' declaration yet (G57); it is left out",
+                        stream.Current.SourceLine);
                     stream.SkipPastSemicolon();
                     break;
                 default:

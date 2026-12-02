@@ -56,6 +56,15 @@ public partial class Operator
         return IrValues.Of(value ?? new object(), form.Kind);
     }
 
+    /// <summary>An operand as an error names it: its name (unless a temporary), type and value.</summary>
+    private static string Shown(OperandForm f, IrValue v)
+    {
+        string type = f.Type.ToString().ToLowerInvariant();
+        string value = Text(v);
+        return f.Name is "Temp" or "" || f.Name.StartsWith("Literal", StringComparison.Ordinal)
+            ? $"the {type} '{value}'" : $"\"{f.Name}\" ({type} '{value}')";
+    }
+
     [ThreadStatic] private static string? t_padded;
 
     /// <summary>
@@ -105,7 +114,8 @@ public partial class Operator
         if (string.Equals(OperatorName, "&", StringComparison.Ordinal))
             return IsText(lf) || IsText(rf) ? Text(l) + Text(r) : ConcatBits(l, lf) + ConcatBits(r, rf);
         if (lf.Type != rf.Type && !lf.IsStub && !rf.IsStub && !Coercible(lf, rf))
-            throw ParserException.TypeMismatch(lf.Type.ToString(), rf.Type.ToString(), null);
+            throw new SimulationRuntimeException(
+                $"the operator \"{OperatorName}\" is not defined between {Shown(lf, l)} and {Shown(rf, r)} (GHDL: no function declarations for operator \"{OperatorName}\")");
         switch (OperatorType)
         {
             case OperatorType.ASSIGNATION:
@@ -149,8 +159,8 @@ public partial class Operator
                     "!=" or "/=" => !ok1 || !ok2 || b1 != b2,
                     // G134: boolean is an enumeration (false, true): the relational operators order it.
                     _ when ok1 && ok2 => Relational(b1.CompareTo(b2)),
-                    _ => throw new InvalidOperationException(
-                        $"the operator '{OperatorName}' needs two booleans, got '{Text(l)}' {OperatorName} '{Text(r)}'"),
+                    _ => throw new SimulationRuntimeException(
+                        $"the operator \"{OperatorName}\" needs two booleans, got {Shown(lf, l)} and {Shown(rf, r)}"),
                 };
             case DATATYPES.STD_LOGIC:
             case DATATYPES.BIT:
@@ -174,8 +184,8 @@ public partial class Operator
                 return Relational(i1.CompareTo(i2));
             }
             default:
-                throw new InvalidOperationException(
-                    $"the operator '{OperatorName}' cannot compare {lf.Type} '{Text(l)}' ({lf.Name}) with {rf.Type} '{Text(r)}' ({rf.Name}): no comparison is defined for {lf.Type}");
+                throw new SimulationRuntimeException(
+                    $"the operator \"{OperatorName}\" cannot compare {Shown(lf, l)} with {Shown(rf, r)}: no comparison is defined for {lf.Type.ToString().ToLowerInvariant()}");
         }
     }
 
@@ -260,7 +270,8 @@ public partial class Operator
         }
         if (lf.IsStub || rf.IsStub) return 0;
         if (lf.Type is not (DATATYPES.INTEGER or DATATYPES.NATURAL) || rf.Type is not (DATATYPES.INTEGER or DATATYPES.NATURAL))
-            throw new InvalidOperationException($"The datatypes do not match: {lf.Name}:{lf.Type} - {rf.Name}:{rf.Type}");
+            throw new SimulationRuntimeException(
+                $"the operator \"{OperatorName}\" is arithmetic on integers; it got {Shown(lf, l)} and {Shown(rf, r)} (GHDL: no function declarations for operator \"{OperatorName}\")");
         if (!IsIntegral(l) || !IsIntegral(r))
             return IntegerArithmetic.ApplyReal(OperatorName, Double(l), Double(r));
         bool time = PhysicalTime.IsTimeMark(lf.TypeMark) || PhysicalTime.IsTimeMark(rf.TypeMark);
@@ -294,7 +305,7 @@ public partial class Operator
                 return StdLogic.IsX(s) ? new string('X', s.Length)
                     : LogicVector.TryToInteger(s, SignednessOf(vf), out var n) ? LogicVector.FromInteger(BigInteger.Abs(n), s.Length) : s;
             return TryInteger(v, out var m) ? LogicVector.ToInt32(BigInteger.Abs(m))
-                : throw new ParserException($"abs is not defined for '{s}'");
+                : throw new SimulationRuntimeException($"abs is not defined for {Shown(vf, v)}");
         }
         if (s.Length == 0) return '1';
         if (!OperatorName.Equals("not", StringComparison.OrdinalIgnoreCase)) return '0';

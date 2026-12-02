@@ -162,7 +162,10 @@ public class Entity {
                     progress.ReportPhase(1f, $"Parsed {Ports.Count} port(s)", ProcessingPhase.ParsingPorts);
                     break;
                 default:
-                    throw new NotImplementedException();
+                    // C16 → I7: other parts of an entity (constant, attribute, use, statements).
+                    throw new ParserException(
+                        $"Kmila cannot read '{type}' in an entity declaration yet (only generic and port clauses)",
+                        _streamer.Previous ?? _streamer.Current);
             }
             CloseClause(type ?? "port");
         }

@@ -374,8 +374,9 @@ public class Architecture
                                 // input port, type/width mismatch) must surface; only a
                                 // synthesis-complexity failure is blackboxed.
                                 catch (ParserException) { throw; }
-                                catch
+                                catch (Exception e) when (e is not OperationCanceledException)
                                 {
+                                    LeftOut("the generate", label, e);
                                     SkipGenerateBody(label);
                                 }
                                 return;
@@ -390,8 +391,9 @@ public class Architecture
                                 // A genuine validation rejection must surface; only a
                                 // synthesis-complexity failure is blackboxed.
                                 catch (ParserException) { throw; }
-                                catch
+                                catch (Exception e) when (e is not OperationCanceledException)
                                 {
+                                    LeftOut("the generate", label, e);
                                     SkipGenerateBody(label);
                                 }
                                 return;
@@ -399,6 +401,9 @@ public class Architecture
                                 // Case generate (VHDL-2008, G80): the simulator elaborates it to the
                                 // chosen alternative (GenerateUnroller); this analysis pass has no
                                 // model for it, so it is blackboxed like a failing for/if generate.
+                                SkipDiagnosticLog.Instance.AddInfo("VHD-CASE-GENERATE", label,
+                                    $"case-generate \"{label}\" is elaborated by the simulator (it runs the chosen alternative); this view of the architecture (synthesis, flow) leaves it out",
+                                    _streamer.Previous?.SourceLine ?? 0);
                                 while (_streamer.Current != null && !_streamer.Current.Value.Equals("generate", StringComparison.OrdinalIgnoreCase))
                                     _streamer.MoveNext();
                                 _streamer.MoveNext(); // the header's 'generate'
@@ -424,8 +429,9 @@ public class Architecture
                                         Instances.Add(entityInstance);
                                     }
                                 }
-                                catch
+                                catch (Exception e) when (e is not OperationCanceledException)
                                 {
+                                    LeftOut("the instance", label, e);
                                     _streamer.SkipPastSemicolon();
                                 }
                                 return;
@@ -462,8 +468,9 @@ public class Architecture
                                 Instances.Add(instance);
                             }
                         }
-                        catch
+                        catch (Exception e) when (e is not OperationCanceledException)
                         {
+                            LeftOut("the instance", label, e);
                             _streamer.SkipPastSemicolon();
                         }
                         return;
@@ -592,11 +599,25 @@ public class Architecture
             if (pushed) _blockStack.Pop();
             throw;
         }
-        catch
+        catch (Exception e)
         {
             if (pushed) _blockStack.Pop();
+            LeftOut("the block", label, e);
             SkipBlockBody(label);
         }
+    }
+
+    /// <summary>
+    /// Regla 25 (v3.2.5 I6): a construct this view of the architecture could not read is left out
+    /// with a warning that says which one, where and why — never silently. (GHDL may accept it: a
+    /// limitation of Kmila, not an error of the design.)
+    /// </summary>
+    private void LeftOut(string what, string label, Exception e)
+    {
+        int line = e is ISourcePosition { Line: > 0 } at ? at.Line : _streamer.Current?.SourceLine ?? 0;
+        string reason = e is ParserException { Reason.Length: > 0 } p ? p.Reason : e.Message;
+        SkipDiagnosticLog.Instance.AddWarning("VHD-LEFT-OUT", label,
+            $"Kmila could not read {what} \"{label}\" ({reason}); it is left out of this design", line);
     }
 
     /// <summary>

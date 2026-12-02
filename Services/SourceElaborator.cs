@@ -213,173 +213,184 @@ public sealed partial class SourceElaborator
             emittedTypes.TryAdd(name, text);
 
         int cursor = 0;
-        foreach (Match im in VhdlUnitText.InstanceRe.Matches(body))
+        // An error about an instance (unit not found, a port it cannot connect) cites the instance's
+        // line in its file (regla 25), not position 0.
+        Match? current = null;
+        try
         {
-            bodySb.Append(body, cursor, im.Index - cursor);
-            cursor = im.Index + im.Length;
-            // The instance's port connections and alias declarations are all its line.
-            string instanceMarker = PinnedAt(im.Index);
-
-            string label = im.Groups["label"].Value;
-            string entName = im.Groups["ent"].Value;
-            string portMapRaw = im.Groups["pmap"].Value;
-            string genericMapRaw = im.Groups["gmap"].Success ? im.Groups["gmap"].Value : string.Empty;
-
-            // Labelled concurrent statements the instance regex misreads.
-            if (VhdlUnitText.IsControlFlowLabel(label, entName)) { bodySb.Append(im.Value); continue; }
-
-            var resolved = Resolve(im, specs, config, lib, out bool open);
-            if (open)
+            foreach (Match im in VhdlUnitText.InstanceRe.Matches(body))
             {
-                bodySb.AppendLine($"  -- {label} : {entName} bound to open (not elaborated)");
-                bodySb.AppendLine(MarkerAt(cursor));
-                continue;
-            }
-            // Unknown unit: left as written, so the parser reports it.
-            if (resolved == null) { bodySb.Append(im.Value); continue; }
-            var (child, childArch, childBlock, binding) = resolved;
-            // A binding with its own maps (G80): entity ⇐ component ⇐ actual.
-            if (binding?.PortMap is { } bindingPorts) portMapRaw = ComposeMap(bindingPorts, portMapRaw);
-            if (binding?.GenericMap is { } bindingGenerics) genericMapRaw = ComposeMap(bindingGenerics, genericMapRaw, substitute: true);
+                current = im;
+                bodySb.Append(body, cursor, im.Index - cursor);
+                cursor = im.Index + im.Length;
+                // The instance's port connections and alias declarations are all its line.
+                string instanceMarker = PinnedAt(im.Index);
 
-            // For each port, allocate an alias signal in the parent's decl section.
-            // The inlined body references the alias rather than the mapped
-            // expression directly, which keeps sensitivity lists, subscript LHS
-            // targets and concurrent assignments valid — even when the parent maps
-            // a slice or a literal to a child port. `in` aliases are driven from the
-            // actual, `out` aliases drive it.
-            var rename = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var portMappings = BuildPortMappings(child.Ports, portMapRaw);
-            var portInfo = ExtractPortInfo(child.EntityText);
+                string label = im.Groups["label"].Value;
+                string entName = im.Groups["ent"].Value;
+                string portMapRaw = im.Groups["pmap"].Value;
+                string genericMapRaw = im.Groups["gmap"].Success ? im.Groups["gmap"].Value : string.Empty;
 
-            // F-G-06 sibling-collision fix: the caller's path prefix composes into
-            // the alias prefix (`u1__u_scan__foo` / `u2__u_scan__foo`).
-            string aliasPrefix = $"{pathPrefix}{label}__";
-            // The numeric package the child's own context clause selects (std_logic_signed…).
-            PackageRegistry.Instance.RegisterUnitArithmetic(aliasPrefix, child.Context + "\n" + childArch.Context);
-            // A formal written with selectors (`p.lo => a`, `v(0) => b`) renames
-            // and declares its base port once; each association wires its part.
-            // An input left `open` or not associated takes its default (LRM 6.5.6.3): its
-            // alias is declared with the default and has no driver; an output left
-            // `open` gets its own alias too, so it never drives a parent signal of
-            // the same name.
-            portMappings.RemoveAll(kv => kv.Value.Equals("open", StringComparison.OrdinalIgnoreCase));
-            portMappings = portMappings.Select(kv => WithoutTypeConversions(kv, portInfo, label)).ToList();
-            var associated = portMappings.Select(kv => FormalBase(kv.Key)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var unassociated = portInfo.Where(p => !associated.Contains(p.Key))
-                .Select(p => p.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            // An `inout` formal is its actual (G53): the child reads the resolved
-            // value and its drivers join the actual's, with no copy in either
-            // direction (two copies of a resolved signal would latch each other).
-            // Whole formals → their actual text (`a => x`; `a(0) => x` is a partial association).
-            var actualOf = portMappings.Where(kv => string.Equals(kv.Key, FormalBase(kv.Key), StringComparison.OrdinalIgnoreCase))
-                .GroupBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.First().Value.Trim(), StringComparer.OrdinalIgnoreCase);
-            var inoutActuals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var kv in portMappings)
-            {
-                if (!portInfo.TryGetValue(FormalBase(kv.Key), out var pi) || !pi.IsInout) continue;
-                if (!string.Equals(kv.Key, FormalBase(kv.Key), StringComparison.OrdinalIgnoreCase) || !StaticNameRe().IsMatch(kv.Value.Trim()))
-                    throw new ParserException($"inout port \"{kv.Key}\" of {label} must be associated with a signal name (\"{kv.Value.Trim()}\" is not supported yet)", 0, 0);
-                inoutActuals[kv.Key] = kv.Value.Trim();
-            }
-            foreach (var kv in portMappings)
-                rename[FormalBase(kv.Key)] = inoutActuals.TryGetValue(kv.Key, out var actual) ? actual : aliasPrefix + FormalBase(kv.Key);
-            foreach (var formal in unassociated)
-                rename[formal] = aliasPrefix + formal;
+                // Labelled concurrent statements the instance regex misreads.
+                if (VhdlUnitText.IsControlFlowLabel(label, entName)) { bodySb.Append(im.Value); continue; }
 
-            // Generic values: the child's defaults, overridden by the generic map
-            // (P4: without the defaults the alias declarations would keep
-            // unresolved `WIDTH-1` bounds).
-            var genericValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            ExtractGenericDefaults(genericValues, child.EntityText);
-            ApplyGenericMap(genericValues, child.Generics, genericMapRaw);
-
-            // Flatten the child's own instances and generates first, so the
-            // fragments renamed here already have every descendant inlined.
-            var (grandDecl, grandBody, childLocals) = Inline(childArch, childBlock, lib, genericValues, depth + 1, aliasPrefix);
-            foreach (var sig in childArch.LocalSignals.Concat(childLocals))
-                rename[sig] = aliasPrefix + sig;
-
-            // Substitute port + signal names in the child's body & decl.
-            string childDecl = VhdlUnitText.RenameTokens(grandDecl, rename);
-            string childBody = VhdlUnitText.RenameTokens(grandBody, rename);
-
-            // Apply generic substitutions on top.
-            foreach (var kv in genericValues)
-            {
-                childDecl = VhdlUnitText.RenameTokens(childDecl, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                    { [kv.Key] = kv.Value });
-                childBody = VhdlUnitText.RenameTokens(childBody, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                    { [kv.Key] = kv.Value });
-            }
-
-            childDecl = DeduplicateTypes(childDecl, ref childBody, emittedTypes, aliasPrefix);
-
-            declSb.AppendLine();
-            declSb.AppendLine(instanceMarker);
-            declSb.AppendLine($"  -- ↓ inlined from component {label} : {entName}");
-            // Declaration order = association order (the flattened text must stay stable), then the defaults.
-            foreach (var formal in portMappings.Select(kv => FormalBase(kv.Key)).Distinct(StringComparer.OrdinalIgnoreCase).Concat(unassociated))
-            {
-                if (inoutActuals.ContainsKey(formal)) continue;
-                var aliasName = aliasPrefix + formal;
-                if (portInfo.TryGetValue(formal, out var info))
+                var resolved = Resolve(im, specs, config, lib, out bool open);
+                if (open)
                 {
-                    // P4: port type text may reference the child's generics
-                    // (`STD_LOGIC_VECTOR(WIDTH-1 downto 0)`): substitute them so the
-                    // parent's parser sees concrete bounds.
-                    string typeText = info.TypeText;
-                    foreach (var gv in genericValues)
-                    {
-                        typeText = VhdlUnitText.RenameTokens(typeText,
-                            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                                { [gv.Key] = gv.Value });
-                    }
-                    // An unassociated port starts at its default; an input associated with a
-                    // plain signal is that signal (one object in the LRM), so its alias starts
-                    // at the actual's value, not at 'U' for the first delta (G88).
-                    string init = unassociated.Contains(formal) && info.Default is { } d ? $" := {d}"
-                        : !info.IsOutput && actualOf.TryGetValue(formal, out var actual)
-                          && System.Text.RegularExpressions.Regex.IsMatch(actual, global::Parser.Models.Constants.IDENTIFIERS) ? $" := {actual}"
-                        : "";
-                    declSb.AppendLine($"  signal {aliasName} : {typeText}{init};");
-                }
-                else
-                {
-                    declSb.AppendLine($"  signal {aliasName} : STD_LOGIC;");
-                }
-            }
-            declSb.Append(childDecl);
-
-            bodySb.AppendLine();
-            bodySb.AppendLine(instanceMarker);
-            bodySb.AppendLine($"  -- ↓ inlined body for component {label} : {entName}");
-            foreach (var kv in portMappings)
-            {
-                var aliasName = aliasPrefix + kv.Key;
-                var mapped = kv.Value;
-                if (inoutActuals.ContainsKey(kv.Key)) continue;
-                if (!portInfo.TryGetValue(FormalBase(kv.Key), out var info))
-                {
-                    bodySb.AppendLine($"  {aliasName} <= {mapped};");
+                    bodySb.AppendLine($"  -- {label} : {entName} bound to open (not elaborated)");
+                    bodySb.AppendLine(MarkerAt(cursor));
                     continue;
                 }
-                if (info.IsOutput)
+                // Unknown unit: left as written, so the parser reports it.
+                if (resolved == null) { bodySb.Append(im.Value); continue; }
+                var (child, childArch, childBlock, binding) = resolved;
+                // A binding with its own maps (G80): entity ⇐ component ⇐ actual.
+                if (binding?.PortMap is { } bindingPorts) portMapRaw = ComposeMap(bindingPorts, portMapRaw);
+                if (binding?.GenericMap is { } bindingGenerics) genericMapRaw = ComposeMap(bindingGenerics, genericMapRaw, substitute: true);
+
+                // For each port, allocate an alias signal in the parent's decl section.
+                // The inlined body references the alias rather than the mapped
+                // expression directly, which keeps sensitivity lists, subscript LHS
+                // targets and concurrent assignments valid — even when the parent maps
+                // a slice or a literal to a child port. `in` aliases are driven from the
+                // actual, `out` aliases drive it.
+                var rename = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var portMappings = BuildPortMappings(child.Ports, portMapRaw);
+                var portInfo = ExtractPortInfo(child.EntityText);
+
+                // F-G-06 sibling-collision fix: the caller's path prefix composes into
+                // the alias prefix (`u1__u_scan__foo` / `u2__u_scan__foo`).
+                string aliasPrefix = $"{pathPrefix}{label}__";
+                // The numeric package the child's own context clause selects (std_logic_signed…).
+                PackageRegistry.Instance.RegisterUnitArithmetic(aliasPrefix, child.Context + "\n" + childArch.Context);
+                // A formal written with selectors (`p.lo => a`, `v(0) => b`) renames
+                // and declares its base port once; each association wires its part.
+                // An input left `open` or not associated takes its default (LRM 6.5.6.3): its
+                // alias is declared with the default and has no driver; an output left
+                // `open` gets its own alias too, so it never drives a parent signal of
+                // the same name.
+                portMappings.RemoveAll(kv => kv.Value.Equals("open", StringComparison.OrdinalIgnoreCase));
+                portMappings = portMappings.Select(kv => WithoutTypeConversions(kv, portInfo, label)).ToList();
+                var associated = portMappings.Select(kv => FormalBase(kv.Key)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var unassociated = portInfo.Where(p => !associated.Contains(p.Key))
+                    .Select(p => p.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                // An `inout` formal is its actual (G53): the child reads the resolved
+                // value and its drivers join the actual's, with no copy in either
+                // direction (two copies of a resolved signal would latch each other).
+                // Whole formals → their actual text (`a => x`; `a(0) => x` is a partial association).
+                var actualOf = portMappings.Where(kv => string.Equals(kv.Key, FormalBase(kv.Key), StringComparison.OrdinalIgnoreCase))
+                    .GroupBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First().Value.Trim(), StringComparer.OrdinalIgnoreCase);
+                var inoutActuals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in portMappings)
                 {
-                    bodySb.AppendLine($"  {mapped} <= {aliasName};");
+                    if (!portInfo.TryGetValue(FormalBase(kv.Key), out var pi) || !pi.IsInout) continue;
+                    if (!string.Equals(kv.Key, FormalBase(kv.Key), StringComparison.OrdinalIgnoreCase) || !StaticNameRe().IsMatch(kv.Value.Trim()))
+                        throw new ParserException($"inout port \"{kv.Key}\" of {label} must be associated with a signal name (\"{kv.Value.Trim()}\" is not supported yet)", 0, 0);
+                    inoutActuals[kv.Key] = kv.Value.Trim();
                 }
-                else
+                foreach (var kv in portMappings)
+                    rename[FormalBase(kv.Key)] = inoutActuals.TryGetValue(kv.Key, out var actual) ? actual : aliasPrefix + FormalBase(kv.Key);
+                foreach (var formal in unassociated)
+                    rename[formal] = aliasPrefix + formal;
+
+                // Generic values: the child's defaults, overridden by the generic map
+                // (P4: without the defaults the alias declarations would keep
+                // unresolved `WIDTH-1` bounds).
+                var genericValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                ExtractGenericDefaults(genericValues, child.EntityText);
+                ApplyGenericMap(genericValues, child.Generics, genericMapRaw);
+
+                // Flatten the child's own instances and generates first, so the
+                // fragments renamed here already have every descendant inlined.
+                var (grandDecl, grandBody, childLocals) = Inline(childArch, childBlock, lib, genericValues, depth + 1, aliasPrefix);
+                foreach (var sig in childArch.LocalSignals.Concat(childLocals))
+                    rename[sig] = aliasPrefix + sig;
+
+                // Substitute port + signal names in the child's body & decl.
+                string childDecl = VhdlUnitText.RenameTokens(grandDecl, rename);
+                string childBody = VhdlUnitText.RenameTokens(grandBody, rename);
+
+                // Apply generic substitutions on top.
+                foreach (var kv in genericValues)
                 {
-                    bodySb.AppendLine($"  {aliasName} <= {mapped};");
+                    childDecl = VhdlUnitText.RenameTokens(childDecl, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                        { [kv.Key] = kv.Value });
+                    childBody = VhdlUnitText.RenameTokens(childBody, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                        { [kv.Key] = kv.Value });
                 }
+
+                childDecl = DeduplicateTypes(childDecl, ref childBody, emittedTypes, aliasPrefix);
+
+                declSb.AppendLine();
+                declSb.AppendLine(instanceMarker);
+                declSb.AppendLine($"  -- ↓ inlined from component {label} : {entName}");
+                // Declaration order = association order (the flattened text must stay stable), then the defaults.
+                foreach (var formal in portMappings.Select(kv => FormalBase(kv.Key)).Distinct(StringComparer.OrdinalIgnoreCase).Concat(unassociated))
+                {
+                    if (inoutActuals.ContainsKey(formal)) continue;
+                    var aliasName = aliasPrefix + formal;
+                    if (portInfo.TryGetValue(formal, out var info))
+                    {
+                        // P4: port type text may reference the child's generics
+                        // (`STD_LOGIC_VECTOR(WIDTH-1 downto 0)`): substitute them so the
+                        // parent's parser sees concrete bounds.
+                        string typeText = info.TypeText;
+                        foreach (var gv in genericValues)
+                        {
+                            typeText = VhdlUnitText.RenameTokens(typeText,
+                                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                                    { [gv.Key] = gv.Value });
+                        }
+                        // An unassociated port starts at its default; an input associated with a
+                        // plain signal is that signal (one object in the LRM), so its alias starts
+                        // at the actual's value, not at 'U' for the first delta (G88).
+                        string init = unassociated.Contains(formal) && info.Default is { } d ? $" := {d}"
+                            : !info.IsOutput && actualOf.TryGetValue(formal, out var actual)
+                              && System.Text.RegularExpressions.Regex.IsMatch(actual, global::Parser.Models.Constants.IDENTIFIERS) ? $" := {actual}"
+                            : "";
+                        declSb.AppendLine($"  signal {aliasName} : {typeText}{init};");
+                    }
+                    else
+                    {
+                        declSb.AppendLine($"  signal {aliasName} : STD_LOGIC;");
+                    }
+                }
+                declSb.Append(childDecl);
+
+                bodySb.AppendLine();
+                bodySb.AppendLine(instanceMarker);
+                bodySb.AppendLine($"  -- ↓ inlined body for component {label} : {entName}");
+                foreach (var kv in portMappings)
+                {
+                    var aliasName = aliasPrefix + kv.Key;
+                    var mapped = kv.Value;
+                    if (inoutActuals.ContainsKey(kv.Key)) continue;
+                    if (!portInfo.TryGetValue(FormalBase(kv.Key), out var info))
+                    {
+                        bodySb.AppendLine($"  {aliasName} <= {mapped};");
+                        continue;
+                    }
+                    if (info.IsOutput)
+                    {
+                        bodySb.AppendLine($"  {mapped} <= {aliasName};");
+                    }
+                    else
+                    {
+                        bodySb.AppendLine($"  {aliasName} <= {mapped};");
+                    }
+                }
+                // The child's actual concurrent body.
+                bodySb.Append(childBody);
+                bodySb.AppendLine();
+                bodySb.AppendLine($"  -- ↑ end inlined body for {label} : {entName}");
+                // The parent's statements resume at the instance's last line.
+                bodySb.AppendLine(MarkerAt(cursor));
             }
-            // The child's actual concurrent body.
-            bodySb.Append(childBody);
-            bodySb.AppendLine();
-            bodySb.AppendLine($"  -- ↑ end inlined body for {label} : {entName}");
-            // The parent's statements resume at the instance's last line.
-            bodySb.AppendLine(MarkerAt(cursor));
+        }
+        catch (ParserException e) when (e.Line == 0 && current is not null)
+        {
+            throw e.Relocated(arch.File, bodyLines.LineOf(current.Index));
         }
         // Trailing text after the last instance.
         bodySb.Append(body, cursor, body.Length - cursor);
