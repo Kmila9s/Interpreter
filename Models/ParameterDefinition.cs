@@ -107,6 +107,13 @@ public class ParameterDefinition
             variable.CopyShapeFrom(shaped);
             variable.Size = shaped.Size;
         }
+        // Without an actual (the body read once at analysis), a record formal takes its type's
+        // layout, so `a.re` in the body names its field (G135).
+        else if (CustomTypeName is { } named && Services.PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Record, Layout: { } layout })
+        {
+            variable.Layout = layout;
+            variable.Size = layout.Width;
+        }
         if (Type != Constants.DATATYPES.STD_LOGIC_VECTOR) return variable;
 
         // Set once: the Size setter fits the value to it.

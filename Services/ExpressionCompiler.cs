@@ -54,6 +54,11 @@ internal sealed class ExpressionCompiler
     /// <summary>The compiled expression.</summary>
     public IrExpr Compile()
     {
+        if (ReservedNames.Instance.OperatorNameIn(_text) is { } word)
+            throw new ParserException(
+                $"Kmila cannot yet read the operator word '{word}' as the name declared with it inside an expression " +
+                $"(G136; GHDL rejects the declaration too: «an identifier is expected instead of '{word}'»); give it another name",
+                SourceLine, 0, word);
         var profile = ParseProfile.Enabled ? System.Diagnostics.Stopwatch.StartNew() : null;
         var postfix = new ShuntingYard(WithUnarySigns([.. Syntetize()])).Result.ToArray();
         profile?.Stop();

@@ -248,6 +248,7 @@ public class VariableSyntetizer : ISControl
             bool colonMissing = false;
             while (_streamer.Current?.Value != ":")
             {
+                ReservedNames.Instance.TryDeclare(_streamer); // `signal range : …` (I4i, C17)
                 if (variables.Count > 0 && _streamer.Current is { Type: KEYWORDS } typeWord
                     && _streamer.Peek()?.Value is not (":" or ","))
                 {
@@ -1430,9 +1431,10 @@ public class VariableSyntetizer : ISControl
     /// architecture and registers them into <paramref name="into"/>. Returns the
     /// parsed types so the caller can publish enum literals.
     /// </summary>
-    public static IReadOnlyList<TypeDefinition> RegisterTypeDeclarations(string declarativeText, TypeRegistry into)
+    public static IReadOnlyList<TypeDefinition> RegisterTypeDeclarations(string declarativeText, TypeRegistry into, int firstLine)
     {
-        var streamer = TokenStream.FromLines(declarativeText.Split('\n'));
+        // Lines from firstLine, the text's own line in its file, so a notice cites the user's line.
+        var streamer = TokenStream.FromLines(declarativeText.Split('\n'), firstLine);
         var parser = new VariableSyntetizer(streamer, new HashSet<Variable>(), TypeRegistry: into);
         while (streamer.Current != null)
         {
@@ -1661,12 +1663,14 @@ public class VariableSyntetizer : ISControl
             }
 
             var names = new List<string>();
+            ReservedNames.Instance.TryDeclare(_streamer); // a field named `buffer` (I4i)
             while (_streamer.Current?.Type == IDENTIFIERS)
             {
                 names.Add(_streamer.Current.Value);
                 _streamer.MoveNext();
                 if (_streamer.Current?.Value != ",") break;
                 _streamer.MoveNext(); // ','
+                ReservedNames.Instance.TryDeclare(_streamer);
             }
             if (names.Count == 0 || _streamer.Current?.Value != ":")
             {
@@ -2487,6 +2491,8 @@ public class VariableSyntetizer : ISControl
     /// </summary>
     public void ConsumeBegin(string region)
     {
+        // The statements read a name declared with a keyword's spelling as that name (I4i).
+        ReservedNames.Instance.RetypeUses(_streamer);
         if (Interpreter.Repositories.EndClause.Is(_streamer.Current, "begin")) { _streamer.MoveNext(); return; }
         if (StatementStartedAt is { } at && ReferenceEquals(at, _streamer.Current))
         {

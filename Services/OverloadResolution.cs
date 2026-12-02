@@ -22,7 +22,7 @@ internal static class OverloadResolution
         var kinds = actuals.Select(a => KindOf(ExpressionCompiler.Compile(a, scope, line))).ToList();
         var matches = candidates.Where(c => Accepts(c, kinds)).ToList();
         if (matches.Count == 1) return matches[0];
-        string call = $"{name}({string.Join(", ", kinds.Select(Show))})";
+        string call = $"{name}({string.Join(", ", kinds.Select(k => k.Show))})";
         var pool = matches.Count > 1 ? matches : candidates.Where(c => c.Parameters.Count == kinds.Count).ToList();
         var chosen = (pool.Count > 0 ? pool : candidates)[^1];
         string list = string.Join("; ", (matches.Count > 1 ? matches : candidates).Select(c => c.GetSignature()));
@@ -32,27 +32,47 @@ internal static class OverloadResolution
         return chosen;
     }
 
-    private enum Kind { Unknown, Integer, Real, Vector, Logic, Boolean, Text }
+    private enum Kind { Unknown, Integer, Real, Vector, Logic, Boolean, Text, Record }
 
-    private static string Show(Kind k) => k switch
+    /// <summary>A static type as far as overloads tell them apart; a record carries its type name.</summary>
+    private readonly record struct Static(Kind Kind, string? Record = null)
     {
-        Kind.Vector => "a vector",
-        Kind.Logic => "a std_logic",
-        Kind.Integer => "an integer",
-        Kind.Real => "a real",
-        Kind.Boolean => "a boolean",
-        Kind.Text => "a string",
-        _ => "an expression of unknown type",
-    };
+        public static readonly Static Unknown = new(Kind.Unknown);
 
-    private static bool Accepts(FunctionDefinition f, IReadOnlyList<Kind> kinds)
+        public string Show => Kind switch
+        {
+            Kind.Vector => "a vector",
+            Kind.Logic => "a std_logic",
+            Kind.Integer => "an integer",
+            Kind.Real => "a real",
+            Kind.Boolean => "a boolean",
+            Kind.Text => "a string",
+            Kind.Record => $"a record {Record}",
+            _ => "an expression of unknown type",
+        };
+
+        public bool Excludes(Static other) =>
+            Kind != Kind.Unknown && other.Kind != Kind.Unknown
+            && (Kind != other.Kind || (Kind == Kind.Record && !string.Equals(Record, other.Record, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static bool Accepts(FunctionDefinition f, IReadOnlyList<Static> kinds)
     {
         if (kinds.Count > f.Parameters.Count || f.Parameters.Skip(kinds.Count).Any(p => p.DefaultValue is null)) return false;
         for (int i = 0; i < kinds.Count; i++)
-            if (kinds[i] != Kind.Unknown && OfType(f.Parameters[i].Type, f.Parameters[i].TypeMark) is var k && k != Kind.Unknown && k != kinds[i])
-                return false;
+            if (OfParameter(f.Parameters[i]).Excludes(kinds[i])) return false;
         return true;
     }
+
+    // A parameter of a record type (G135): its record name; otherwise its scalar or vector kind.
+    private static Static OfParameter(ParameterDefinition p) =>
+        p.CustomTypeName is { } named && PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Record }
+            ? new Static(Kind.Record, named)
+            : new Static(OfType(p.Type, p.TypeMark));
+
+    // An object's static type: a record (it has a field layout) by its type name.
+    private static Static OfObject(Variable v) =>
+        v.Layout is not null && v.CustomTypeName is { } named ? new Static(Kind.Record, named) : new Static(OfType(v.Type, v.TypeMark));
 
     private static Kind OfType(DATATYPES type, string? mark) => type switch
     {
@@ -66,21 +86,22 @@ internal static class OverloadResolution
 
     // The static type of a compiled actual: an operand's own type; a comparison is a boolean;
     // another operator gives its first operand's type.
-    private static Kind KindOf(Ir.IrExpr expr)
+    private static Static KindOf(Ir.IrExpr expr)
     {
-        if (expr.Postfix.Length == 0) return Kind.Unknown;
-        if (expr.Postfix[^1] is Operator { OperatorType: OperatorType.COMPARATION }) return Kind.Boolean;
+        if (expr.Postfix.Length == 0) return Static.Unknown;
+        if (expr.Postfix[^1] is Operator { OperatorType: OperatorType.COMPARATION }) return new(Kind.Boolean);
         return expr.Postfix[0] switch
         {
-            Variable v => v.Name.StartsWith("Literal", StringComparison.Ordinal) && v.Type == DATATYPES.INTEGER && v.Value is double ? Kind.Real : OfType(v.Type, v.TypeMark),
-            int or long => Kind.Integer,
-            double => Kind.Real,
-            DeferredUserFunction u => OfType(u.ReturnType, null),
-            DeferredFunction f => OfType(f.ResultType, null),
-            DeferredIndex d => d.IsSlice || d.Source.ElementSize > 1 ? Kind.Vector : Kind.Logic,
-            DynamicIndex => Kind.Logic,
-            string s when HdlLiteral.TryBits(s, out string bits) => bits.Length == 1 && s.StartsWith('\'') ? Kind.Logic : Kind.Vector,
-            _ => Kind.Unknown,
+            Variable v => v.Name.StartsWith("Literal", StringComparison.Ordinal) && v.Type == DATATYPES.INTEGER && v.Value is double ? new(Kind.Real) : OfObject(v),
+            int or long => new(Kind.Integer),
+            double => new(Kind.Real),
+            DeferredUserFunction u => new(OfType(u.ReturnType, null)),
+            DeferredFunction f => new(OfType(f.ResultType, null)),
+            DeferredIndex d => new(d.IsSlice || d.Source.ElementSize > 1 ? Kind.Vector : Kind.Logic),
+            DynamicIndex => new(Kind.Logic),
+            FieldRead r when r.Path.StaticShape is { } field => OfObject(field), // `a.re` (G135)
+            string s when HdlLiteral.TryBits(s, out string bits) => new(bits.Length == 1 && s.StartsWith('\'') ? Kind.Logic : Kind.Vector),
+            _ => Static.Unknown,
         };
     }
 }
