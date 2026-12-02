@@ -24,6 +24,7 @@ public partial class Operator
     /// </summary>
     public IrValue Apply(IrValue l, OperandForm lf, IrValue r, OperandForm rf, out OperandForm form)
     {
+        if (lf.Type != rf.Type) (l, lf, r, rf) = (Natural(l, lf, rf), NaturalForm(lf, rf), Natural(r, rf, lf), NaturalForm(rf, lf));
         object? result = Solve(l, lf, r, rf);
         var type = lf.Type;
         object? value = ValueSetter.As(result, type);
@@ -54,6 +55,39 @@ public partial class Operator
         form = new OperandForm(vf.Type, vf.TypeMark, size, false, "Temp", null, BoxedShapes.Of(value)) { Arith = _resultArith };
         return IrValues.Of(value ?? new object(), form.Kind);
     }
+
+    [ThreadStatic] private static string? t_padded;
+
+    /// <summary>
+    /// What GHDL says about the last operation of this thread that had to extend an operand
+    /// (vectors of different widths, rule 26), cleared by reading it; null when none did.
+    /// </summary>
+    internal static string? TakePadding()
+    {
+        var padded = t_padded;
+        t_padded = null;
+        return padded;
+    }
+
+    // Rule 26 (v3.2.5 I4j): operand types GHDL has no operator for, given their natural meaning —
+    // a std_logic in a boolean operation is "= '1'", a std_logic in integer arithmetic is 0 or 1.
+    // The analysis already said so (ExpressionCompiler.CheckOperandTypes); here only the value.
+    private bool LogicAsBoolean(OperandForm own, OperandForm other) =>
+        _op is "and" or "or" or "xor" or "nand" or "nor" or "xnor"
+        && own.Type is DATATYPES.STD_LOGIC or DATATYPES.BIT && other.Type == DATATYPES.BOOLEAN;
+
+    private bool LogicAsInteger(OperandForm own, OperandForm other) =>
+        OperatorType == OperatorType.ARITH_OPERATION && own.Type is DATATYPES.STD_LOGIC or DATATYPES.BIT && other.Type is DATATYPES.INTEGER or DATATYPES.NATURAL;
+
+    private IrValue Natural(IrValue v, OperandForm own, OperandForm other) =>
+        LogicAsBoolean(own, other) ? IrValues.Of(Truth.Of(Box(v, own)), IrTypeKind.Boolean)
+        : LogicAsInteger(own, other) ? IrValues.Of(Truth.Of(Box(v, own)) ? 1 : 0, IrTypeKind.Integer)
+        : v;
+
+    private OperandForm NaturalForm(OperandForm own, OperandForm other) =>
+        LogicAsBoolean(own, other) ? own with { Type = DATATYPES.BOOLEAN, Size = 0 }
+        : LogicAsInteger(own, other) ? own with { Type = DATATYPES.INTEGER, Size = 0 }
+        : own;
 
     private static string? ResultMark(string? left, string? right)
     {
@@ -171,8 +205,16 @@ public partial class Operator
         string clean1 = StripLiteralQuotes(Text(l)), clean2 = StripLiteralQuotes(Text(r));
         int size1 = lf.Size > 0 ? lf.Size : clean1.Length, size2 = rf.Size > 0 ? rf.Size : clean2.Length;
         if (size1 != size2)
-            throw new ParserException(
-                $"Vector size mismatch in '{OperatorName}' operation: '{lf.Name}' has {size1} bits, '{rf.Name}' has {size2} bits");
+        {
+            // GHDL stops the simulation (an assertion of STD_LOGIC_1164); the strict run does too.
+            // Otherwise the shorter operand is extended with '0' on the left (rule 26, I4j).
+            if (RunRules.Strict)
+                throw new SimulationRuntimeException(
+                    $"arguments of overloaded '{OperatorName}' operator are not of the same length: '{lf.Name}' has {size1} bits, '{rf.Name}' has {size2} bits");
+            int width = Math.Max(size1, size2);
+            t_padded = $"arguments of overloaded '{OperatorName}' operator are not of the same length ('{lf.Name}' has {size1} bits, '{rf.Name}' {size2})";
+            (clean1, clean2, size1, size2) = (clean1.PadLeft(width, '0'), clean2.PadLeft(width, '0'), width, width);
+        }
         if (clean1.Length < size1) clean1 = clean1.PadLeft(size1, '0');
         if (clean2.Length < size2) clean2 = clean2.PadLeft(size2, '0');
         if (OperatorName is "?=" or "?/=")

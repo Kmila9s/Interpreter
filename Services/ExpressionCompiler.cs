@@ -63,8 +63,72 @@ internal sealed class ExpressionCompiler
         var postfix = new ShuntingYard(WithUnarySigns([.. Syntetize()])).Result.ToArray();
         profile?.Stop();
         ParseProfile.RecordExpressionCompile(profile?.ElapsedTicks ?? 0);
+        CheckOperandTypes(postfix);
         return new IrExpr(postfix, _text, SourceLine);
     }
+
+    /// <summary>The static type of a postfix entry as far as <see cref="CheckOperandTypes"/> knows it.</summary>
+    private readonly record struct StaticOperand(Constants.DATATYPES? Type, int Size, string Name);
+
+    /// <summary>
+    /// Rule 26 (v3.2.5 I4j): operands of declared types that GHDL has no operator for (an analysis
+    /// error in GHDL) — a std_logic with a boolean in <c>and</c>/<c>or</c>/…, a std_logic in integer
+    /// arithmetic. Kmila runs them with their natural meaning (<see cref="Operator"/>) and says so
+    /// here, at the expression's line. (Vectors of different widths in a logical operation are a
+    /// simulation error in GHDL, so the run reports them: <see cref="Ir.IrExpr"/>.) Only operands whose type is certain (declared objects, literals,
+    /// comparisons) are checked; anything else is not judged.
+    /// </summary>
+    private void CheckOperandTypes(object[] postfix)
+    {
+        var stack = new List<StaticOperand>();
+        foreach (var item in postfix)
+        {
+            if (item is not Operator op)
+            {
+                stack.Add(item is Variable { IsStub: false } v ? new(v.Type, v.Size, v.Name) : new(null, 0, string.Empty));
+                continue;
+            }
+            if (op.IsUnary) { if (stack.Count == 0) return; continue; }
+            if (stack.Count < 2) return;
+            var (l, r) = (stack[^2], stack[^1]);
+            stack.RemoveRange(stack.Count - 2, 2);
+            stack.Add(StaticResult(op, l, r));
+        }
+    }
+
+    private static bool IsLogic(Constants.DATATYPES? t) => t is Constants.DATATYPES.STD_LOGIC or Constants.DATATYPES.BIT;
+
+    private StaticOperand StaticResult(Operator op, StaticOperand l, StaticOperand r)
+    {
+        string name = op.OperatorName.ToLowerInvariant();
+        if (op.OperatorType == Constants.OperatorType.COMPARATION) return new(Constants.DATATYPES.BOOLEAN, 0, string.Empty);
+        var matching = new StaticOperand(Constants.DATATYPES.STD_LOGIC, 1, string.Empty);   // `?=` gives a std_logic
+        if (op.OperatorType == Constants.OperatorType.LOGIC_OPERATION && name is "and" or "or" or "xor" or "nand" or "nor" or "xnor" or "?=" or "?/=")
+        {
+            if (name is not ("?=" or "?/=") && ((IsLogic(l.Type) && r.Type == Constants.DATATYPES.BOOLEAN) || (l.Type == Constants.DATATYPES.BOOLEAN && IsLogic(r.Type))))
+            {
+                var logic = IsLogic(l.Type) ? l : r;
+                Conformance(name, $"no function declarations for operator \"{name}\" between a boolean and a {logic.Type!.Value.ToString().ToLowerInvariant()}",
+                    $"reads {Shown(logic)} as {Shown(logic)} = '1'");
+                return new(Constants.DATATYPES.BOOLEAN, 0, string.Empty);
+            }
+            if (name is "?=" or "?/=") return matching;
+        }
+        if (op.OperatorType == Constants.OperatorType.ARITH_OPERATION
+            && ((IsLogic(l.Type) && r.Type is Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL) || (l.Type is Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL && IsLogic(r.Type))))
+        {
+            var logic = IsLogic(l.Type) ? l : r;
+            Conformance(name, $"no function declarations for operator \"{name}\" between a {logic.Type!.Value.ToString().ToLowerInvariant()} and an integer",
+                $"reads {Shown(logic)} as the integer 1 when it is '1' (else 0)");
+            return new(Constants.DATATYPES.INTEGER, 0, string.Empty);
+        }
+        return l.Type == r.Type ? l with { Name = string.Empty } : new(null, 0, string.Empty);
+    }
+
+    private static string Shown(StaticOperand o) => o.Name.StartsWith("Literal", StringComparison.Ordinal) || o.Name.Length == 0 ? "the operand" : $"'{o.Name}'";
+
+    private void Conformance(string subject, string ghdl, string executedAs) =>
+        SkipDiagnosticLog.Instance.AddConformance("GHDL-OPERAND-TYPES", subject, ghdl, executedAs, SourceLine);
 
     private string[] _data;
     private int _currentSyntetizeIndex = 0;

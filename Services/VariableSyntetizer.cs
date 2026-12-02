@@ -2514,8 +2514,11 @@ public class VariableSyntetizer : ISControl
     /// True when <paramref name="token"/> starts a statement, not a declaration: a name (every
     /// declaration starts with its reserved word) or a statement's reserved word.
     /// </summary>
-    private static bool StartsStatement(Token token) =>
-        token.Type == IDENTIFIERS ? !IsDeclarationWord(token.Value) : token.Type == KEYWORDS && StatementKeywords.Contains(token.Value);
+    private bool StartsStatement(Token token) =>
+        token.Type == IDENTIFIERS
+            ? !IsDeclarationWord(token.Value)
+              && (_streamer.Peek()?.Value == ":" || Interpreter.Repositories.SimpleStatement.PeekAfterTarget(_streamer)?.Value is "<=" or ":=")
+            : token.Type == KEYWORDS && StatementKeywords.Contains(token.Value);
 
     /// <summary>Words that start a declaration in a declarative region.</summary>
     private static readonly HashSet<string> DeclarationWords = new(StringComparer.OrdinalIgnoreCase)

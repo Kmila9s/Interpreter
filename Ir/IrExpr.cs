@@ -65,6 +65,16 @@ public sealed class IrExpr
     internal bool ReadsState => _readsState ??= Postfix.Any(ReadsStateItem);
 
     private bool? _readsState;
+    private bool _paddingReported;
+
+    // Rule 26 (I4j): GHDL stops the simulation where a logical operation gets vectors of different
+    // widths; the permissive run extended the shorter one, and says so once, at this expression's line.
+    private void ReportPadding(string ghdl)
+    {
+        if (_paddingReported) return;
+        _paddingReported = true;
+        ReportBus.Instance.Emit($"{ghdl} (GHDL stops the simulation here); Kmila extends the shorter operand with '0' on the left", "warning", SourceLine);
+    }
 
     private static bool ReadsStateItem(object item) => item switch
     {
@@ -187,6 +197,7 @@ public sealed class IrExpr
                         if (sp - bottom < 2) throw StackEmpty();
                         values[sp - 2] = op.Apply(values[sp - 2], forms[sp - 2], values[sp - 1], forms[sp - 1], out forms[sp - 2]);
                         sp--;
+                        if (Operator.TakePadding() is { } padded) ReportPadding(padded);
                     }
                     continue;
                 }
