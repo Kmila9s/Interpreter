@@ -337,6 +337,7 @@ public class Architecture
                 if (_streamer.Current?.Value == ":")
                 {
                     _streamer.MoveNext(); // consume ':'
+                    ConcurrentStatements.SkipPostponedOfAssignment(_streamer);   // `lbl : postponed y <= d;` reads as `lbl : y <= d;` (C1)
                     // Now check what follows the label
                     if (_streamer.Current?.Type == KEYWORDS)
                     {
@@ -486,6 +487,7 @@ public class Architecture
             if (_streamer.Current?.Type == KEYWORDS)
             {
                 // FOR COMPLEX BEHAVIOURS
+                if (ConcurrentStatements.SkipPostponedOfAssignment(_streamer)) { SyntetizeOneStatement(cancellationToken); return; }
                 switch (_streamer.Current.Value.ToLower())
                 {
                     case "process":

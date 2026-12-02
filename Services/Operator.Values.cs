@@ -56,6 +56,13 @@ public partial class Operator
         return IrValues.Of(value ?? new object(), form.Kind);
     }
 
+    private static int Position(IReadOnlyList<string> literals, string literal)
+    {
+        for (int i = 0; i < literals.Count; i++)
+            if (literals[i].Equals(literal, StringComparison.OrdinalIgnoreCase)) return i;
+        return -1;
+    }
+
     /// <summary>An operand as an error names it: its name (unless a temporary), type and value.</summary>
     private static string Shown(OperandForm f, IrValue v)
     {
@@ -179,7 +186,16 @@ public partial class Operator
                     string s1 = Text(l), s2 = Text(r);
                     if (_op == "=") return s1.Equals(s2, StringComparison.Ordinal);
                     if (_op is "!=" or "/=") return !s1.Equals(s2, StringComparison.Ordinal);
-                    return false;
+                    // Reals (held as text or double): ordered by value.
+                    if (double.TryParse(s1, NumberStyles.Float, CultureInfo.InvariantCulture, out double d1)
+                        && double.TryParse(s2, NumberStyles.Float, CultureInfo.InvariantCulture, out double d2))
+                        return Relational(d1.CompareTo(d2));
+                    // C21: an enumeration is ordered by the position of its literals (LRM 9.2.3).
+                    if ((lf.EnumLiterals ?? rf.EnumLiterals) is { } literals
+                        && Position(literals, s1) is >= 0 and var p1 && Position(literals, s2) is >= 0 and var p2)
+                        return Relational(p1.CompareTo(p2));
+                    throw new SimulationRuntimeException(
+                        $"the operator \"{OperatorName}\" cannot order {Shown(lf, l)} and {Shown(rf, r)}: they are not literals of one enumeration");
                 }
                 return Relational(i1.CompareTo(i2));
             }

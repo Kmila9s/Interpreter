@@ -49,6 +49,21 @@ public static class ConcurrentStatements
     public static bool IsProcedureCall(TokenStream stream) => SimpleStatement.PeekAfterTarget(stream)?.Value == ";";
 
     /// <summary>
+    /// C1 (v3.2.5 I7): <c>postponed</c> before a concurrent assignment or procedure call (legal VHDL).
+    /// Kmila runs postponed statements as ordinary ones, as it already runs postponed processes:
+    /// the word is consumed and the statement is read as usual. False (nothing consumed) for
+    /// <c>postponed process</c>/<c>assert</c> and anything that is not <c>postponed</c>.
+    /// </summary>
+    public static bool SkipPostponedOfAssignment(TokenStream stream)
+    {
+        if (!EndClause.Is(stream.Current, "postponed")) return false;
+        var next = stream.Peek();
+        if (next is null || EndClause.Is(next, "process") || EndClause.Is(next, "assert")) return false;
+        stream.MoveNext();
+        return true;
+    }
+
+    /// <summary>
     /// <c>[postponed] process …</c> or a concurrent <c>[postponed] assert …;</c>
     /// (stream on <c>process</c>, <c>postponed</c> or <c>assert</c>).
     /// </summary>

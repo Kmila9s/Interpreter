@@ -1,0 +1,135 @@
+using System.Globalization;
+using Interpreter.Services;
+using Parser.Models;
+using static Parser.Models.Constants;
+
+namespace Interpreter.Models;
+
+/// <summary>
+/// An attribute of a scalar type, not of an object (C18, v3.2.5 I7; LRM 16.2.2): <c>T'pos(x)</c>,
+/// <c>T'val(n)</c>, <c>T'succ(x)</c>, <c>T'pred(x)</c>, <c>T'leftof(x)</c>, <c>T'rightof(x)</c>,
+/// <c>T'image(x)</c>, <c>T'value(s)</c>, <c>T'high</c>, <c>T'low</c>, <c>T'left</c>, <c>T'right</c> — for an
+/// enumeration (of the design or a package), <c>bit</c>, <c>boolean</c>, <c>character</c>,
+/// <c>std_logic</c>/<c>std_ulogic</c>, <c>integer</c>, <c>natural</c> and <c>positive</c>.
+/// </summary>
+public sealed class TypeAttribute : IDeferredOperand
+{
+    private readonly Scale _scale;
+    private readonly string _attribute;
+    private readonly Ir.IrExpr? _argument;
+    private readonly int _line;
+
+    private TypeAttribute(Scale scale, string attribute, Ir.IrExpr? argument, int line) =>
+        (_scale, _attribute, _argument, _line) = (scale, attribute, argument, line);
+
+    /// <summary>The attributes that take one argument.</summary>
+    public static bool TakesArgument(string attribute) =>
+        attribute is "pos" or "val" or "succ" or "pred" or "leftof" or "rightof" or "image" or "value";
+
+    /// <summary>The attributes this class evaluates.</summary>
+    public static bool IsTypeAttribute(string attribute) =>
+        TakesArgument(attribute) || attribute is "high" or "low" or "left" or "right";
+
+    /// <summary>
+    /// <c>type'attribute[(argument)]</c> when <paramref name="type"/> names a scalar type, else null.
+    /// </summary>
+    public static TypeAttribute? Of(string type, string attribute, Ir.IrExpr? argument, int line) =>
+        Scale.Of(type) is { } scale && IsTypeAttribute(attribute) ? new TypeAttribute(scale, attribute, argument, line) : null;
+
+    /// <inheritdoc />
+    public Variable Evaluate()
+    {
+        if (TakesArgument(_attribute) && _argument is null)
+            throw new SimulationRuntimeException($"{_scale.Name}'{_attribute} needs an argument", _line);
+        object? arg = _argument?.EvaluateResult().Value;
+        return _attribute switch
+        {
+            "pos" => Integer(_scale.PositionOf(arg, _line)),
+            "val" => _scale.At(ToLong(arg), _line),
+            "succ" or "rightof" => _scale.At(_scale.PositionOf(arg, _line) + 1, _line),
+            "pred" or "leftof" => _scale.At(_scale.PositionOf(arg, _line) - 1, _line),
+            "image" => new Variable("TypeAttribute", _scale.Image(arg, _line), DATATYPES.STRING),
+            "value" => _scale.At(_scale.PositionOf(arg?.ToString()?.Trim(), _line), _line),
+            "low" or "left" => _scale.At(_scale.Low, _line),
+            _ => _scale.At(_scale.High, _line),   // high, right
+        };
+    }
+
+    private static Variable Integer(long value) =>
+        new("TypeAttribute", (int)value, DATATYPES.INTEGER);
+
+    private long ToLong(object? value) =>
+        value is int i ? i : value is long l ? l
+        : long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed) ? parsed
+        : throw new SimulationRuntimeException($"{_scale.Name}'{_attribute} needs an integer, got '{value}'", _line);
+
+    /// <summary>The values of a scalar type: listed literals, or an integer range.</summary>
+    private sealed record Scale(string Name, IReadOnlyList<string>? Literals, DATATYPES Type, long Low, long High)
+    {
+        private static readonly string[] Logic9 = ["U", "X", "0", "1", "Z", "W", "L", "H", "-"];
+
+        public static Scale? Of(string type) => type.ToLowerInvariant() switch
+        {
+            "bit" => new(type, ["0", "1"], DATATYPES.BIT, 0, 1),
+            "boolean" => new(type, ["false", "true"], DATATYPES.BOOLEAN, 0, 1),
+            "std_logic" or "std_ulogic" => new(type, Logic9, DATATYPES.STD_LOGIC, 0, 8),
+            "character" => new(type, null, DATATYPES.CHARACTER, 0, 255),
+            "integer" => new(type, null, DATATYPES.INTEGER, int.MinValue, int.MaxValue),
+            "natural" => new(type, null, DATATYPES.INTEGER, 0, int.MaxValue),
+            "positive" => new(type, null, DATATYPES.INTEGER, 1, int.MaxValue),
+            _ => PackageRegistry.Instance.LookupType(type) is { Kind: TypeKind.Enumeration, EnumValues: { Count: > 0 } values }
+                ? new(type, values, DATATYPES.INTEGER, 0, values.Count - 1)
+                : null,
+        };
+
+        /// <summary>The position of <paramref name="value"/> in this type.</summary>
+        public long PositionOf(object? value, int line)
+        {
+            if (Literals is null)
+            {
+                if (Type == DATATYPES.CHARACTER) return Unquote(value?.ToString()) is [var c] ? c : Fail(value, line);
+                return value is int i ? i : value is long l ? l
+                    : long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long n) ? n : Fail(value, line);
+            }
+            string text = Unquote(value is bool b ? (b ? "true" : "false") : value?.ToString());
+            for (int i = 0; i < Literals.Count; i++)
+                if (Literals[i].Equals(text, StringComparison.OrdinalIgnoreCase)) return i;
+            return Fail(value, line);
+        }
+
+        /// <summary>The value at position <paramref name="position"/>, as the engine holds such a value.</summary>
+        public Variable At(long position, int line)
+        {
+            if (position < Low || position > High)
+                throw new SimulationRuntimeException(
+                    $"position {position} is outside {Name} ({Low} to {High}) (GHDL: bound check failure)", line);
+            if (Literals is null)
+                return Type == DATATYPES.CHARACTER
+                    ? new Variable("TypeAttribute", ((char)position).ToString(), DATATYPES.CHARACTER)
+                    : new Variable("TypeAttribute", (int)position, DATATYPES.INTEGER);
+            string literal = Literals[(int)position];
+            return Type switch
+            {
+                DATATYPES.BOOLEAN => new Variable("TypeAttribute", literal == "true", DATATYPES.BOOLEAN),
+                DATATYPES.BIT or DATATYPES.STD_LOGIC => new Variable("TypeAttribute", literal, Type),
+                _ => new Variable("TypeAttribute", literal, DATATYPES.INTEGER) { EnumTypeName = Name, EnumLiterals = Literals },
+            };
+        }
+
+        /// <summary><c>T'image(x)</c> as GHDL writes it (enumeration literals in lower case, characters quoted).</summary>
+        public string Image(object? value, int line)
+        {
+            long position = PositionOf(value, line);
+            if (Literals is null)
+                return Type == DATATYPES.CHARACTER ? $"'{(char)position}'" : position.ToString(CultureInfo.InvariantCulture);
+            string literal = Literals[(int)position];
+            return Type is DATATYPES.BIT or DATATYPES.STD_LOGIC ? $"'{literal}'" : literal.ToLowerInvariant();
+        }
+
+        private long Fail(object? value, int line) =>
+            throw new SimulationRuntimeException($"'{value}' is not a value of {Name}", line);
+
+        private static string Unquote(string? text) =>
+            text is { Length: >= 3 } t && t[0] == '\'' && t[^1] == '\'' ? t[1..^1] : text ?? string.Empty;
+    }
+}

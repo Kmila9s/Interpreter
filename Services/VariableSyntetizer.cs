@@ -691,6 +691,27 @@ public class VariableSyntetizer : ISControl
     {
         object value = new();
 
+        // An initial value that is an expression (`2**N-1`, C22): evaluated whole at elaboration
+        // (each branch below reads a single literal, name or call).
+        if (_streamer.Current?.Value != "(" && ExpressionUpTo([";", ")"]) is { } expression)
+        {
+            try
+            {
+                return ElaborationValue.Of(expression.Text, ElaborationScope(), expression.Line,
+                    $"the initial value '{expression.Text}'", requireStatic: false).Value ?? new object();
+            }
+            catch (Exception e) when (e is SimulationRuntimeException || e.InnerException is SimulationRuntimeException)
+            {
+                // Best effort: an operand not known yet when the design is read (a generic whose default
+                // is a package constant reads 0 here) — the object starts at its type's default, as before
+                // C22, and the warning says which value and why.
+                SkipDiagnosticLog.Instance.AddWarning("VHD-INITIAL-UNKNOWN", expression.Text,
+                    $"the initial value '{expression.Text}' could not be computed when the design was read ({e.Message}); the object starts at its type's default",
+                    expression.Line);
+                return new object();
+            }
+        }
+
         // Check for aggregate expression like (others => '0')
         if (_streamer.Current?.Value == "(")
         {
@@ -2628,6 +2649,15 @@ public class VariableSyntetizer : ISControl
     /// </summary>
     private int ReadRangeBound()
     {
+        // A bound that is an expression (`2**N-1`, `-4`, C22): evaluated whole at elaboration.
+        if (ExpressionUpTo(["to", "downto", ":=", ";", ")"]) is { } bound)
+            return ElaborationValue.Int(bound.Text, ElaborationScope(), bound.Line, $"the range bound '{bound.Text}'", requireStatic: false);
+        // One literal: its value (and nothing after it).
+        if (_streamer.Current is { Type: LITERALS } literal && int.TryParse(literal.Value, out int number))
+        {
+            _streamer.MoveNext();
+            return number;
+        }
         // A signed bound (`range -4 to 3`): the sign applies to the bound after it.
         if (_streamer.Current?.Value is "-" or "+")
         {
@@ -2656,6 +2686,43 @@ public class VariableSyntetizer : ISControl
             }
         }
         return ToInt32OrPackageConstant(GetVariableValue());
+    }
+
+    /// <summary>The objects an initial value or a bound can read: the region's so far and the ones it sees.</summary>
+    private HashSet<Variable> ElaborationScope()
+    {
+        var scope = new HashSet<Variable>(_comparator);
+        scope.UnionWith(Variables);
+        return scope;
+    }
+
+    /// <summary>Binary operators that make a run of tokens an expression rather than one value.</summary>
+    private static readonly HashSet<string> ExpressionOperators = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "+", "-", "*", "/", "**", "&", "mod", "rem", "and", "or", "xor", "nand", "nor", "xnor",
+    };
+
+    /// <summary>
+    /// When the tokens from the cursor up to one of <paramref name="stops"/> (at the top level)
+    /// form an expression with a binary operator, consumes them and returns their text and line;
+    /// otherwise (one value) leaves the cursor and returns null.
+    /// </summary>
+    private (string Text, int Line)? ExpressionUpTo(string[] stops)
+    {
+        var tokens = new List<Token>();
+        int depth = 0;
+        foreach (var token in _streamer.Slice(_streamer.Position, int.MaxValue))
+        {
+            if (depth == 0 && stops.Any(s => token.Value.Equals(s, StringComparison.OrdinalIgnoreCase))) break;
+            if (token.Value == "(") depth++;
+            else if (token.Value == ")") depth--;
+            tokens.Add(token);
+        }
+        bool expression = (tokens.Count > 2 && tokens.Skip(1).Any(t => ExpressionOperators.Contains(t.Value)))
+                          || (tokens.Count >= 2 && tokens[0].Value is "-" or "+");
+        if (!expression) return null;
+        foreach (var _ in tokens) _streamer.MoveNext();
+        return (string.Join(' ', tokens.Select(t => t.Value)), tokens[0].SourceLine);
     }
 
     /// <summary>

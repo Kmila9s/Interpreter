@@ -535,6 +535,24 @@ internal sealed class ExpressionCompiler
     }
 
     /// <summary>
+    /// The tokens inside the parentheses that open at the cursor (on its <c>(</c>), leaving the
+    /// cursor on the matching <c>)</c>.
+    /// </summary>
+    private List<string> ReadBalancedArgument()
+    {
+        var inside = new List<string>();
+        int depth = 0;
+        for (; _currentSyntetizeIndex < _data.Length; _currentSyntetizeIndex++)
+        {
+            string t = _data[_currentSyntetizeIndex];
+            if (t == "(" && depth++ == 0) continue;
+            if (t == ")" && --depth == 0) return inside;
+            inside.Add(t);
+        }
+        throw new ParserException($"')' expected to close the argument in '{_text}'", SourceLine, 0, _text);
+    }
+
+    /// <summary>
     /// Attempts to parse a signal attribute expression like "clk'event".
     /// Tier 4.1 (2026-07-28): dynamic attributes (`event`, `last_value`,
     /// `stable`, `active`) return a <see cref="Models.DeferredAttribute"/>
@@ -553,6 +571,19 @@ internal sealed class ExpressionCompiler
 
         string signalName = token[..apostropheIndex].Trim();
         string attributeName = token[(apostropheIndex + 1)..].Trim().ToLower();
+
+        // An attribute of a type, not of an object (C18): `st'pos(s)`, `bit'pos(b)`, `integer'high`.
+        if (!Variables.Contains(signalName) && Models.TypeAttribute.IsTypeAttribute(attributeName))
+        {
+            Ir.IrExpr? argument = null;
+            if (Models.TypeAttribute.TakesArgument(attributeName) && _currentSyntetizeIndex + 1 < _data.Length && _data[_currentSyntetizeIndex + 1] == "(")
+            {
+                _currentSyntetizeIndex++;   // on '('; left on its ')', which the caller steps past
+                argument = Compile(string.Join(' ', ReadBalancedArgument()), Variables, SourceLine);
+            }
+            if (Models.TypeAttribute.Of(signalName, attributeName, argument, SourceLine) is { } typeAttribute)
+                return (true, typeAttribute);
+        }
 
         // Known signal attributes. Bench bug #23 (P4): 'length is a
         // value-class array attribute (returns the vector / array length

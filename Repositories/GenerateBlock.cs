@@ -568,6 +568,7 @@ public class GenerateBlock : ISControl
                     break;
                 }
                 case "assert" or "postponed":
+                    if (ConcurrentStatements.SkipPostponedOfAssignment(stream)) { ParseConcurrentStatement(stream, variables); break; }
                     Tasks.Add(ConcurrentStatements.ProcessOrAssert(stream, variables, null));
                     break;
                 case "begin":
@@ -631,6 +632,7 @@ public class GenerateBlock : ISControl
                         break;
                     }
                     case "assert" or "postponed":
+                        if (ConcurrentStatements.SkipPostponedOfAssignment(stream)) { ParseConcurrentStatement(stream, variables); break; }
                         Tasks.Add(ConcurrentStatements.ProcessOrAssert(stream, variables, stmtLabel));
                         break;
                 }
