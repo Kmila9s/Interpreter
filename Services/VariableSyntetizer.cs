@@ -703,23 +703,7 @@ public class VariableSyntetizer : ISControl
         // An initial value that is an expression (`2**N-1`, C22): evaluated whole at elaboration
         // (each branch below reads a single literal, name or call).
         if (_streamer.Current?.Value != "(" && ExpressionUpTo([";", ")"]) is { } expression)
-        {
-            try
-            {
-                return ElaborationValue.Of(expression.Text, ElaborationScope(), expression.Line,
-                    $"the initial value '{expression.Text}'", requireStatic: false).Value ?? new object();
-            }
-            catch (Exception e) when (e is SimulationRuntimeException || e.InnerException is SimulationRuntimeException)
-            {
-                // Best effort: an operand not known yet when the design is read (a generic whose default
-                // is a package constant reads 0 here) — the object starts at its type's default, as before
-                // C22, and the warning says which value and why.
-                SkipDiagnosticLog.Instance.AddWarning("VHD-INITIAL-UNKNOWN", expression.Text,
-                    $"the initial value '{expression.Text}' could not be computed when the design was read ({e.Message}); the object starts at its type's default",
-                    expression.Line);
-                return new object();
-            }
-        }
+            return ComputedInitialValue(expression.Text, expression.Line);
 
         // Check for aggregate expression like (others => '0')
         if (_streamer.Current?.Value == "(")
@@ -758,22 +742,16 @@ public class VariableSyntetizer : ISControl
         // now when it can be; otherwise the object keeps its default value.
         else if (_streamer.Current?.Type == IDENTIFIERS && _streamer.Peek()?.Value == "(")
         {
+            int line = _streamer.Current.SourceLine;
             string call = _streamer.Current.Value;
             _streamer.MoveNext();
-            string args = string.Join(" ", ReadParenthesized());
-            try
-            {
-                var scope = new HashSet<Variable>(_comparator);
-                scope.UnionWith(Variables);
-                value = ElaborationValue.Of($"{call} ( {args} )", scope, _streamer.Current?.SourceLine ?? 0,
-                    $"the initial value {call}({args})", requireStatic: false).Value ?? new object();
-            }
-            catch (Exception e) when (e is not ParserException)
-            {
-                // G54: never the default value in silence.
-                throw new ParserException($"cannot evaluate the initial value {call}({args}): {e.Message}",
-                    _streamer.Current ?? _streamer.Previous);
-            }
+            value = ComputedInitialValue($"{call} ( {string.Join(" ", ReadParenthesized())} )", line);
+        }
+        // A field of a record object (`R.a`, one selector token): computed now (C11).
+        else if (_streamer.Current is { Type: FIELD_SELECTOR or QUALIFIED_IDENTIFIERS } selected && NamesComputedValue(selected.Value))
+        {
+            value = ComputedInitialValue(selected.Value, selected.SourceLine);
+            _streamer.MoveNext();
         }
         // Check for identifier reference
         else if (_streamer.Current?.Type == IDENTIFIERS)
@@ -785,8 +763,13 @@ public class VariableSyntetizer : ISControl
             {
                 refVar = Variables.FirstOrDefault(p => p.Name.Equals(_streamer.Current?.Value, StringComparison.OrdinalIgnoreCase));
             }
-            refVar ??= PackageRegistry.Instance.GetConstant(_streamer.Current?.Value ?? string.Empty);
-            value = refVar?.Value ?? _streamer.Current?.Value ?? string.Empty;
+            string name = _streamer.Current?.Value ?? string.Empty;
+            refVar ??= PackageRegistry.Instance.GetConstant(name);
+            // C11: a function called without parentheses (`:= f`) or a field of a record object
+            // (`:= R.a`) is computed now; any other name (an enumeration literal) stays as written.
+            value = ReferenceEquals(refVar, null) && NamesComputedValue(name)
+                ? ComputedInitialValue(name, _streamer.Current!.SourceLine)
+                : refVar?.Value ?? name;
             _streamer.MoveNext();
         }
         else
@@ -1350,7 +1333,9 @@ public class VariableSyntetizer : ISControl
                 // `(7 downto 0)`, `(0 to 7)`, `(W-1 downto 0)`: bounds folded from
                 // literals, constants and generics; unresolvable bounds keep the
                 // historical width of 8.
-                if (FoldRange(ReadParenthesized()) is { } range)
+                int line = _streamer.Current.SourceLine;
+                var rangeTokens = ReadParenthesized();
+                if (FoldRange(rangeTokens) is { } range)
                 {
                     int width = range.IsDownto ? range.Left - range.Right + 1 : range.Right - range.Left + 1;
                     VectorSize = width > 0 ? width : 8;
@@ -1360,7 +1345,11 @@ public class VariableSyntetizer : ISControl
                 }
                 else
                 {
+                    // Never the historical width in silence (rule 25): the warning says which range.
                     VectorSize = 8;
+                    string text = string.Join(" ", rangeTokens);
+                    SkipDiagnosticLog.Instance.AddWarning("VHD-WIDTH-UNKNOWN", text,
+                        $"the range ({text}) of {dataTypeStr} could not be computed when the design was read; Kmila gives the object 8 bits until it is known", line);
                 }
             }
         }
@@ -2630,12 +2619,20 @@ public class VariableSyntetizer : ISControl
     /// names are this scope's constants and package constants (<see cref="ConstantLookup"/>).
     /// Null when it is not static here — the caller then falls back to its default.
     /// </summary>
-    private int? FoldSimpleExpr(List<string> tokens) =>
+    private int? FoldSimpleExpr(List<string> tokens)
+    {
         // One static evaluator for every bound (precedence, `**`, `mod`, parentheses; G97:
         // `0 to 2**4-1` folded to nothing); names resolve as constants of this scope.
-        StaticExpression.TryEvaluate(string.Join(" ", tokens), ConstantLookup(), out long value)
-            ? (int)value
+        string text = string.Join(" ", tokens);
+        if (StaticExpression.TryEvaluate(text, ConstantLookup(), out long value)) return (int)value;
+        // A bound that calls a function with a body (`log2c(DEPTH) - 1`, C11) is computed now by
+        // the expression evaluator, like an initial value.
+        bool callsFunction = tokens.Count > 1 && Enumerable.Range(0, tokens.Count - 1)
+            .Any(i => tokens[i + 1] == "(" && PackageRegistry.Instance.GetFunction(tokens[i]) is { HasBody: true });
+        return callsFunction
+            ? ElaborationValue.Int(text, ElaborationScope(), (_streamer.Current ?? _streamer.Previous)?.SourceLine ?? 0, $"the range bound '{text}'", requireStatic: false)
             : null;
+    }
 
     /// <summary>
     /// F-G-02 helper (session 8, 2026-07-09): coerce a <see cref="GetVariableValue"/>
@@ -2714,6 +2711,46 @@ public class VariableSyntetizer : ISControl
             }
         }
         return ToInt32OrPackageConstant(GetVariableValue());
+    }
+
+    /// <summary>
+    /// The value of the initial value <paramref name="text"/>, computed while the design is read by
+    /// the one expression evaluator (expressions, function calls, C22 and C11). A value that cannot be
+    /// computed yet (an operand known only when simulating) leaves the object at its type's default
+    /// with a warning that says which value and why — never the default in silence (G54).
+    /// </summary>
+    private object ComputedInitialValue(string text, int line)
+    {
+        try
+        {
+            return ElaborationValue.Of(text, ElaborationScope(), line, $"the initial value '{text}'", requireStatic: false).Value ?? new object();
+        }
+        catch (Exception e) when (e is SimulationRuntimeException || e.InnerException is SimulationRuntimeException)
+        {
+            SkipDiagnosticLog.Instance.AddWarning("VHD-INITIAL-UNKNOWN", text,
+                $"the initial value '{text}' could not be computed when the design was read ({e.Message}); the object starts at its type's default",
+                line);
+            return new object();
+        }
+        catch (Exception e) when (e is not ParserException)
+        {
+            throw new ParserException($"cannot evaluate the initial value '{text}': {e.Message}", line, 0, text, e);
+        }
+    }
+
+    /// <summary>
+    /// True when the single name <paramref name="name"/> of an initial value stands for a value to
+    /// compute (C11): a function with a body called without parentheses, or a field of an object in
+    /// scope (<c>R.a</c>, <c>R.b.c</c>).
+    /// </summary>
+    private bool NamesComputedValue(string name)
+    {
+        if (PackageRegistry.Instance.GetFunction(name) is { HasBody: true }) return true;
+        int dot = name.IndexOf('.');
+        if (dot <= 0) return false;
+        string prefix = name[..dot];
+        return ElaborationScope().Any(v => v.Name.Equals(prefix, StringComparison.OrdinalIgnoreCase) && v.Layout != null)
+               || PackageRegistry.Instance.GetConstant(prefix) is { Layout: not null };
     }
 
     /// <summary>The objects an initial value or a bound can read: the region's so far and the ones it sees.</summary>

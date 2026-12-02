@@ -148,11 +148,17 @@ public sealed class SubprogramBody
     }
 
     // A function's return type and width as an object (an untyped aggregate returned takes it); null for a procedure.
-    private static Variable? ReturnShapeOf(FunctionDefinition definition) =>
-        definition.IsFunction && definition.ReturnTypeSize > 0
+    // A record return type gives its layout, so `return (a => x, b => '1')` packs by field (C11).
+    private static Variable? ReturnShapeOf(FunctionDefinition definition)
+    {
+        if (!definition.IsFunction) return null;
+        if (definition.CustomReturnTypeName is { } named && Services.PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Record, Layout: { } layout })
+            return new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { Size = layout.Width, Layout = layout, CustomTypeName = named };
+        return definition.ReturnTypeSize > 0
             ? new Variable("return", string.Empty, definition.ReturnType == Constants.DATATYPES.UNKNOWN ? Constants.DATATYPES.STD_LOGIC_VECTOR : definition.ReturnType)
               { Size = definition.ReturnTypeSize }
             : null;
+    }
 
     /// <summary>The body in the IR, run by the executor (v3.2.3).</summary>
     internal IReadOnlyList<Ir.IrStatement> Statements { get; private set; } = [];
