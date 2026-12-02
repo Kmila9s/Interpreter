@@ -516,7 +516,13 @@ public class GenerateBlock : ISControl
         while (stream.Current != null && iterations < maxIterations)
         {
             iterations++;
-            DispatchBodyStatement(stream, variables);
+            int start = stream.Position;
+            try { DispatchBodyStatement(stream, variables); }
+            catch (Exception e) when (e is ParserException or TokenStream.StreamerException)
+            {
+                // Rule 26 (I5): a statement with no possible meaning does nothing; the rest is read.
+                BrokenStatement.Skip(stream, start, e);
+            }
         }
     }
 

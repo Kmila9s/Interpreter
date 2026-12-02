@@ -188,7 +188,9 @@ public partial class Process : ISControl
                 _streamer.Expect(IDENTIFIERS);
                 var variable = SignalsPorts.FirstOrDefault(p => p.Name.Equals(varName, StringComparison.OrdinalIgnoreCase));
                 if (variable is null)
-                    throw ParserException.UndeclaredVariable(varName, _streamer.Previous);
+                    // Rule 26 (I5): a name declared nowhere is left out of the list; the process runs.
+                    SkipDiagnosticLog.Instance.AddConformance("BROKEN-NAME", _streamer.Previous!, $"no declaration for \"{varName}\"",
+                        "leaves it out of the sensitivity list", broken: true);
                 else
                 {
                     SensitiveList.Add(variable);

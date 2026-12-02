@@ -89,12 +89,14 @@ public sealed class SkipDiagnosticLog
 
     /// <summary>
     /// Records a form GHDL rejects that Kmila executes anyway (rule 26): <paramref name="ghdl"/> is
-    /// what GHDL says, <paramref name="executedAs"/> how Kmila runs it; <paramref name="broken"/>
-    /// when the text has no meaning at all and that part reads 'U'.
+    /// what GHDL says, <paramref name="executedAs"/> how Kmila runs it. With <paramref name="broken"/>
+    /// the text could not be read at all (that part reads 'U' or does nothing) and
+    /// <paramref name="ghdl"/> is why — Kmila's reading, which may be a limitation of Kmila
+    /// rather than something GHDL rejects, so the message does not claim GHDL rejects it.
     /// </summary>
     public void AddConformance(string code, string subject, string ghdl, string executedAs, int line, bool broken = false, string? file = null) =>
         Add(broken ? SkipSeverity.Broken : SkipSeverity.NonConforming, code, subject,
-            $"{ghdl} (GHDL rejects this); Kmila {executedAs}", line, file);
+            broken ? $"{ghdl}; Kmila could not read it, so it {executedAs}" : $"{ghdl} (GHDL rejects this); Kmila {executedAs}", line, file);
 
     /// <summary>
     /// <see cref="AddConformance(string, string, string, string, int, bool, string?)"/> placed on a

@@ -99,7 +99,14 @@ public sealed class SequentialStatementReader
             }
             if (ParseTrace.Enabled)
                 ParseTrace.Log($"Sequential tok='{cur.Value}' @{cur.Line + 1}");
-            sink.Add(ReadStatement());
+            int start = Stream.Position;
+            try { sink.Add(ReadStatement()); }
+            catch (Exception e) when (_body == SequentialBody.Process && e is ParserException or TokenStream.StreamerException)
+            {
+                // Rule 26 (I5): a statement of a process with no possible meaning does nothing and
+                // the rest runs; a subprogram body is reported whole instead (BrokenCall).
+                sink.Add(new NullStatement { SourceLine = BrokenStatement.Skip(Stream, start, e) });
+            }
         }
     }
 

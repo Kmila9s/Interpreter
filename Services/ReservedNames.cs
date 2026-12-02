@@ -31,6 +31,9 @@ public sealed class ReservedNames
         "wait", "when", "while", "with", "xnor", "xor",
     };
 
+    /// <summary>True when <paramref name="word"/> is a VHDL-2008 reserved word.</summary>
+    public static bool IsReserved(string word) => Reserved.Contains(word);
+
     /// <summary>Reserved words that are operators: as a name they cannot be read inside an expression yet (G136).</summary>
     private static readonly HashSet<string> OperatorWords = new(StringComparer.OrdinalIgnoreCase)
     {

@@ -294,7 +294,7 @@ public class Architecture
                 throw new InvalidOperationException($"Architecture parsing exceeded {MAX_ITERATIONS} iterations - possible infinite loop");
             }
 
-            SyntetizeOneStatement(cancellationToken);
+            ReadConcurrentStatement(cancellationToken);
         }
     }
 
@@ -307,6 +307,20 @@ public class Architecture
     /// the shared backing set), which block-local signals are merged into so nested
     /// constructs see them.
     /// </summary>
+    /// <summary>
+    /// One concurrent statement; a statement with no possible meaning does nothing and the rest of
+    /// the architecture is read (rule 26, I5: <see cref="Repositories.BrokenStatement"/>).
+    /// </summary>
+    private void ReadConcurrentStatement(CancellationToken cancellationToken)
+    {
+        int start = _streamer.Position;
+        try { SyntetizeOneStatement(cancellationToken); }
+        catch (Exception e) when (e is ParserException or TokenStream.StreamerException)
+        {
+            Repositories.BrokenStatement.Skip(_streamer, start, e);
+        }
+    }
+
     private void SyntetizeOneStatement(CancellationToken cancellationToken)
     {
         // Scope for every sub-construct. Set by SyntetizeBehaviour before the loop;
@@ -565,7 +579,7 @@ public class Architecture
                 cancellationToken.ThrowIfCancellationRequested();
                 if (++iterations > MAX_ITERATIONS)
                     throw new InvalidOperationException($"Block '{label}' parsing exceeded {MAX_ITERATIONS} iterations - possible infinite loop");
-                SyntetizeOneStatement(cancellationToken);
+                ReadConcurrentStatement(cancellationToken);
             }
 
             _blockStack.Pop();

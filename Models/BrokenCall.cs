@@ -37,6 +37,6 @@ internal static class BrokenCall
         definition.Broken = error;
         string what = definition.IsFunction ? $"every call of \"{definition.Name}\" reads its unknown value" : $"every call of procedure \"{definition.Name}\" does nothing";
         SkipDiagnosticLog.Instance.AddConformance("BROKEN-BODY", error.Context ?? definition.Name, error.Reason.Length > 0 ? error.Reason : error.Message,
-            $"runs the rest of the design; {what}", error.Line, broken: true, file: error.File);
+            $"runs the rest of the design: {what}", error.Line, broken: true, file: error.File);
     }
 }

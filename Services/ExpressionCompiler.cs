@@ -26,6 +26,7 @@ internal sealed class ExpressionCompiler
 
     // The type an aggregate without a typed partner takes: the assignment target's shape.
     private readonly Variable? _shape;
+    private readonly List<string> _undeclared = [];
 
     private readonly string _text;
 
@@ -64,7 +65,26 @@ internal sealed class ExpressionCompiler
         profile?.Stop();
         ParseProfile.RecordExpressionCompile(profile?.ElapsedTicks ?? 0);
         CheckOperandTypes(postfix);
+        foreach (var name in _undeclared)
+            SkipDiagnosticLog.Instance.AddConformance("BROKEN-NAME", name, $"no declaration for \"{name}\"", "reads 'U' for it", SourceLine, broken: true);
         return new IrExpr(postfix, _text, SourceLine);
+    }
+
+    /// <summary>
+    /// A name declared nowhere (GHDL: «no declaration for "x"»): rule 26 (I5) — the expression
+    /// still runs and this name reads 'U' (of the width of the expression's shape when known),
+    /// with an error at its line (also for <c>kmila check</c>).
+    /// </summary>
+    private Variable Undeclared(string name)
+    {
+        // A reserved word where a name should be is no name at all: the text has no meaning.
+        if (ReservedNames.IsReserved(name))
+            throw new ParserException($"'{name}' is a reserved word, not a name, in '{_text}'", SourceLine, 0, name);
+        _undeclared.Add(name);   // reported once the text is known to be an expression (Compile)
+        int width = _shape is { Type: Constants.DATATYPES.STD_LOGIC_VECTOR, Size: > 0 } s ? s.Size : 1;
+        return width > 1
+            ? new Variable(name, new string('U', width), Constants.DATATYPES.STD_LOGIC_VECTOR) { Size = width }
+            : new Variable(name, "U", Constants.DATATYPES.STD_LOGIC);
     }
 
     /// <summary>The static type of a postfix entry as far as <see cref="CheckOperandTypes"/> knows it.</summary>
@@ -80,6 +100,9 @@ internal sealed class ExpressionCompiler
     /// </summary>
     private void CheckOperandTypes(object[] postfix)
     {
+        if (OperandsSideBySide(_data) is { } stray)
+            throw new ParserException(
+                $"'{_text}' is not an expression: '{stray}' follows an operand with no operator between them", SourceLine, 0, stray);
         var stack = new List<StaticOperand>();
         foreach (var item in postfix)
         {
@@ -95,6 +118,33 @@ internal sealed class ExpressionCompiler
             stack.Add(StaticResult(op, l, r));
         }
     }
+
+    /// <summary>
+    /// Text with no meaning as an expression (rule 26, I5): a name right after an operand at the
+    /// top level (<c>n + 1 by one</c>) — not a reserved word (<c>when</c>, <c>after</c>, <c>downto</c>…)
+    /// nor a time unit (<c>10 ns</c>). Returns that name, or null.
+    /// </summary>
+    private static string? OperandsSideBySide(string[] tokens)
+    {
+        int depth = 0;
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            string t = tokens[i];
+            if (t == "(") depth++;
+            else if (t == ")") depth--;
+            if (depth != 0 || i == 0 || !IsPlainName(t)) continue;
+            string before = tokens[i - 1];
+            if (before == ")" || IsPlainName(before) || IsLiteral(before)) return t;
+        }
+        return null;
+    }
+
+    private static bool IsPlainName(string t) =>
+        t.Length > 0 && (char.IsLetter(t[0]) || t[0] == '_') && t.All(c => char.IsLetterOrDigit(c) || c == '_')
+        && !ReservedNames.IsReserved(t) && !PhysicalTime.IsUnit(t);
+
+    private static bool IsLiteral(string t) =>
+        t.Length > 0 && (char.IsDigit(t[0]) || t[0] is '\'' or '"');
 
     private static bool IsLogic(Constants.DATATYPES? t) => t is Constants.DATATYPES.STD_LOGIC or Constants.DATATYPES.BIT;
 
@@ -402,8 +452,7 @@ internal sealed class ExpressionCompiler
                     }
                     else
                     {
-                        throw new Parser.Models.ParserException(
-                            $"no declaration for \"{currentItem}\"", SourceLine, 0, currentItem);
+                        variable = Undeclared(currentItem);
                     }
                 }
                 else
@@ -1061,10 +1110,7 @@ internal sealed class ExpressionCompiler
         // known-callable predicate already used by ParseFunctionCall.
         bool knownCallable = PackageRegistry.IsKnownName(functionName);
         if (!knownCallable)
-        {
-            throw new Parser.Models.ParserException(
-                $"no declaration for \"{functionName}\"", SourceLine, 0, functionName);
-        }
+            return (true, Undeclared(functionName));
 
         // Return a stub variable representing an unresolved function result
         // (black-box / package-header / unknown-name path).
