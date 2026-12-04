@@ -292,11 +292,21 @@ public sealed partial class SourceElaborator
                     .GroupBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(g => g.Key, g => g.First().Value.Trim(), StringComparer.OrdinalIgnoreCase);
                 var inoutActuals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var inoutParts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var kv in portMappings)
                 {
                     if (!portInfo.TryGetValue(FormalBase(kv.Key), out var pi) || !pi.IsInout) continue;
-                    if (!string.Equals(kv.Key, FormalBase(kv.Key), StringComparison.OrdinalIgnoreCase) || !StaticNameRe().IsMatch(kv.Value.Trim()))
-                        throw new ParserException($"inout port \"{kv.Key}\" of {label} must be associated with a signal name (\"{kv.Value.Trim()}\" is not supported yet)", 0, 0);
+                    if (!string.Equals(kv.Key, FormalBase(kv.Key), StringComparison.OrdinalIgnoreCase))
+                        throw new ParserException($"inout port \"{kv.Key}\" of {label}: a part of an inout formal associated on its own is not supported yet; associate the whole port", 0, 0);
+                    // A part of a signal (`bus => data(7 downto 4)`, C14 = G104): the formal is an alias of
+                    // that part (G138), with the formal's own indices; the child reads and drives the part.
+                    if (StaticPartRe().IsMatch(kv.Value.Trim()))
+                    {
+                        inoutParts[kv.Key] = kv.Value.Trim();
+                        continue;
+                    }
+                    if (!StaticNameRe().IsMatch(kv.Value.Trim()))
+                        throw new ParserException($"inout port \"{kv.Key}\" of {label} must be associated with a signal or a part of one (\"{kv.Value.Trim()}\" is an expression; GHDL rejects it too)", 0, 0);
                     inoutActuals[kv.Key] = kv.Value.Trim();
                 }
                 foreach (var kv in portMappings)
@@ -359,7 +369,10 @@ public sealed partial class SourceElaborator
                             : !info.IsOutput && actualOf.TryGetValue(formal, out var actual)
                               && System.Text.RegularExpressions.Regex.IsMatch(actual, global::Parser.Models.Constants.IDENTIFIERS) ? $" := {actual}"
                             : "";
-                        declSb.AppendLine($"  signal {aliasName} : {typeText}{init};");
+                        if (inoutParts.TryGetValue(formal, out var part))
+                            declSb.AppendLine($"  alias {aliasName} : {typeText} is {part};");
+                        else
+                            declSb.AppendLine($"  signal {aliasName} : {typeText}{init};");
                     }
                     else
                     {
@@ -375,7 +388,7 @@ public sealed partial class SourceElaborator
                 {
                     var aliasName = aliasPrefix + kv.Key;
                     var mapped = kv.Value;
-                    if (inoutActuals.ContainsKey(kv.Key)) continue;
+                    if (inoutActuals.ContainsKey(kv.Key) || inoutParts.ContainsKey(kv.Key)) continue;
                     if (!portInfo.TryGetValue(FormalBase(kv.Key), out var info))
                     {
                         bodySb.AppendLine($"  {aliasName} <= {mapped};");
@@ -788,4 +801,8 @@ public sealed partial class SourceElaborator
     /// <summary>A signal name, optionally with one static index or range: the actuals an <c>inout</c> formal may take.</summary>
     [System.Text.RegularExpressions.GeneratedRegex(@"^[A-Za-z]\w*(?:\.[A-Za-z]\w*)*(?:\s*\([^()]*\))?$")]
     private static partial System.Text.RegularExpressions.Regex StaticNameRe();
+
+    /// <summary>A name with selectors: <c>data(7 downto 4)</c>, <c>bus(3)</c>, <c>r.f</c> (static indices or not: the alias maps them).</summary>
+    [System.Text.RegularExpressions.GeneratedRegex(@"^[A-Za-z]\w*(\s*\([^()]*\)|\.\w+)+$")]
+    private static partial System.Text.RegularExpressions.Regex StaticPartRe();
 }
