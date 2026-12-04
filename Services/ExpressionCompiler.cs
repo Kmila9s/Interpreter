@@ -390,7 +390,9 @@ internal sealed class ExpressionCompiler
                             continue;
                         }
                     }
-                    else if (!Variables.Contains(currentItem) && StandardFunctions.CouldBeFunction(currentItem))
+                    // A package constant followed by `(` is an element of it (`eps(k)`, a ROM table: C24b), not a call.
+                    else if (!Variables.Contains(currentItem) && PackageRegistry.Instance.GetConstant(currentItem) is null
+                             && StandardFunctions.CouldBeFunction(currentItem))
                     {
                         // User-defined function. 2026-07-20 — wrapper (DeferredUserFunction
                         // when body is registered, or legacy stub Variable otherwise) is

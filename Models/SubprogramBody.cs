@@ -40,6 +40,9 @@ public sealed class SubprogramBody
     /// </summary>
     internal (int Local, Ir.IrExpr Left, Ir.IrExpr Right, bool Downto)[] LocalRanges { get; private set; } = [];
 
+    /// <summary>The locals whose initial value reads objects (<see cref="Variable.CallInitial"/>), in declaration order, compiled once.</summary>
+    internal (int Local, Ir.IrExpr Value)[] LocalInitials { get; private set; } = [];
+
     private SubprogramBody(FunctionDefinition definition, Variable[] formals, Variable[] locals)
     {
         Definition = definition;
@@ -145,6 +148,8 @@ public sealed class SubprogramBody
         body.LocalRanges = [.. locals.Select((local, i) => (local, i)).Where(l => l.local.CallRange is not null)
             .Select(l => CompileRange(l.i, l.local.CallRange!, scope, definition))
             .OfType<(int, Ir.IrExpr, Ir.IrExpr, bool)>()];
+        body.LocalInitials = [.. locals.Select((local, i) => (local, i)).Where(l => l.local.CallInitial is not null)
+            .Select(l => (l.i, Services.ExpressionCompiler.Compile(l.local.CallInitial!, scope, definition.Body.FirstOrDefault()?.SourceLine ?? 0, l.local)))];
         body.SlotArray = [.. formals, .. locals, .. body.Loops];
         return body;
     }

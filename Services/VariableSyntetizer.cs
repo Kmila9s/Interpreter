@@ -440,6 +440,7 @@ public class VariableSyntetizer : ISControl
 
             object value = new();
             bool hasInitializer = false;
+            string? callInitial = null;
             // Handle initialization with :=
             if (_streamer.Current?.Value == ":=")
             {
@@ -451,7 +452,9 @@ public class VariableSyntetizer : ISControl
                 var prevShape = _currentShape;
                 _currentShape = ShapeOf(subtype);
 
+                int initStart = _streamer.Position;
                 value = subtype.TypeName == PhysicalTime.TypeMark ? ParseTimeInitializer() : ParseInitializationValue();
+                callInitial = CallInitialOf(initStart, _currentShape);
 
                 _currentShape = prevShape;
             }
@@ -497,6 +500,7 @@ public class VariableSyntetizer : ISControl
 
                 ApplyShape(newVar, subtype);
                 newVar.CallRange = subtype.CallRange;
+                newVar.CallInitial = callInitial;
                 ConstrainByInitializer(newVar, subtype);
 #if DEBUG
                 if (_isPort && dataType == Constants.DATATYPES.STD_LOGIC_VECTOR)
@@ -1488,12 +1492,15 @@ public class VariableSyntetizer : ISControl
     /// <paramref name="firstLine"/> of <paramref name="file"/>: the bodies keep those lines, and an
     /// error in them cites that file.
     /// </summary>
-    public static void RegisterPackageBodySubprograms(string packageBodyText, string file, int firstLine)
+    public static void RegisterPackageBodySubprograms(string packageBodyText, string file, int firstLine, string? packageName = null)
     {
         var streamer = TokenStream.FromLines(packageBodyText.Split('\n'), firstLine);
+        // The body's own types and constants (math_real's `EPSILON`, C24b) go to its package, where its
+        // subprograms read them; without a package name (a body read alone) they are left to the parse.
+        var types = packageName is null ? null : PackageRegistry.Instance.GetPackage(packageName)?.Types;
         // A scan registers the bodies for cross-file calls without their package's objects in scope:
         // they are checked where they are compiled for a call, not here (v3.2.4 E).
-        var parser = new VariableSyntetizer(streamer, new HashSet<Variable>()) { _sourceFile = file, _checkBodies = false };
+        var parser = new VariableSyntetizer(streamer, new HashSet<Variable>(), TypeRegistry: types) { _sourceFile = file, _checkBodies = false };
         while (streamer.Current != null)
         {
             string word = streamer.Current.Value.ToLowerInvariant();
@@ -1501,7 +1508,60 @@ public class VariableSyntetizer : ISControl
             if (word is "pure" or "impure" && streamer.Peek()?.Value.ToLowerInvariant() == "function") streamer.MoveNext();
             else if (word == "function" && !afterEnd) parser.SkipFunctionDeclaration();
             else if (word == "procedure" && !afterEnd) parser.SkipProcedureDeclaration();
+            else if (word == "type" && !afterEnd && types is not null)
+            {
+                parser.ParseTypeDeclaration();
+                foreach (var t in parser.ParsedTypes.Types.Values) types.TryRegister(t);   // visible to the constants after it
+            }
+            else if (word == "constant" && types is not null) RegisterBodyConstant(streamer, packageName!, types, file);
             else streamer.MoveNext();
+        }
+    }
+
+    /// <summary>
+    /// The constants of a package declaration that the scanner's literal pass did not read (an array
+    /// or a record: <c>constant eps : real_arr := (1.0, 0.5)</c>, a ROM table), read with the object
+    /// declaration parser and registered in <paramref name="packageName"/>.
+    /// </summary>
+    public static void RegisterPackageConstants(string declarativeText, string file, int firstLine, string packageName, TypeRegistry types)
+    {
+        var streamer = TokenStream.FromLines(declarativeText.Split('\n'), firstLine);
+        var package = PackageRegistry.Instance.GetPackage(packageName);
+        while (streamer.Current != null)
+        {
+            if (!streamer.Current.Value.Equals("constant", StringComparison.OrdinalIgnoreCase)) { streamer.MoveNext(); continue; }
+            string name = streamer.Peek()?.Value ?? string.Empty;
+            if (package?.Constants.Any(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) == true) { streamer.MoveNext(); continue; }
+            RegisterBodyConstant(streamer, packageName, types, file);
+        }
+    }
+
+    /// <summary>
+    /// The constant declaration at <paramref name="streamer"/> (up to its <c>;</c>), read with the object
+    /// declaration parser and registered as a constant of <paramref name="packageName"/>.
+    /// </summary>
+    private static void RegisterBodyConstant(TokenStream streamer, string packageName, TypeRegistry types, string file)
+    {
+        var declaration = new List<Token>();
+        for (int depth = 0; streamer.Current is { } t; streamer.MoveNext())
+        {
+            declaration.Add(t);
+            if (t.Value == "(") depth++;
+            else if (t.Value == ")") depth--;
+            else if (t.Value == ";" && depth == 0) { streamer.MoveNext(); break; }
+        }
+        try
+        {
+            var parser = new VariableSyntetizer(new TokenStream([.. declaration, new Token("begin", KEYWORDS)]), [], TypeRegistry: types) { _sourceFile = file };
+            parser.Syntetize(CancellationToken.None);
+            foreach (var constant in parser.Variables) PackageRegistry.Instance.RegisterConstant(constant, packageName);
+        }
+        catch (Exception e) when (e is ParserException or TokenStream.StreamerException)
+        {
+            // Not read here: its subprograms report the name when they use it; the log says why.
+            SkipDiagnosticLog.Instance.AddInfo("VHD-BODY-CONSTANT", declaration.ElementAtOrDefault(1)?.Value ?? "constant",
+                $"a constant of the body of package \"{packageName}\" could not be read when the package was scanned ({e.Message})",
+                declaration[0].SourceLine, file: file);
         }
     }
 
@@ -2781,6 +2841,38 @@ public class VariableSyntetizer : ISControl
     /// computed yet (an operand known only when simulating) leaves the object at its type's default
     /// with a warning that says which value and why — never the default in silence (G54).
     /// </summary>
+    /// <summary>
+    /// The initializer read since <paramref name="start"/> when this is a subprogram's declarative
+    /// region and it reads objects (a parameter, a local, a call): evaluated at each call; else null.
+    /// </summary>
+    private string? CallInitialOf(int start, Variable? shape)
+    {
+        if (!_subprogramRegion) return null;
+        // Up to the declaration's `;` (the value readers may stop before it: `abs(y)` after `abs`).
+        int end = start, depth = 0;
+        for (; _streamer.Slice(end, end + 1) is [var t] && !(depth == 0 && t.Value == ";"); end++)
+            depth += t.Value == "(" ? 1 : t.Value == ")" ? -1 : 0;
+        string text = string.Join(" ", _streamer.Slice(start, end).Select(t => t.Value));
+        // Anything but literals: a parameter (constant in VHDL, yet another value at each call), a local, a call.
+        try
+        {
+            if (!ExpressionCompiler.Compile(text, ElaborationScope(), _streamer.Previous?.SourceLine ?? 0, shape).Postfix.Any(ReadsName)) return null;
+            while (_streamer.Position < end) _streamer.MoveNext();   // all of it is the value, whatever the reader above took
+            return text;
+        }
+        catch (ParserException e)
+        {
+            // Best effort: not an expression this compiler reads alone (an aggregate with `others` …);
+            // the value read when the body was read stands, and the log says why.
+            SkipDiagnosticLog.Instance.AddInfo("VHD-INITIAL-ONCE", text,
+                $"the initial value '{text}' is computed once, when the subprogram is read, not at each call ({e.Message})", e.Line);
+            return null;
+        }
+    }
+
+    private static bool ReadsName(object item) =>
+        item is not (Operator or int or string) && !(item is Variable v && v.Name.StartsWith("Literal", StringComparison.Ordinal));
+
     private object ComputedInitialValue(string text, int line)
     {
         try
@@ -2789,6 +2881,8 @@ public class VariableSyntetizer : ISControl
         }
         catch (Exception e) when (e is SimulationRuntimeException || e.InnerException is SimulationRuntimeException)
         {
+            // A subprogram local that reads its parameters is computed at each call (CallInitialOf).
+            if (_subprogramRegion) return new object();
             SkipDiagnosticLog.Instance.AddWarning("VHD-INITIAL-UNKNOWN", text,
                 $"the initial value '{text}' could not be computed when the design was read ({e.Message}); the object starts at its type's default",
                 line);
@@ -2796,6 +2890,8 @@ public class VariableSyntetizer : ISControl
         }
         catch (Exception e) when (e is not ParserException)
         {
+            // A subprogram local: its value is computed at each call (CallInitialOf), with the parameters.
+            if (_subprogramRegion) return new object();
             throw new ParserException($"cannot evaluate the initial value '{text}': {e.Message}", line, 0, text, e);
         }
     }

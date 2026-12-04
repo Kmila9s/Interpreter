@@ -151,6 +151,14 @@ public static class PackageSubtypeScanner
                     valObj = (int)folded;
                 }
 
+                // A real literal (`MATH_PI : REAL := 3.14159_26535…`, C24b): a real object, as an architecture's.
+                if (valObj is null && cn.Groups["type"].Value.Equals("real", StringComparison.OrdinalIgnoreCase)
+                    && double.TryParse(cleaned, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double real))
+                {
+                    registry.RegisterConstant(new Variable { Name = cName, Value = real, Type = Constants.DATATYPES.INTEGER, TypeMark = "real" }, pkgName);
+                    continue;
+                }
+
                 if (valObj != null)
                 {
                     registry.RegisterConstant(new Variable { Name = cName, Value = valObj }, pkgName);
@@ -202,6 +210,8 @@ public static class PackageSubtypeScanner
                     if (pkgDef.Constants.All(c => !c.Name.Equals(literal.Name, StringComparison.OrdinalIgnoreCase)))
                         registry.RegisterConstant(literal, pkgName);
             }
+            // Pass 4: the constants pass 1 did not read (arrays, records), now that the types are known.
+            VariableSyntetizer.RegisterPackageConstants(body, filePath, bodyLine, pkgName, pkgDef.Types);
         }
 
         // Package bodies: register their subprograms (with bodies) for call sites, each
@@ -211,7 +221,7 @@ public static class PackageSubtypeScanner
         {
             var text = body.Groups["body"];
             lines ??= new DesignLibrary.LineIndex(src);
-            VariableSyntetizer.RegisterPackageBodySubprograms(text.Value, filePath, lines.LineOf(text.Index));
+            VariableSyntetizer.RegisterPackageBodySubprograms(text.Value, filePath, lines.LineOf(text.Index), body.Groups["name"].Value);
         }
     }
 

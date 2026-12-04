@@ -73,6 +73,9 @@ public sealed class Activation
             _slotShapes[i] = Shape(_slots[at]);
             Apply(_slots[at], Shape(_cells[at]));
         }
+        // The initial values that read the parameters (or earlier locals), in declaration order.
+        foreach (var (local, value) in Body.LocalInitials)
+            _cells[Body.Formals.Count + local].Value = value.Evaluate();
     }
 
     // The range a local has in this call (also its slot's while the call runs, since the body's
