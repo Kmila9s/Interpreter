@@ -43,8 +43,27 @@ public partial class Operator
             if (value is string concat) size = concat.Length;
         }
         if (type == DATATYPES.STD_LOGIC_VECTOR && value is string bits) size = bits.Length;
-        form = new OperandForm(type, ResultMark(lf.TypeMark, rf.TypeMark), size, false, "Temp", null, BoxedShapes.Of(value)) { Arith = _resultArith };
+        form = new OperandForm(type, (type == DATATYPES.STD_LOGIC_VECTOR ? null : TimeResultMark(lf.TypeMark, rf.TypeMark)) ?? ResultMark(lf.TypeMark, rf.TypeMark), size, false, "Temp", null, BoxedShapes.Of(value)) { Arith = _resultArith };
         return IrValues.Of(value ?? new object(), form.Kind);
+    }
+
+    /// <summary>
+    /// The mark of a physical result (LRM 9.2.7, v3.2.5 E): <c>time × n</c>, <c>n × time</c>, <c>time / n</c>
+    /// and <c>time ± time</c> are times; <c>time / time</c> is a universal integer; null when no
+    /// operand is a time or the result is a vector (the other rules apply).
+    /// </summary>
+    private string? TimeResultMark(string? left, string? right)
+    {
+        bool l = PhysicalTime.IsTimeMark(left), r = PhysicalTime.IsTimeMark(right);
+        if (!l && !r) return null;
+        return OperatorName switch
+        {
+            "*" => PhysicalTime.TypeMark,
+            "/" when l && r => "integer",
+            "/" when l => PhysicalTime.TypeMark,
+            "+" or "-" when l && r => PhysicalTime.TypeMark,
+            _ => null,
+        };
     }
 
     /// <summary>The unary operator (<c>not</c>, <c>abs</c>, <c>??</c>, reductions) on <paramref name="v"/>, and the form of the result.</summary>

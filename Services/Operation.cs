@@ -163,7 +163,7 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
         RawData = rhs;
         if (!IsVariableAssignment)
         {
-            Waveform = Models.Waveform.Parse(RawData, this.Variables);
+            Waveform = Models.Waveform.Parse(RawData, this.Variables, SourceLine);
             RawData = Waveform.FirstValue;
             if (Waveform.Elements.Count > 1)
                 _laterElements = [.. Waveform.Elements.Skip(1).Select(e => ExpressionCompiler.Compile(e.Value, this.Variables, SourceLine,

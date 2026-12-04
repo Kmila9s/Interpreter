@@ -40,7 +40,7 @@ public sealed partial class Waveform
     /// Parses the right-hand side <paramref name="rhs"/> of a signal assignment, compiling its
     /// delays against <paramref name="scope"/> (the objects visible to the assignment).
     /// </summary>
-    public static Waveform Parse(string rhs, HashSet<Variable>? scope = null)
+    public static Waveform Parse(string rhs, HashSet<Variable>? scope = null, int line = 0)
     {
         string text = rhs.Trim().TrimEnd(';').Trim();
         var mechanism = DelayMechanism.Inertial;
@@ -58,13 +58,13 @@ public sealed partial class Waveform
             int after = TopLevelAfter(part);
             elements.Add(after < 0 ? (part.Trim(), null) : (part[..after].Trim(), part[(after + 5)..].Trim()));
         }
-        TimeExpr?[] delays = [.. elements.Select(e => e.After is null ? null : TimeExpr.Compile(e.After, scope))];
+        TimeExpr?[] delays = [.. elements.Select(e => e.After is null ? null : TimeExpr.Compile(e.After, scope, line))];
         long?[] folded = [.. elements.Select((e, i) => e.After is null ? 0L
             : delays[i] is { IsStatic: true } d && d.TryEvaluateFs(out long fs) ? (long?)fs : null)];
         return new Waveform
         {
             Mechanism = mechanism, Reject = reject, Elements = elements, _folded = folded, _delays = delays,
-            _reject = reject is null ? null : TimeExpr.Compile(reject, scope),
+            _reject = reject is null ? null : TimeExpr.Compile(reject, scope, line),
         };
     }
 
@@ -104,7 +104,7 @@ public sealed partial class Waveform
 
     private static long Evaluate(TimeExpr? delay, string text, int line) =>
         delay is not null && delay.TryEvaluateFs(out long fs) ? fs
-        : throw new ParserException($"cannot evaluate the time expression \"{text}\"", line, 0);
+        : throw new SimulationRuntimeException($"the delay \"{text}\" is not a time now: it needs a time unit or a time object (e.g. 'after 10 ns')", line);
 
     [GeneratedRegex(@"^\s*(?:(?<transport>transport)\b|reject\b(?<reject>.+?)\binertial\b|inertial\b)", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex Mechanism_();

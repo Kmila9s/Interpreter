@@ -61,7 +61,7 @@ public sealed class WaitForStatement : ISControl
     public long CurrentDelayFs() =>
         _delay is null ? DelayFs
         : _delay.TryEvaluateFs(out long fs) ? fs
-        : throw new ParserException($"cannot evaluate the time expression of the wait statement", _line, 0);
+        : throw new SimulationRuntimeException($"the delay of this 'wait for' is not a time now (its expression read a value without a time unit)", _line);
 
     /// <summary>True when this is <c>wait for X unit;</c> — schedule a resume.</summary>
     public bool IsTimed { get; private set; } = false;
@@ -192,7 +192,7 @@ public sealed class WaitForStatement : ISControl
     private void SetDelay(List<Token> tokens)
     {
         string text = string.Join(' ', tokens.Select(t => t.Value));
-        var delay = Interpreter.Models.TimeExpr.Compile(text, _variables);
+        var delay = Interpreter.Models.TimeExpr.Compile(text, _variables, tokens[0].SourceLine);
         if (delay is { IsStatic: false })
         {
             // Over a signal or a variable: read each time the wait runs (G112).
@@ -202,7 +202,7 @@ public sealed class WaitForStatement : ISControl
             return;
         }
         if (delay is null || !delay.TryEvaluateFs(out long fs))
-            throw new ParserException($"time expression '{text}' is not supported in a wait statement yet", tokens[0]);
+            throw new ParserException($"the delay of 'wait for {text}' is not a time: it needs a time unit or a time object (e.g. 'wait for 10 ns;')", tokens[0]);
         DelayFs = fs;
         // `wait for 0 ns` resumes in the next delta cycle (G116): timed, never terminal.
         IsTimed = true;
