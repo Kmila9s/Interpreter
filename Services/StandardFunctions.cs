@@ -97,6 +97,8 @@ public static partial class StandardFunctions
     /// </summary>
     public static string? ResultTypeMark(string functionName, IReadOnlyList<object> args) => functionName.ToLowerInvariant() switch
     {
+        "to_slv" or "to_suv" => "std_logic_vector",
+        "to_bv" => "bit_vector",
         "unsigned" or "to_unsigned" or "conv_unsigned" => "unsigned",
         "signed" or "to_signed" or "conv_signed" => "signed",
         "std_logic_vector" or "conv_std_logic_vector" or "to_stdlogicvector" or "ext" or "sxt" => "std_logic_vector",
@@ -134,6 +136,17 @@ public static partial class StandardFunctions
     };
 
     /// <summary>
+    /// The function an IEEE alias computes (C24a): <c>numeric_std_unsigned.to_slv</c>/<c>to_suv</c> and
+    /// <c>numeric_bit_unsigned.to_bv</c> are <c>to_unsigned</c> of a natural to a vector of the given
+    /// width (their result type mark is the vector's, <see cref="ResultTypeMark"/>). Lower-cased.
+    /// </summary>
+    public static string Canonical(string functionName) => functionName.ToLowerInvariant() switch
+    {
+        "to_slv" or "to_suv" or "to_bv" => "to_unsigned",
+        var name => name,
+    };
+
+    /// <summary>
     /// Checks if a function name is a standard function.
     /// </summary>
     public static bool IsStandardFunction(string name)
@@ -145,6 +158,8 @@ public static partial class StandardFunctions
             "to_integer" => true,
             "to_unsigned" => true,
             "to_signed" => true,
+            // IEEE aliases, unless the design declares its own function of that name (it hides them).
+            "to_slv" or "to_suv" or "to_bv" => PackageRegistry.Instance.GetFunction(name) is not { HasBody: true },
             "unsigned" => true,
             "signed" => true,
             "resize" => true,
@@ -180,7 +195,7 @@ public static partial class StandardFunctions
     /// </summary>
     public static object EvaluateFunction(string functionName, object[] arguments, HashSet<Variable> variables)
     {
-        switch (functionName.ToLower())
+        switch (Canonical(functionName))
         {
             case "rising_edge":
                 if (arguments.Length >= 1)

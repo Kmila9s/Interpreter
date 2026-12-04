@@ -82,6 +82,8 @@ public static partial class StandardFunctions
 
     private static string? ResultTypeMarkOf(string functionName, ReadOnlySpan<Arg> args) => functionName.ToLowerInvariant() switch
     {
+        "to_slv" or "to_suv" => "std_logic_vector",
+        "to_bv" => "bit_vector",
         "unsigned" or "to_unsigned" or "conv_unsigned" => "unsigned",
         "signed" or "to_signed" or "conv_signed" => "signed",
         "std_logic_vector" or "conv_std_logic_vector" or "to_stdlogicvector" or "ext" or "sxt" => "std_logic_vector",
@@ -92,7 +94,7 @@ public static partial class StandardFunctions
 
     private static object? Compute(string functionName, ReadOnlySpan<Arg> args)
     {
-        switch (functionName.ToLowerInvariant())
+        switch (Canonical(functionName))
         {
             case "to_integer":
             case "conv_integer":
