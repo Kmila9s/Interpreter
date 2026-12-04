@@ -64,7 +64,7 @@ public static class FieldCodec
     /// <summary><see cref="ElementSlot(Variable)"/> of an element of shape <paramref name="element"/> and <paramref name="width"/> characters.</summary>
     public static FieldSlot? ElementSlot(Variable? element, int width)
     {
-        if (element is not { Layout: null } e || width <= 1) return null;
+        if (element is not { Layout: null, ElementSize: <= 1, Dimensions: 0 } e || width <= 1) return null;
         if (e.EnumLiterals is not null || e.EnumTypeName is not null) return new FieldSlot(string.Empty, 0, width, FieldKind.Enum, e);
         if (string.Equals(e.TypeMark, "real", StringComparison.OrdinalIgnoreCase)) return new FieldSlot(string.Empty, 0, width, FieldKind.Real, e);
         return e.Type switch

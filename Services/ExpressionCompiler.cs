@@ -36,6 +36,7 @@ internal sealed class ExpressionCompiler
     /// <param name="shape">The type an untyped aggregate takes (the assignment target's), or null.</param>
     public ExpressionCompiler(string text, HashSet<Variable> scope, int sourceLine, Variable? shape = null)
     {
+        text = Models.MultiIndex.Rewrite(text, scope);   // m(i, j) of a matrix → m(i)(j) (G127)
         _text = text;
         Variables = scope;
         SourceLine = sourceLine;

@@ -1102,6 +1102,7 @@ public class VariableSyntetizer : ISControl
         switch (t?.Kind)
         {
             case TypeKind.Array:
+                v.Dimensions = t.Dimensions;
                 if (!t.IsUnconstrained)
                 {
                     var (l, r) = t.DeclaredRange;
@@ -1653,9 +1654,13 @@ public class VariableSyntetizer : ISControl
         var typeDef = new TypeDefinition { Name = typeName, Kind = TypeKind.Array };
         _streamer.MoveNext(); // 'array'
 
+        List<string>? rows = null;
         if (_streamer.Current?.Value == "(")
         {
             var bounds = ReadParenthesized();
+            // Two dimensions (`0 to 1, 0 to 2`, G127): the first is the array's, the second its rows'.
+            int comma = TopLevelComma(bounds);
+            if (comma > 0) { rows = bounds[(comma + 1)..]; bounds = bounds[..comma]; }
             // `natural range 0 to 4`: the index subtype's name before `range` does not change the bounds.
             int rangeWord = bounds.FindIndex(t => t.Equals("range", StringComparison.OrdinalIgnoreCase));
             if (rangeWord > 0 && !bounds.Contains("<>")) bounds = bounds[(rangeWord + 1)..];
@@ -1678,6 +1683,8 @@ public class VariableSyntetizer : ISControl
 
         typeDef.BaseTypeName = _streamer.Current?.Value ?? "std_logic";
         var element = ParseElementSubtype();
+        if (rows is not null && RowOf(rows, element) is { } row) element = row;
+        typeDef.Dimensions = rows is null ? 0 : 2;
         typeDef.BaseType = element.Shape.Type;
         // Integer, enumeration, boolean and real elements are stored with their width and read and
         // written through FieldCodec.ElementSlot (G129; before, one character per element).
@@ -1690,6 +1697,47 @@ public class VariableSyntetizer : ISControl
         if (_streamer.Current?.Value == ";")
             _streamer.MoveNext();
         return typeDef;
+    }
+
+    // The index of the first comma outside parentheses, or -1.
+    private static int TopLevelComma(List<string> tokens)
+    {
+        int depth = 0;
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            if (tokens[i] == "(") depth++;
+            else if (tokens[i] == ")") depth--;
+            else if (tokens[i] == "," && depth == 0) return i;
+        }
+        return -1;
+    }
+
+    /// <summary>
+    /// The row of a two-dimensional array (G127): a one-dimensional array over the second index
+    /// range of <paramref name="element"/>s, the element the array's first index selects. Null
+    /// when the second range does not fold (the array then keeps one dimension, as before).
+    /// </summary>
+    private FieldSlot? RowOf(List<string> bounds, FieldSlot element)
+    {
+        int rangeWord = bounds.FindIndex(t => t.Equals("range", StringComparison.OrdinalIgnoreCase));
+        if (rangeWord > 0) bounds = bounds[(rangeWord + 1)..];
+        if (FoldRange(bounds) is not { } r) return null;
+        int count = Math.Abs(r.Left - r.Right) + 1;
+        bool logic = element.Kind == FieldKind.Logic;
+        var row = new Variable
+        {
+            Type = logic ? Constants.DATATYPES.STD_LOGIC_VECTOR : element.Shape.Type,
+            TypeMark = logic ? "std_logic_vector" : element.Shape.TypeMark,
+            Size = count * element.Width,
+        };
+        row.SetDeclaredRange(r.Left, r.Right, r.IsDownto);
+        if (!logic)
+        {
+            row.ElementSize = element.Width;
+            row.ArrayLength = count;
+            row.ElementShape = element.Shape;
+        }
+        return new FieldSlot(string.Empty, 0, count * element.Width, FieldKind.Vector, row);
     }
 
     /// <summary>

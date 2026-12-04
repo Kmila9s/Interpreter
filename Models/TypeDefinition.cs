@@ -116,6 +116,9 @@ public class TypeDefinition
     /// </summary>
     public Variable? ElementShape { get; set; }
 
+    /// <summary>2 for a two-dimensional array (an array of rows, <see cref="ElementShape"/> the row; G127), else 0.</summary>
+    public int Dimensions { get; set; }
+
     /// <summary>
     /// Gets or sets the subtype constraint range for subtypes.
     /// Example: for "subtype nibble is std_logic_vector(3 downto 0)", this is (3, 0).
@@ -185,6 +188,9 @@ public class TypeDefinition
         return Kind switch
         {
             TypeKind.Enumeration => EnumValues.Count > 0 ? EnumValues[0] : "UNKNOWN",
+            // A two-dimensional array (G127): each row its elements' defaults.
+            TypeKind.Array when ElementShape is { ElementSize: > 1 } row && FieldCodec.ElementSlot(row) is { } rowSlot =>
+                string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(rowSlot), row.ArrayLength * ArrayLength)),
             TypeKind.Array => ElementShape?.Layout is { } element
                 ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(element), ArrayLength))
                 : FieldCodec.ElementSlot(ElementShape, ElementSize) is { } slot
