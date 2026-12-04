@@ -142,7 +142,7 @@ internal sealed class DesignLibrary
             // F-G-10: never re-read an elaborator artefact (`_elaborated_<name>.vhd`).
             if (Path.GetFileName(path).StartsWith("_elaborated_", StringComparison.OrdinalIgnoreCase))
                 continue;
-            try { sources.Add((path, File.ReadAllText(path))); }
+            try { sources.Add((path, GenericPackages.Read(path))); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 // The other files are still analysed; the log names the one left out and why.

@@ -48,8 +48,13 @@ public static class PackageSubtypeScanner
     // constant NAME : TYPE := VALUE; — extracts VALUE as int when possible.
     // Only integer-literal RHS handled; range/vector literals ignored.
     private static readonly Regex ConstantRe = new(
-        @"\bconstant\s+(?<name>\w+)\s*:\s*\w+(?:\s*\([^)]*\))?\s*:=\s*(?<val>[^;]+?)\s*;",
+        @"\bconstant\s+(?<name>\w+)\s*:\s*(?<type>\w+)(?:\s*\([^)]*\))?\s*:=\s*(?<val>[^;]+?)\s*;",
         RegexOptions.IgnoreCase | RegexOptions.Multiline);
+
+    /// <summary>The value text of a constant of <paramref name="package"/> declared so far, else of any package.</summary>
+    private static Func<string, string?> PackageConstant(PackageDefinition package) => name =>
+        package.Constants.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value?.ToString()
+        ?? PackageRegistry.Instance.GetConstant(name)?.Value?.ToString();
 
     /// <summary>
     /// Scans a VHDL file for package-declared subtypes and registers each
@@ -62,7 +67,7 @@ public static class PackageSubtypeScanner
     public static void ScanFile(string filePath)
     {
         if (!File.Exists(filePath)) return;
-        ScanText(File.ReadAllText(filePath), filePath);
+        ScanText(GenericPackages.Read(filePath), filePath);
     }
 
     /// <summary>
@@ -136,6 +141,14 @@ public static class PackageSubtypeScanner
                 {
                     // Single-bit literal — keep the bare character.
                     valObj = cVal.Substring(1, 1);
+                }
+                else if (cn.Groups["type"].Value.ToLowerInvariant() is "integer" or "natural" or "positive"
+                         && StaticExpression.TryEvaluate(cVal, PackageConstant(pkgDef), out long folded)
+                         && folded is >= int.MinValue and <= int.MaxValue)
+                {
+                    // An integer expression over literals and the constants before it
+                    // (`2 ** WIDTH - 1`, `WIDTH * 2`; C24b): before, only a literal had a value.
+                    valObj = (int)folded;
                 }
 
                 if (valObj != null)

@@ -134,7 +134,7 @@ public class EntityRegistry
 
         _scannedFiles.Add(filePath);
 
-        var stream = TokenStream.FromLines(File.ReadAllLines(filePath));
+        var stream = TokenStream.FromLines(GenericPackages.Read(filePath).Split('\n'));
 
         int entitiesFound = 0;
 
