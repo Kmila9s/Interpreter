@@ -71,6 +71,15 @@ public sealed partial class AssignmentTarget
     public void Schedule(SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
         DelayMechanism mechanism, long rejectFs)
     {
+        // A signal formal associated with a part of a signal (C3): an assignment to it drives that part.
+        if (PartActuals.TryGetValue(Base.Cell, out var part))
+        {
+            if (IsPartial)
+                throw new SimulationRuntimeException(
+                    $"an assignment to a part of signal formal \"{Base.Name}\", whose actual is a part of a signal, is not supported yet; assign the whole formal", sourceLine);
+            part.Schedule(scheduler, elements, sourceLine, mechanism, rejectFs);
+            return;
+        }
         (int Start, int Width)? span = null;
         var encoded = new WaveformElement[elements.Count];
         try
@@ -85,6 +94,12 @@ public sealed partial class AssignmentTarget
         catch (SimulationRuntimeException e) { throw e.At(sourceLine); }
         scheduler.ScheduleWaveform(Base.Cell, encoded, sourceLine, span, wholeDriver: IsPartial && !Path.IsStatic, mechanism, rejectFs);
     }
+
+    // The cells of signal formals whose actual is a part of a signal, and that part (C3).
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Variable, AssignmentTarget> PartActuals = new();
+
+    /// <summary>Makes <paramref name="formalCell"/> (a signal formal's cell for one call) drive <paramref name="actual"/> (C3).</summary>
+    internal static void DrivesPart(Variable formalCell, AssignmentTarget actual) => PartActuals.AddOrUpdate(formalCell, actual);
 
     /// <summary>Drives <paramref name="value"/> from outside the design (the stimulus of an <c>inout</c> port, see <see cref="SignalScheduler.DriveExternal"/>).</summary>
     public void DriveExternal(SignalScheduler scheduler, object value)

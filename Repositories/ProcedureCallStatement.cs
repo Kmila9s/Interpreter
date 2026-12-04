@@ -36,6 +36,8 @@ public class ProcedureCallStatement : ISControl
     // The procedure and, per formal, what a call binds to it (null when the procedure has no body).
     private FunctionDefinition? _definition;
     private Variable?[] _signalActuals = [];
+    // The part of a signal an out/inout signal formal drives (C3), by formal; null for the others.
+    private AssignmentTarget?[] _partTargets = [];
     private IrExpr?[] _valueActuals = [];
     private Variable?[] _actualObjects = [];
     // The out/inout variable formals and the actual each is copied to; the `in` signal formals
@@ -117,7 +119,10 @@ public class ProcedureCallStatement : ISControl
         var body = _body ?? BodyFor(values);
         var cells = new Variable[values.Length];
         for (int i = 0; i < cells.Length; i++)
+        {
             cells[i] = _signalActuals[i] is { } signal ? signal.Cell : Activation.CopyIn(body, i, values[i]);
+            if (_partTargets[i] is { } part) AssignmentTarget.DrivesPart(cells[i], part);
+        }
         return new Activation(body, cells, _copyOut, _refreshed);
     }
 
@@ -212,6 +217,7 @@ public class ProcedureCallStatement : ISControl
         BoundActuals = ParameterAssociation.Bind(formals, _associations, ProcedureName, _line);
         _signalActuals = new Variable?[formals.Count];
         _valueActuals = new IrExpr?[formals.Count];
+        _partTargets = new AssignmentTarget?[formals.Count];
         _actualObjects = new Variable?[formals.Count];
         var copyOut = new List<(int, AssignmentTarget)>();
         var refreshed = new List<(int, IrExpr)>();
@@ -226,11 +232,13 @@ public class ProcedureCallStatement : ISControl
             }
             if (formals[i].IsSignal)
             {
-                // A part of a signal (`n(1)`) for an `in` signal formal: a copy read when the call
-                // starts and again each time it resumes (signals change only while it waits).
+                // A part of a signal (`n(1)`, `s(3 downto 2)`, `r.f`): a copy read when the call starts and
+                // again each time it resumes (signals change only while it waits); for an out/inout formal
+                // an assignment to it drives that part of the actual (C3).
                 if (formals[i].Mode != ParameterMode.In)
-                    throw new ParserException(
-                        $"the actual of {formals[i].Mode.ToString().ToLowerInvariant()} signal formal \"{formals[i].Name}\" of \"{ProcedureName}\" must be a whole signal (\"{actual}\")", _line, 0, actual);
+                    _partTargets[i] = AssignmentTarget.Resolve(actual, _variables)
+                        ?? throw new ParserException(
+                            $"the actual of {formals[i].Mode.ToString().ToLowerInvariant()} signal formal \"{formals[i].Name}\" of \"{ProcedureName}\" must be a signal or a part of one (\"{actual}\" is neither)", _line, 0, actual);
                 _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShape);
                 refreshed.Add((i, _valueActuals[i]!));
                 continue;
