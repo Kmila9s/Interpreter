@@ -66,6 +66,7 @@ internal sealed class ExpressionCompiler
         var postfix = new ShuntingYard(WithUnarySigns([.. Syntetize()])).Result.ToArray();
         profile?.Stop();
         ParseProfile.RecordExpressionCompile(profile?.ElapsedTicks ?? 0);
+        postfix = UserOperators.Apply(postfix, Variables, SourceLine);
         CheckOperandTypes(postfix);
         foreach (var name in _undeclared)
             SkipDiagnosticLog.Instance.AddConformance("BROKEN-NAME", name, $"no declaration for \"{name}\"", "reads 'U' for it", SourceLine, broken: true);

@@ -32,6 +32,23 @@ internal static class OverloadResolution
         return chosen;
     }
 
+    /// <summary>
+    /// The user-declared operator <c>"op"</c> (<paramref name="name"/>, quotes included) whose formals are of the
+    /// record types of <paramref name="operands"/> (C24b: <c>function "+" (l, r : complex)</c>), or null — then the
+    /// predefined operator applies. Only a record operand selects a user operator: the predefined operators of
+    /// the scalar and vector types stay the ones Kmila evaluates.
+    /// </summary>
+    public static FunctionDefinition? ResolveOperator(string name, IReadOnlyList<Ir.IrExpr> operands)
+    {
+        var candidates = PackageRegistry.Instance.Overloads(name);
+        if (candidates.Count == 0) return null;
+        var kinds = operands.Select(KindOf).ToList();
+        if (!kinds.Any(k => k.Kind == Kind.Record)) return null;
+        var matches = candidates.Where(c => c.Parameters.Count == kinds.Count && Accepts(c, kinds)
+            && c.Parameters.Select((p, i) => OfParameter(p).Kind != Kind.Record || kinds[i].Kind == Kind.Record).All(ok => ok)).ToList();
+        return matches.Count == 1 ? matches[0] : null;
+    }
+
     private enum Kind { Unknown, Integer, Real, Vector, Logic, Boolean, Text, Record }
 
     /// <summary>A static type as far as overloads tell them apart; a record carries its type name.</summary>
@@ -95,7 +112,10 @@ internal static class OverloadResolution
             Variable v => v.Name.StartsWith("Literal", StringComparison.Ordinal) && v.Type == DATATYPES.INTEGER && v.Value is double ? new(Kind.Real) : OfObject(v),
             int or long => new(Kind.Integer),
             double => new(Kind.Real),
-            DeferredUserFunction u => new(OfType(u.ReturnType, null)),
+            // A function returning a record (`twice(b) + a`, C24b): that record type.
+            DeferredUserFunction u => u.Definition?.CustomReturnTypeName is { } returned
+                && PackageRegistry.Instance.LookupType(returned) is { Kind: TypeKind.Record }
+                ? new(Kind.Record, returned) : new(OfType(u.ReturnType, null)),
             DeferredFunction f => new(OfType(f.ResultType, null)),
             DeferredIndex d => new(d.IsSlice || d.Source.ElementSize > 1 ? Kind.Vector : Kind.Logic),
             DynamicIndex => new(Kind.Logic),

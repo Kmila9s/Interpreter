@@ -105,6 +105,29 @@ public class DeferredUserFunction
             SubprogramBody.ForAnalysis(_definition, variables);
     }
 
+    /// <summary>
+    /// A call of <paramref name="definition"/> — a user-declared operator (<c>function "+" (l, r : complex)</c>)
+    /// — with its operands, compiled already (<see cref="Services.UserOperators"/>, C24b).
+    /// </summary>
+    internal DeferredUserFunction(FunctionDefinition definition, IReadOnlyList<Ir.IrExpr> operands, HashSet<Variable> variables, int line)
+    {
+        FunctionName = definition.Name;
+        _line = line;
+        ArgExpressions = [.. operands.Select(o => o.Text)];
+        _definition = definition;
+        ReturnType = definition.ReturnType;
+        ReturnTypeSize = definition.ReturnTypeSize;
+        _returnTypeMark = definition.ReturnTypeMark ?? string.Empty;
+        Variables = variables;
+        _resultName = $"UserFunction-{definition.Name}";
+        _resultArith = PackageRegistry.Instance.ArithmeticFor(_resultName);
+        _args = [.. operands];
+        if (!definition.Parameters.Any(p => p.IsUnconstrained))
+            _body = SubprogramBody.For(definition, i => definition.Parameters[i].CreateVariable(), variables);
+        else
+            SubprogramBody.ForAnalysis(definition, variables);
+    }
+
     /// <summary>The body for formals shaped by these actuals (unconstrained formals), compiled per shape.</summary>
     private SubprogramBody BodyFor(object?[] values, Variable?[] actuals) =>
         SubprogramBody.For(_definition!, i => _definition!.Parameters[i].CreateVariable(values[i], actuals[i]), Variables);
