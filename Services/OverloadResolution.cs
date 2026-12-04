@@ -93,7 +93,8 @@ internal static class OverloadResolution
 
     private static Kind OfType(DATATYPES type, string? mark) => type switch
     {
-        DATATYPES.INTEGER or DATATYPES.NATURAL => PhysicalTime.IsTimeMark(mark) ? Kind.Unknown : Kind.Integer,
+        DATATYPES.INTEGER or DATATYPES.NATURAL => PhysicalTime.IsTimeMark(mark) ? Kind.Unknown
+            : string.Equals(mark, "real", StringComparison.OrdinalIgnoreCase) ? Kind.Real : Kind.Integer,
         DATATYPES.STD_LOGIC_VECTOR => Kind.Vector,
         DATATYPES.STD_LOGIC or DATATYPES.BIT => Kind.Logic,
         DATATYPES.BOOLEAN => Kind.Boolean,
@@ -109,17 +110,20 @@ internal static class OverloadResolution
         if (expr.Postfix[^1] is Operator { OperatorType: OperatorType.COMPARATION }) return new(Kind.Boolean);
         return expr.Postfix[0] switch
         {
-            Variable v => v.Name.StartsWith("Literal", StringComparison.Ordinal) && v.Type == DATATYPES.INTEGER && v.Value is double ? new(Kind.Real) : OfObject(v),
+            Variable v => v.Name.StartsWith("Literal", StringComparison.Ordinal) && v.Type is DATATYPES.INTEGER or DATATYPES.NATURAL
+                && (v.Value is double || v.Value is string t && Operator.IsRealText(t)) ? new(Kind.Real) : OfObject(v),
             int or long => new(Kind.Integer),
             double => new(Kind.Real),
             // A function returning a record (`twice(b) + a`, C24b): that record type.
             DeferredUserFunction u => u.Definition?.CustomReturnTypeName is { } returned
                 && PackageRegistry.Instance.LookupType(returned) is { Kind: TypeKind.Record }
-                ? new(Kind.Record, returned) : new(OfType(u.ReturnType, null)),
+                ? new(Kind.Record, returned) : new(OfType(u.ReturnType, u.Definition?.ReturnTypeMark)),   // `log(x)` returns real
             DeferredFunction f => new(OfType(f.ResultType, null)),
             DeferredIndex d => new(d.IsSlice || d.Source.ElementSize > 1 ? Kind.Vector : Kind.Logic),
             DynamicIndex => new(Kind.Logic),
+            FieldRead r when r.Path.StaticFieldKind is FieldKind.Real => new(Kind.Real),   // `ztemp.re` of a complex (C24b)
             FieldRead r when r.Path.StaticShape is { } field => OfObject(field), // `a.re` (G135)
+            TypeAttribute t => new(t.ScalarKind switch { "real" => Kind.Real, "integer" => Kind.Integer, _ => Kind.Unknown }), // `REAL'HIGH` (C24b)
             string s when HdlLiteral.TryBits(s, out string bits) => new(bits.Length == 1 && s.StartsWith('\'') ? Kind.Logic : Kind.Vector),
             _ => Static.Unknown,
         };

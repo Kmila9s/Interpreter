@@ -111,8 +111,10 @@ public class FunctionDefinition
     /// </summary>
     public string GetSignature()
     {
-        var paramTypes = string.Join(", ", Parameters.Select(p => p.Type.ToString()));
-        return $"{Name}({paramTypes}) : {ReturnType}";
+        // A type of the design by its name (`COMPLEX`, `COMPLEX_POLAR`: C24b) — two overloads on two records are two
+        // functions, not one declared twice.
+        var paramTypes = string.Join(", ", Parameters.Select(p => p.CustomTypeName ?? p.Type.ToString()));
+        return $"{Name}({paramTypes}) : {CustomReturnTypeName ?? ReturnType.ToString()}";
     }
 
     /// <summary>

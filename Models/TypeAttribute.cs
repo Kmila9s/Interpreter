@@ -22,6 +22,12 @@ public sealed class TypeAttribute : IDeferredOperand
     private TypeAttribute(Scale scale, string attribute, Ir.IrExpr? argument, int line) =>
         (_scale, _attribute, _argument, _line) = (scale, attribute, argument, line);
 
+    /// <summary>For an overload: <c>real</c> or <c>integer</c> when the attribute gives a value of that type (<c>real'high</c>, <c>t'pos(x)</c>), else null.</summary>
+    internal string? ScalarKind =>
+        _scale.Name.Equals("real", StringComparison.OrdinalIgnoreCase) && _attribute is "high" or "low" or "left" or "right" ? "real"
+        : _attribute == "pos" || _scale is { Literals: null, Type: DATATYPES.INTEGER } && _attribute is "high" or "low" or "left" or "right" or "val" ? "integer"
+        : null;
+
     /// <summary>The attributes that take one argument.</summary>
     public static bool TakesArgument(string attribute) =>
         attribute is "pos" or "val" or "succ" or "pred" or "leftof" or "rightof" or "image" or "value";
@@ -41,6 +47,7 @@ public sealed class TypeAttribute : IDeferredOperand
     {
         if (TakesArgument(_attribute) && _argument is null)
             throw new SimulationRuntimeException($"{_scale.Name}'{_attribute} needs an argument", _line);
+        if (_scale.Name.Equals("real", StringComparison.OrdinalIgnoreCase)) return RealBound();
         object? arg = _argument?.EvaluateResult().Value;
         return _attribute switch
         {
@@ -54,6 +61,15 @@ public sealed class TypeAttribute : IDeferredOperand
             _ => _scale.At(_scale.High, _line),   // high, right
         };
     }
+
+    // real'high/'low/'left/'right (C24b: math_real's `LOG(REAL'HIGH)`): the largest finite double, as GHDL's real.
+    private Variable RealBound() => _attribute switch
+    {
+        "high" or "right" => new Variable("TypeAttribute", double.MaxValue, DATATYPES.INTEGER) { TypeMark = "real" },
+        "low" or "left" => new Variable("TypeAttribute", -double.MaxValue, DATATYPES.INTEGER) { TypeMark = "real" },
+        _ => throw new SimulationRuntimeException(
+            $"real'{_attribute} is not evaluated by Kmila yet (real'high, 'low, 'left and 'right are); write the value another way", _line),
+    };
 
     private static Variable Integer(long value) =>
         new("TypeAttribute", (int)value, DATATYPES.INTEGER);
@@ -77,6 +93,7 @@ public sealed class TypeAttribute : IDeferredOperand
             "integer" => new(type, null, DATATYPES.INTEGER, int.MinValue, int.MaxValue),
             "natural" => new(type, null, DATATYPES.INTEGER, 0, int.MaxValue),
             "positive" => new(type, null, DATATYPES.INTEGER, 1, int.MaxValue),
+            "real" => new(type, null, DATATYPES.INTEGER, long.MinValue, long.MaxValue),
             _ => PackageRegistry.Instance.LookupType(type) is { Kind: TypeKind.Enumeration, EnumValues: { Count: > 0 } values }
                 ? new(type, values, DATATYPES.INTEGER, 0, values.Count - 1)
                 : null,

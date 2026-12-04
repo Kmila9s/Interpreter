@@ -154,6 +154,10 @@ public static partial class StandardFunctions
     /// </summary>
     public static bool IsStandardFunction(string name)
     {
+        // A function of an IEEE package Kmila reads verbatim (math_real's sqrt, exp, log…; C24b) runs its body, as in
+        // GHDL — exactly GHDL's values (its sqrt(2.0) is 1.414213562373095, not the nearest double).
+        if (PackageRegistry.Instance.Overloads(name).Any(f => f is { HasBody: true, SourceFile: { } file } && file.StartsWith("ieee/", StringComparison.Ordinal)))
+            return false;
         return name.ToLower() switch
         {
             "rising_edge" => true,

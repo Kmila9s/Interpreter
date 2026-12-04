@@ -397,7 +397,7 @@ public partial class Operator
         || v.Kind != IrValueKind.Real && !IsRealText(Text(v));
 
     // A real written as text: a number with a point or an exponent (`2.5`, `1.0e-3`), never a name (`IDLE`).
-    private static bool IsRealText(string s) =>
+    internal static bool IsRealText(string s) =>
         (s.Contains('.') || s.Contains('e', StringComparison.OrdinalIgnoreCase))
         && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
 

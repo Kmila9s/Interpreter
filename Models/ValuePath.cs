@@ -202,6 +202,22 @@ public sealed class ValuePath
         }
     }
 
+    /// <summary>The kind of the field the path ends on (<c>z.re</c> → <see cref="FieldKind.Real"/>), without evaluating indices; null when it does not end on a field.</summary>
+    public FieldKind? StaticFieldKind
+    {
+        get
+        {
+            Variable? shape = Base;
+            FieldKind? kind = null;
+            foreach (var step in Steps)
+            {
+                kind = step is FieldStep f && shape?.Layout?.Field(f.Name) is { } slot ? slot.Kind : null;
+                if ((shape = NextShape(shape, step)) is null) break;
+            }
+            return kind;
+        }
+    }
+
     /// <summary>
     /// Why a field selection is invalid (prefix is not a record, or has no such
     /// field) — GHDL rejects these at analysis — or null when every field exists.

@@ -235,6 +235,12 @@ internal sealed class ExpressionCompiler
         {
             iterations++;
             var currentItem = _data[_currentSyntetizeIndex];
+            // `T'(e)`: the mark only types the group after it (QualifiedShape); the group is read as `(e)`.
+            if (_qualifiers?.ContainsKey(_currentSyntetizeIndex + 1) == true && Parser.Models.Token.IsQualifierMarkText(currentItem))
+            {
+                _currentSyntetizeIndex++;
+                continue;
+            }
             object item = new();
             if (currentItem == ";")
             {
@@ -604,7 +610,9 @@ internal sealed class ExpressionCompiler
         string[] validAttributes = ["event", "last_value", "stable", "active", "length", "high", "low", "left", "right", "ascending"];
         if (!validAttributes.Contains(attributeName)) return (false, null!);
 
-        var signal = Variables.FirstOrDefault(v => v.Name.Equals(signalName, StringComparison.OrdinalIgnoreCase));
+        // An object in scope, or a package constant (`TWO'length` in a package body, C24b).
+        var signal = Variables.FirstOrDefault(v => v.Name.Equals(signalName, StringComparison.OrdinalIgnoreCase))
+            ?? (PackageRegistry.Instance.GetConstant(signalName) is { } constant ? MaterializeConstant(constant) : null);
         if (signal is null) return (false, null!);
 
         // Dynamic attributes: wrap in DeferredAttribute so Execute() re-evaluates.
@@ -646,7 +654,8 @@ internal sealed class ExpressionCompiler
 
         object attributeValue = attributeName switch
         {
-            "length" => signal.Size,
+            // Elements, not characters: an array of reals or integers stores several per element.
+            "length" => signal.HasDeclaredRange ? Math.Abs(effLeft - effRight) + 1 : signal.ElementSize > 1 ? signal.ArrayLength : signal.Size,
             "high"   => Math.Max(effLeft, effRight),
             "low"    => Math.Min(effLeft, effRight),
             "left"   => effLeft,
@@ -811,6 +820,16 @@ internal sealed class ExpressionCompiler
         {
             string token = _data[_currentSyntetizeIndex];
 
+            // A parenthesised group in an argument (`integer(real(n) * (g - 1.0))`, C24b): a sub-expression;
+            // its tokens were skipped (depth 2) and the argument lost its operand. An aggregate keeps that path.
+            if (token == "(" && parenDepth == 1 && MatchingClose(_currentSyntetizeIndex) is var group and > 0
+                && string.Join(" ", _data[(_currentSyntetizeIndex + 1)..group]) is var inner && inner.Length > 0
+                && !Models.Aggregate.IsAggregate(inner))
+            {
+                argBuffer.Add(Compile(inner, Variables, SourceLine));
+                _currentSyntetizeIndex = group + 1;
+                continue;
+            }
             if (token == "(")
             {
                 parenDepth++;
@@ -1015,18 +1034,44 @@ internal sealed class ExpressionCompiler
     }
 
     /// <summary>
-    /// A qualified expression <c>T'(e)</c> has the value of <c>(e)</c>: the
-    /// type mark only fixes the type GHDL resolves the expression to, so the
-    /// mark is dropped and the parenthesised operand kept.
+    /// A qualified expression <c>T'(e)</c> has the value of <c>(e)</c>: the type mark only fixes the
+    /// type GHDL resolves the expression to. The mark stays in the tokens (an argument's text keeps it)
+    /// and is remembered by the position of its <c>(</c> (<see cref="_qualifiers"/>): the main loop steps
+    /// over it, and an aggregate there takes its type (<c>natural_vector'(100, 90)</c>, C24b).
     /// </summary>
-    private static string[] DropQualifierMarks(string[] tokens)
+    private string[] DropQualifierMarks(string[] tokens)
     {
-        if (!tokens.Any(Parser.Models.Token.IsQualifierMarkText)) return tokens;
-        var kept = new List<string>(tokens.Length);
-        for (int i = 0; i < tokens.Length; i++)
-            if (!(Parser.Models.Token.IsQualifierMarkText(tokens[i]) && i + 1 < tokens.Length && tokens[i + 1] == "("))
-                kept.Add(tokens[i]);
-        return [.. kept];
+        for (int i = 0; i + 1 < tokens.Length; i++)
+            if (Parser.Models.Token.IsQualifierMarkText(tokens[i]) && tokens[i + 1] == "(")
+                (_qualifiers ??= [])[i + 1] = tokens[i][..^1];
+        return tokens;
+    }
+
+    // The type mark that qualified the parenthesised group starting at each position (DropQualifierMarks).
+    private Dictionary<int, string>? _qualifiers;
+
+    /// <summary>
+    /// The shape of an aggregate qualified by an array type (<c>natural_vector'(100, 90)</c>): the type's element
+    /// slots, and — for an unconstrained type — as many elements as the aggregate has positionally; null otherwise.
+    /// </summary>
+    private Variable? QualifiedShape(int open, string inner)
+    {
+        if (_qualifiers?.GetValueOrDefault(open) is not { } mark
+            || PackageRegistry.Instance.LookupType(mark) is not { Kind: TypeKind.Array, ElementSize: > 1 } type) return null;
+        var shape = type.ShapeArray(new Variable { Type = Constants.DATATYPES.STD_LOGIC_VECTOR, Size = type.TotalSize });
+        if (!type.IsUnconstrained) return shape;
+        if (inner.Contains("=>", StringComparison.Ordinal)) return null;   // named choices: their bounds give the range
+        int count = 1;
+        for (int i = 0, depth = 0; i < inner.Length; i++)
+        {
+            if (inner[i] == '(') depth++;
+            else if (inner[i] == ')') depth--;
+            else if (inner[i] == ',' && depth == 0) count++;
+        }
+        shape.SetDeclaredRange(type.UnconstrainedLow, type.UnconstrainedLow + count - 1, false);
+        shape.ArrayLength = count;
+        shape.Size = count * type.ElementSize;
+        return shape;
     }
 
     /// <summary>
@@ -1412,10 +1457,11 @@ internal sealed class ExpressionCompiler
         string inner = string.Join(" ", _data[(open + 1)..close]);
         if (!Models.Aggregate.IsAggregate(inner)) return null;
 
-        Variable? shape = items.Count >= 2 && items[^1] is Operator && items[^2] is Variable partner
+        Variable? shape = QualifiedShape(open, inner)
+            ?? (items.Count >= 2 && items[^1] is Operator && items[^2] is Variable partner
                           && (partner.Layout != null || partner.ElementSize > 1)
             ? partner
-            : _shape;
+            : _shape);
         bool othersOnly = _data[open + 1].Equals("others", StringComparison.OrdinalIgnoreCase)
                           && !inner.Contains(',');
         // Rule 26: `v = (others => '0')` — GHDL rejects an `others` aggregate whose type only the

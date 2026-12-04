@@ -166,6 +166,14 @@ public class TypeDefinition
     /// This unconstrained array type with the index constraint given where it is
     /// used (<c>coeff_array_t(0 to N-1)</c>): a copy with those bounds.
     /// </summary>
+    /// <summary>This type under another name (a subtype that adds no constraint: <c>subtype v is real_vector;</c>).</summary>
+    public TypeDefinition Renamed(string name)
+    {
+        var renamed = (TypeDefinition)MemberwiseClone();
+        renamed.Name = name;
+        return renamed;
+    }
+
     public TypeDefinition Constrain(int left, int right, bool isDownto)
     {
         var constrained = (TypeDefinition)MemberwiseClone();
@@ -215,5 +223,29 @@ public class TypeDefinition
             TypeKind.Subtype => $"subtype {Name} is {BaseTypeName}({SubtypeRange.High} downto {SubtypeRange.Low});",
             _ => $"type {Name};"
         };
+    }
+
+    /// <summary>
+    /// Gives <paramref name="v"/> this array type's geometry: dimensions, declared range (when
+    /// constrained), element width, count and template, and the type name. The single place an
+    /// object, a record field, an array element or a function's result gets an array shape.
+    /// </summary>
+    public Variable ShapeArray(Variable v)
+    {
+        v.Dimensions = Dimensions;
+        if (!IsUnconstrained)
+        {
+            var (l, r) = DeclaredRange;
+            v.SetDeclaredRange(l, r, IsDownto);
+        }
+        if (ElementSize > 1)
+        {
+            v.ElementSize = ElementSize;
+            v.ArrayLength = ArrayLength;
+            v.ElementShape = ElementShape;
+            if (string.IsNullOrEmpty(v.CustomTypeName))
+                v.CustomTypeName = Name;
+        }
+        return v;
     }
 }

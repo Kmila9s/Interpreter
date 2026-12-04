@@ -1060,7 +1060,7 @@ public class VariableSyntetizer : ISControl
             Constants.DATATYPES.BOOLEAN => false,
             Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL =>
                 subtype.TypeName == PhysicalTime.TypeMark ? long.MinValue          // time'left
-                : subtype.TypeName == "real" ? 0 : (int)(subtype.ScalarLeft ?? int.MinValue),
+                : BaseTypeMark(subtype) == "real" ? 0 : (int)(subtype.ScalarLeft ?? int.MinValue),
             Constants.DATATYPES.STRING => new string('\0', subtype.Width),
             Constants.DATATYPES.CHARACTER => "\0",
             _ => new object(),
@@ -1106,20 +1106,7 @@ public class VariableSyntetizer : ISControl
         switch (t?.Kind)
         {
             case TypeKind.Array:
-                v.Dimensions = t.Dimensions;
-                if (!t.IsUnconstrained)
-                {
-                    var (l, r) = t.DeclaredRange;
-                    v.SetDeclaredRange(l, r, t.IsDownto);
-                }
-                if (t.ElementSize > 1)
-                {
-                    v.ElementSize = t.ElementSize;
-                    v.ArrayLength = t.ArrayLength;
-                    v.ElementShape = t.ElementShape;
-                    if (string.IsNullOrEmpty(v.CustomTypeName))
-                        v.CustomTypeName = t.Name;
-                }
+                t.ShapeArray(v);
                 break;
             case TypeKind.Record:
                 v.Layout = t.Layout;
@@ -1438,7 +1425,8 @@ public class VariableSyntetizer : ISControl
             else if (customTypeDef.Kind == TypeKind.Subtype)
             {
                 dataType = customTypeDef.BaseType;
-                if (dataType is Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL)
+                if (dataType is Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL
+                    && !customTypeDef.BaseTypeName.Equals("real", StringComparison.OrdinalIgnoreCase))
                 {
                     scalarLeft = customTypeDef.IsDownto ? customTypeDef.SubtypeRange.High : customTypeDef.SubtypeRange.Low;
                     scalarRange = (customTypeDef.SubtypeRange.Low, customTypeDef.SubtypeRange.High);
@@ -1478,6 +1466,9 @@ public class VariableSyntetizer : ISControl
         {
             if (streamer.Current.Value.Equals("type", StringComparison.OrdinalIgnoreCase))
                 parser.ParseTypeDeclaration();
+            // A subtype of an array type of the package (C24b); the vector subtypes are the scanner's own.
+            else if (streamer.Current.Value.Equals("subtype", StringComparison.OrdinalIgnoreCase) && parser.PeekRegisteredSubtypeBase())
+                parser.SkipSubtypeDeclaration();
             else
                 streamer.MoveNext();
         }
@@ -1508,10 +1499,19 @@ public class VariableSyntetizer : ISControl
             if (word is "pure" or "impure" && streamer.Peek()?.Value.ToLowerInvariant() == "function") streamer.MoveNext();
             else if (word == "function" && !afterEnd) parser.SkipFunctionDeclaration();
             else if (word == "procedure" && !afterEnd) parser.SkipProcedureDeclaration();
-            else if (word == "type" && !afterEnd && types is not null)
+            else if (word is "type" or "subtype" && !afterEnd && types is not null)
             {
-                parser.ParseTypeDeclaration();
-                foreach (var t in parser.ParsedTypes.Types.Values) types.TryRegister(t);   // visible to the constants after it
+                if (word == "type") parser.ParseTypeDeclaration();
+                else parser.SkipSubtypeDeclaration();
+                foreach (var t in parser.ParsedTypes.Types.Values)
+                {
+                    types.TryRegister(t);   // visible to the constants after it
+                    // An enumeration's literals are constants of the package, as for its declaration (math_real's VECTORING).
+                    if (t.Kind == TypeKind.Enumeration)
+                        foreach (var literal in t.LiteralConstants())
+                            if (PackageRegistry.Instance.GetConstant(packageName!, literal.Name) is null)
+                                PackageRegistry.Instance.RegisterConstant(literal, packageName!);
+                }
             }
             else if (word == "constant" && types is not null) RegisterBodyConstant(streamer, packageName!, types, file);
             else streamer.MoveNext();
@@ -1881,7 +1881,7 @@ public class VariableSyntetizer : ISControl
             return new FieldSlot(string.Empty, 0, Math.Max(subtype.Width, 1), FieldKind.Vector, shape);
         return subtype.Type switch
         {
-            Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL when string.Equals(subtype.TypeName, "real", StringComparison.OrdinalIgnoreCase) =>
+            Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL when BaseTypeMark(subtype) == "real" =>
                 new FieldSlot(string.Empty, 0, 64, FieldKind.Real, shape),
             Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL =>
                 new FieldSlot(string.Empty, 0, subtype.Width > 0 ? subtype.Width : 32, FieldKind.Integer, shape, subtype.Signed),
@@ -1925,6 +1925,45 @@ public class VariableSyntetizer : ISControl
         };
     }
 
+    /// <summary>
+    /// True when the <c>subtype</c> at the cursor is one this parser registers rather than the package scanner's
+    /// vector subtypes: of an array type of the design (<see cref="ArraySubtype"/>) or of <c>real</c> (<see cref="RealSubtype"/>).
+    /// </summary>
+    private bool PeekRegisteredSubtypeBase()
+    {
+        // `subtype NAME is BASE …`: the base mark three tokens on.
+        var name = _streamer.Slice(_streamer.Position + 3, _streamer.Position + 4) is [var mark] ? mark.Value.ToLowerInvariant() : string.Empty;
+        if (name == "real") return true;
+        return (_typeRegistry?.Get(name) ?? ParsedTypes.Get(name) ?? PackageSubtypeScanner.LookupGlobally(name)) is
+            { Kind: TypeKind.Array } or { Kind: TypeKind.Subtype, BaseTypeName: "real" };
+    }
+
+    /// <summary>
+    /// A subtype of <c>real</c> (<c>subtype principal_value is real range -math_pi to math_pi</c>, C24b): a real
+    /// subtype (its range is not enforced, as for the other scalar subtypes); null for another base.
+    /// </summary>
+    private TypeDefinition? RealSubtype(string subtypeName)
+    {
+        var mark = PeekTypeMark();
+        bool real = mark.Name == "real" || mark.Custom is { Kind: TypeKind.Subtype, BaseTypeName: var b } && b.Equals("real", StringComparison.OrdinalIgnoreCase);
+        return real ? new TypeDefinition { Name = subtypeName, Kind = TypeKind.Subtype, BaseType = Constants.DATATYPES.INTEGER, BaseTypeName = "real" } : null;
+    }
+
+    /// <summary>
+    /// A subtype of an array type of the design (<c>subtype real_vector_n is real_vector (0 to 27)</c>, C24b): that
+    /// array type, constrained by the subtype's range when it has one, under the subtype's name; null for another base.
+    /// The stream is left after the constraint.
+    /// </summary>
+    private TypeDefinition? ArraySubtype(string subtypeName)
+    {
+        if (PeekTypeMark() is not { Custom: { Kind: TypeKind.Array } baseType }) return null;
+        _streamer.MoveNext(); // the type mark
+        if (_streamer.Current?.Value != "(") return baseType.Renamed(subtypeName);
+        return FoldRange(ReadParenthesized()) is { } range
+            ? baseType.Constrain(range.Left, range.Right, range.IsDownto).Renamed(subtypeName)
+            : null;
+    }
+
     /// <summary>1-based line of the current token (0 at the end of the text), for skip notices.</summary>
     private int CurrentSourceLine => _streamer.Current is { } t ? t.Line + 1 : 0;
 
@@ -1937,7 +1976,7 @@ public class VariableSyntetizer : ISControl
         string subtypeName = _streamer.Current?.Value ?? string.Empty;
         _streamer.MoveNext(); // the name
         if (_streamer.Current?.Value.Equals("is", StringComparison.OrdinalIgnoreCase) == true) _streamer.MoveNext();
-        var named = TryVectorSubtype(subtypeName);
+        var named = ArraySubtype(subtypeName) ?? RealSubtype(subtypeName) ?? TryVectorSubtype(subtypeName);
         while (_streamer.Current != null && _streamer.Current.Value != ";")
         {
             ParseTrace.Step(ref _iter, _streamer, _currentCt);
@@ -2431,7 +2470,9 @@ public class VariableSyntetizer : ISControl
                     Mode = mode,
                     Size = size,
                     Range = range,
-                    IsUnconstrained = dataType == Constants.DATATYPES.STD_LOGIC_VECTOR && !constrained,
+                    // Also an unconstrained array type of the user (`d : natural_vector`): it takes its actual's range.
+                    IsUnconstrained = (dataType == Constants.DATATYPES.STD_LOGIC_VECTOR && !constrained)
+                        || (customTypeName is { } arrayMark && PackageRegistry.Instance.LookupType(arrayMark) is { Kind: TypeKind.Array, IsUnconstrained: true }),
                     IsSignal = isSignal,
                     DefaultValue = defaultValue,
                 });

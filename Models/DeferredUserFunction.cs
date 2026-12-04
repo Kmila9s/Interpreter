@@ -146,6 +146,9 @@ public class DeferredUserFunction
         resultVar.TypeMark = ResultTypeMark;
         if (ResultRange(returned, resultVar.Value?.ToString()?.Length ?? 0) is { } range)
             resultVar.SetDeclaredRange(range.Left, range.Right, range.Downto);
+        // An array of reals, integers… (`h(4.0)(0)`, C24b): its element slots, so an element of it decodes.
+        _arrayType ??= _definition?.CustomReturnTypeName is { } named && PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Array, ElementSize: > 1 } t ? t : null;
+        _arrayType?.ShapeArray(resultVar);
         return resultVar;
     }
 
@@ -165,6 +168,8 @@ public class DeferredUserFunction
 
     // The result's arithmetic, fixed when the call is compiled (v3.2.5 C7).
     private readonly Signedness _resultArith;
+    // The array type of the result, when it is one with element slots (looked up at the first call).
+    private TypeDefinition? _arrayType;
 
     private Ir.Values.OperandForm? _lastForm;
 

@@ -169,6 +169,9 @@ public sealed class SubprogramBody
         if (!definition.IsFunction) return null;
         if (definition.CustomReturnTypeName is { } named && Services.PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Record, Layout: { } layout })
             return new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { Size = layout.Width, Layout = layout, CustomTypeName = named };
+        // A constrained array of reals, integers… (`return (x, 0.0, z)`, C24b): its element slots.
+        if (definition.CustomReturnTypeName is { } array && Services.PackageRegistry.Instance.LookupType(array) is { Kind: TypeKind.Array, IsUnconstrained: false, ElementSize: > 1 } type)
+            return type.ShapeArray(new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { Size = type.TotalSize });
         return definition.ReturnTypeSize > 0
             ? new Variable("return", string.Empty, definition.ReturnType == Constants.DATATYPES.UNKNOWN ? Constants.DATATYPES.STD_LOGIC_VECTOR : definition.ReturnType)
               { Size = definition.ReturnTypeSize }

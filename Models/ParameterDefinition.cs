@@ -114,6 +114,30 @@ public class ParameterDefinition
             variable.Layout = layout;
             variable.Size = layout.Width;
         }
+        // An enumeration of the design (`cordic_mode : cordic_mode_type`, C24b): its literals, as an object of it has.
+        else if (CustomTypeName is { } enumName && Services.PackageRegistry.Instance.LookupType(enumName) is { Kind: TypeKind.Enumeration } enumType)
+        {
+            variable.Type = Constants.DATATYPES.INTEGER;
+            variable.EnumTypeName = enumType.Name;
+            variable.EnumLiterals = enumType.EnumValues;
+        }
+        // An array of integers, reals… (`d : natural_vector`, C24b): its type's element slots, and — when the
+        // type is unconstrained — the range of the actual, or as many elements as the value holds.
+        else if (CustomTypeName is { } array && Services.PackageRegistry.Instance.LookupType(array) is { Kind: TypeKind.Array, ElementSize: > 1 } arrayType)
+        {
+            arrayType.ShapeArray(variable);
+            string bits = value?.ToString() ?? string.Empty;
+            if (arrayType.IsUnconstrained)
+            {
+                if (actual is { HasDeclaredRange: true })
+                    variable.SetDeclaredRange(actual.LeftBound!.Value, actual.RightBound!.Value, actual.IsDownto);
+                else if (bits.Length > 0 && bits.Length % arrayType.ElementSize == 0)
+                    variable.SetDeclaredRange(arrayType.UnconstrainedLow, arrayType.UnconstrainedLow + bits.Length / arrayType.ElementSize - 1, false);
+                if (variable.HasDeclaredRange)
+                    variable.ArrayLength = Math.Abs(variable.LeftBound!.Value - variable.RightBound!.Value) + 1;
+            }
+            variable.Size = bits.Length > 0 ? bits.Length : arrayType.TotalSize;
+        }
         if (Type != Constants.DATATYPES.STD_LOGIC_VECTOR) return variable;
 
         // Set once: the Size setter fits the value to it.
