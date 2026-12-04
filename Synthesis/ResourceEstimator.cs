@@ -22,8 +22,9 @@ public sealed record ResourceUsage(int FlipFlops, int LUTs, int DSPSlices, doubl
 /// <summary>
 /// Estimates resources from the synthesized netlist (v3.2.4 H): one register inference, the
 /// synthesis's, so the estimate and the schematic never disagree. Flip-flops are the bits of the
-/// DFF cells that are not memories; clocks the distinct nets on their CLK pins; LUTs and DSPs a
-/// weight per cell; block RAM the distinct memories the RAM/ROM cells use; I/O the ports' bits.
+/// DFF cells that are not memories; clocks the distinct nets on their CLK pins; LUTs the logic
+/// packed into k-input LUTs (<see cref="LutMapper"/>, v3.2.5); DSPs a weight per cell; block RAM
+/// the distinct memories the RAM/ROM cells use; I/O the ports' bits.
 /// </summary>
 public static class ResourceEstimator
 {
@@ -35,7 +36,7 @@ public static class ResourceEstimator
     {
         var widthOf = netlist.Nets.ToDictionary(n => n.Id, n => n.Width);
         var nameOf = netlist.Nets.ToDictionary(n => n.Id, n => n.Name);
-        int flipFlops = 0, luts = 0, dsps = 0;
+        int flipFlops = 0, luts, dsps = 0;
         var clocks = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var memories = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         // A RAM is a memory register (Memory=true: written by a computed index alone); a memory
@@ -50,7 +51,6 @@ public static class ResourceEstimator
         foreach (var cell in netlist.Cells)
         {
             int width = cell.Outputs.Count > 0 ? widthOf.GetValueOrDefault(cell.Outputs[0].NetId, 1) : 1;
-            int inWidth = cell.Inputs.Count > 0 ? cell.Inputs.Max(p => widthOf.GetValueOrDefault(p.NetId, 1)) : 1;
             switch (cell.Kind)
             {
                 case CellKind.DFF:
@@ -59,15 +59,8 @@ public static class ResourceEstimator
                         && !(cell.Inputs.FirstOrDefault(p => p.Name == "D") is { } d && ramReadNets.Contains(d.NetId)))
                         flipFlops += width;
                     break;
-                case CellKind.AND or CellKind.NAND or CellKind.OR or CellKind.NOR or CellKind.XOR or CellKind.XNOR or CellKind.MUX:
-                    luts += width;
-                    break;
                 case CellKind.ADD or CellKind.SUB:
-                    luts += 3 * width;
                     if (width > 48) dsps += (width + 47) / 48;
-                    break;
-                case CellKind.EQ or CellKind.NEQ or CellKind.LT or CellKind.LTE or CellKind.GT or CellKind.GTE:
-                    luts += Math.Max(1, inWidth / 2);
                     break;
                 case CellKind.MUL or CellKind.POW:
                     dsps += Math.Max(1, (width + 17) / 18);
@@ -84,6 +77,8 @@ public static class ResourceEstimator
                     break;
             }
         }
+        // LUTs: the logic packed into the devices' 4-input LUTs (LutMapper), not a weight per cell.
+        luts = LutMapper.Count(netlist);
         double bram = memories.Values.Where(bits => bits >= MinBramBits).Sum(bits => Math.Ceiling(bits / (double)BramBits));
         int io = design.Ports.Sum(SynthWidth.Of);
         return new ResourceUsage(flipFlops, luts, dsps, bram, io, [.. clocks]);
