@@ -76,6 +76,13 @@ public sealed partial class SourceElaborator
         DesignLibrary.Scan(files).ResolveTop(entry)?.Entity.Name;
 
     /// <summary>
+    /// Reads the design units of one file (<paramref name="text"/>, named <paramref name="file"/>)
+    /// so the notices of its configuration specifications and declarations (C13: a binding
+    /// indication GHDL rejects) are logged while the file is analysed.
+    /// </summary>
+    public static void AnalyzeDesignUnits(string file, string text) => DesignLibrary.FromSources([(file, text)]);
+
+    /// <summary>
     /// Design units of other files that <paramref name="source"/> needs to parse on
     /// its own (G21): the entity declarations of architectures it holds whose entity
     /// lives elsewhere, and the selected architecture of each entity it declares

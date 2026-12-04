@@ -160,7 +160,7 @@ internal sealed class DesignLibrary
         // Two passes so an architecture finds its entity in any file (G21).
         foreach (var (file, text) in stripped) lib.AddEntities(file, text);
         for (int i = 0; i < stripped.Count; i++) lib.AddArchitectures(stripped[i].File, stripped[i].Text, i);
-        foreach (var (_, text) in stripped) lib.AddConfigurations(text);
+        foreach (var (file, text) in stripped) lib.AddConfigurations(file, text);
         return lib;
     }
 
@@ -280,7 +280,7 @@ internal sealed class DesignLibrary
             var declLines = new LineIndex(decl, declLine);
             foreach (Match sm in ConfigSpecRe.Matches(decl))
                 specs.Add(sm.Groups["labels"].Value.Split(','), sm.Groups["comp"].Value,
-                    new ComponentConfig { Binding = ParseBinding(sm.Groups["binding"].Value, declLines.LineOf(sm.Index)) });
+                    new ComponentConfig { Binding = ParseBinding(sm.Groups["binding"].Value, declLines.LineOf(sm.Index), file) });
             int bodyLine = lines.LineOf(am.Index + am.Length + decl.Length + "begin".Length);
             // Removed text keeps its line breaks, so DeclPart's lines stay those of the file (G82).
             decl = ConfigSpecRe.Replace(ComponentDeclRe.Replace(decl, KeepLineBreaks), KeepLineBreaks);
@@ -336,9 +336,13 @@ internal sealed class DesignLibrary
         @"^configuration\s+(?:\w+\s*\.\s*)?(?<cfg>\w+)(?<rest>.*)$",
         RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
-    /// <summary>The binding indication after <c>use</c>.</summary>
-    /// <exception cref="ParserException">A generic/port map in the binding, or an unknown form.</exception>
-    private static Binding ParseBinding(string text, int line)
+    /// <summary>
+    /// The binding indication after <c>use</c>; null (the default binding) for an entity aspect that
+    /// is not <c>entity</c>, <c>configuration</c> or <c>open</c>. Text GHDL rejects runs with its
+    /// natural meaning and a conformance notice (rule 26, C13): an unknown aspect binds by default,
+    /// text after the aspect that is not a map is ignored.
+    /// </summary>
+    private static Binding? ParseBinding(string text, int line, string? file)
     {
         text = text.Trim();
         string rest;
@@ -354,13 +358,21 @@ internal sealed class DesignLibrary
             rest = cm.Groups["rest"].Value;
         }
         else if (text.Equals("open", StringComparison.OrdinalIgnoreCase)) return new Binding(null, null, null, Open: true);
-        else throw new ParserException($"binding indication \"use {text}\" is not supported yet", line, 0);
+        else
+        {
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-BINDING", text.Split(' ', 2)[0],
+                $"'entity', 'configuration' or 'open' expected in the binding indication \"use {text}\"",
+                "binds the instance by default (the entity with the component's name)", line, file: file);
+            return null;
+        }
         if (string.IsNullOrWhiteSpace(rest)) return binding;
         // `generic map (…)` and `port map (…)` of the binding (G80).
         string? gmap = VhdlUnitText.ExtractParenBlockAfter(rest, VhdlUnitText.GenericMapStartRe);
         string? pmap = VhdlUnitText.ExtractParenBlockAfter(rest, VhdlUnitText.PortMapStartRe);
         if (gmap is null && pmap is null)
-            throw new ParserException($"binding indication \"use {text}\" is not supported yet", line, 0);
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-BINDING", rest.Trim(),
+                $"missing \";\" at end of the binding indication \"use {text}\" (only a generic map and a port map may follow the entity aspect)",
+                $"ignores \"{rest.Trim()}\"", line, file: file);
         return binding with { GenericMap = gmap, PortMap = pmap };
     }
 
@@ -369,7 +381,7 @@ internal sealed class DesignLibrary
     private static readonly Regex ConfigDeclRe = new(@"\bconfiguration\s+(?<name>\w+)\s+of\s+(?<ent>\w+)\s+is\b", RegexOptions.IgnoreCase);
     private static readonly Regex WordRe = new(@"\w+|=>|[():;,.]", RegexOptions.Compiled);
 
-    private void AddConfigurations(string text)
+    private void AddConfigurations(string file, string text)
     {
         string masked = VhdlText.MaskStringLiterals(text);
         LineIndex? lines = null;
@@ -381,7 +393,7 @@ internal sealed class DesignLibrary
             // Use clauses / attribute specifications before the block configuration.
             while (i < tokens.Count && !Is(tokens[i].Value, "for")) i++;
             if (i >= tokens.Count) continue;
-            var root = ParseBlock(tokens, ref i);
+            var root = ParseBlock(tokens, ref i, file);
             Configurations[cm.Groups["name"].Value] = new ConfigRecord
             {
                 Name = cm.Groups["name"].Value,
@@ -394,7 +406,7 @@ internal sealed class DesignLibrary
     private static bool Is(string token, string word) => token.Equals(word, StringComparison.OrdinalIgnoreCase);
 
     /// <summary><c>for arch { use …; | component configuration | block configuration } end for;</c></summary>
-    private static BlockConfig ParseBlock(List<(string Value, int Line)> t, ref int i)
+    private static BlockConfig ParseBlock(List<(string Value, int Line)> t, ref int i, string file)
     {
         i++; // for
         var block = new BlockConfig { Architecture = t[i++].Value };
@@ -418,12 +430,12 @@ internal sealed class DesignLibrary
                     var words = new List<string>();
                     while (t[i].Value != ";") words.Add(t[i++].Value);
                     i++; // ;
-                    binding = ParseBinding(JoinBinding(words), line);
+                    binding = ParseBinding(JoinBinding(words), line, file);
                 }
-                var nested = Is(t[i].Value, "for") ? ParseBlock(t, ref i) : null;
+                var nested = Is(t[i].Value, "for") ? ParseBlock(t, ref i, file) : null;
                 block.Add(labels, component, new ComponentConfig { Binding = binding, Nested = nested });
             }
-            else ParseBlock(t, ref i);   // block configuration of a block/generate statement: not modelled
+            else ParseBlock(t, ref i, file);   // block configuration of a block/generate statement: not modelled
             ExpectEndFor(t, ref i);
         }
         ExpectEndFor(t, ref i);
