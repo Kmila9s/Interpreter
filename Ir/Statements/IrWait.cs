@@ -33,6 +33,7 @@ public sealed class IrWait(WaitForStatement wait) : IrStatement
             if (Wait.IsTerminal) return "wait";
             var parts = new List<string> { "wait" };
             if (!Wait.IsCondition && Wait.Sensitivity.Count > 0) parts.Add("on " + string.Join(", ", Wait.Sensitivity.Select(v => v.Name)));
+            else if (Wait.Parts.Count > 0) parts.Add("on " + string.Join(", ", Wait.WholeSignals.Select(v => v.Name).Concat(Wait.Parts.Select(p => p.Text))));
             if (Wait.Condition is { } c) parts.Add("until " + c.Text);
             if (Wait.IsTimed) parts.Add($"for {(TimeoutFs is long fs ? Models.PhysicalTime.Readable((ulong)fs) : "…")}");
             return string.Join(" ", parts);

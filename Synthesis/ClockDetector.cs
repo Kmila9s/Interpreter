@@ -101,8 +101,24 @@ internal static class ClockDetector
         static (IrNode Clock, bool Rising)? Level(IrNode n) => n is IrBinary { Op: IrOp.Eq } eq && eq.Right is IrConst c
             && (c.Value?.ToString() ?? c.Text).Trim('\'', '"') is "1" or "0" ? (eq.Left, (c.Value?.ToString() ?? c.Text).Trim('\'', '"') == "1") : null;
         foreach (var (changed, level) in new[] { (a, b), (b, a) })
-            if (Changed(changed) is IrRef clock && Level(level) is { Clock: IrRef same } l && ReferenceEquals(clock.Signal, same.Signal) && clock.Signal is not null)
+            if (Changed(changed) is { } clock && Level(level) is { } l && SameSignal(clock, l.Clock))
                 return new ClockEdge(clock, l.Rising, null);
         return null;
     }
+
+    /// <summary>The same signal, or the same element of one (<c>clk_in(2)'event and clk_in(2) = '0'</c>).</summary>
+    private static bool SameSignal(IrNode a, IrNode b) => (a, b) switch
+    {
+        (IrRef x, IrRef y) => x.Signal is not null && ReferenceEquals(x.Signal, y.Signal),
+        (IrIndex x, IrIndex y) => SameSignal(x.Source, y.Source) && StaticIndex(x.Index) is { } i && i == StaticIndex(y.Index),
+        _ => false,
+    };
+
+    /// <summary>The value of a fixed index: a number, or a constant (a generate parameter: <c>clk_in(i)</c>).</summary>
+    private static string? StaticIndex(IrNode index) => index switch
+    {
+        IrConst c => c.Value?.ToString(),
+        IrRef { Signal: { Kind: IrObjectKind.Constant or IrObjectKind.Generic, StaticValue: { } v } } => v,
+        _ => null,
+    };
 }

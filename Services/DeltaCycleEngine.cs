@@ -126,6 +126,7 @@ public class DeltaCycleEngine : IDisposable
     private void RegisterConditionBlocked(ProcessState process, WaitForStatement wait)
     {
         process.ConditionWait = wait;
+        if (wait.Parts.Count > 0) process.PartValues = process.Executor.PartValues(wait.Parts);
         // The signals themselves: a subprogram's signal formal forwards to its actual.
         process.ConditionKeys.Clear();
         foreach (var signal in wait.Sensitivity)
@@ -192,6 +193,12 @@ public class DeltaCycleEngine : IDisposable
             foreach (var process in list)
             {
                 if (process.IsTerminated || seen?.Contains(process) == true) continue;
+                // `wait on v(0)` (C5/C6): an event on v resumes it only when v(0) changed.
+                if (!SensitivityEvent(process, changedSignals))
+                {
+                    if (EndedBy(process.Executor)) return false;
+                    continue;
+                }
                 if (!process.Executor.ConditionHolds(process.ConditionWait!))
                 {
                     if (EndedBy(process.Executor)) return false; // a function in the condition ended the run
@@ -208,6 +215,20 @@ public class DeltaCycleEngine : IDisposable
             ScheduleProcessWake(p, _nowFs);
         }
         return true;
+    }
+
+    /// <summary>
+    /// True when <paramref name="changedSignals"/> is an event on the sensitivity of the wait
+    /// <paramref name="process"/> is blocked on: always, unless it names parts of signals — then a
+    /// signal it names whole changed, or one of the parts did.
+    /// </summary>
+    private bool SensitivityEvent(ProcessState process, IReadOnlyCollection<IrSignal> changedSignals)
+    {
+        var wait = process.ConditionWait!;
+        if (wait.Parts.Count == 0) return true;
+        bool whole = wait.WholeSignals.Any(s => _store.SignalOf(s) is { } key && changedSignals.Contains(key));
+        // The parts are read even when a whole signal changed, so their values stay current.
+        return process.Executor.PartsChanged(wait.Parts, process.PartValues) | whole;
     }
 
     /// <summary>
@@ -561,7 +582,10 @@ public class DeltaCycleEngine : IDisposable
     {
         foreach (var signal in changedSignals)
             if (_wakeBySignal.TryGetValue(signal, out var units))
-                foreach (var unit in units) unit.Triggered = true;
+                foreach (var unit in units)
+                    // `process (clk_in(2))` (C6): an event on clk_in wakes it only when clk_in(2) changed.
+                    if (!unit.Unit.PartSignals.Contains(signal) || unit.Executor.PartsChanged(unit.Unit.SensitivityParts, unit.PartValues))
+                        unit.Triggered = true;
     }
 
     /// <summary>
@@ -682,6 +706,8 @@ public class DeltaCycleEngine : IDisposable
     private bool RunSensitive(ProcessState unit)
     {
         using var owner = _signalScheduler.OwnedBy(unit);
+        // The parts its list names, as they are now: their next change wakes it (C6).
+        if (unit.Unit.SensitivityParts.Count > 0) unit.PartValues = unit.Executor.PartValues(unit.Unit.SensitivityParts);
         unit.Executor.Start(unit.Unit.Body);
         var outcome = unit.Executor.Run();
         if (outcome == RunOutcome.Suspended)

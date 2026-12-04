@@ -95,6 +95,16 @@ public sealed class WaitForStatement : ISControl
     /// </summary>
     public HashSet<Variable> Sensitivity { get; } = new();
 
+    /// <summary>
+    /// The parts of signals named in the <c>on</c> list (<c>wait on v(0), r.lo</c>, C5/C6): each base
+    /// signal is in <see cref="Sensitivity"/>, and its event resumes the wait only when the part changed
+    /// (LRM 10.2: the sensitivity set holds the named element, not the whole signal).
+    /// </summary>
+    public List<SensitivityPart> Parts { get; } = [];
+
+    /// <summary>The signals the <c>on</c> list names whole: with <see cref="Parts"/>, an event on one of them resumes the wait.</summary>
+    public HashSet<Variable> WholeSignals { get; } = new();
+
     /// <summary>Creates a wait statement bound to the given token stream and optional variable scope.</summary>
     /// <param name="streamer">The token stream positioned at the wait statement.</param>
     /// <param name="variables">The variable scope used to evaluate any wait condition.</param>
@@ -108,10 +118,19 @@ public sealed class WaitForStatement : ISControl
     /// <c>wait on <paramref name="signals"/>;</c> at <paramref name="line"/> (a bare <c>wait;</c> when
     /// there are none): the wait that ends the equivalent process of a concurrent procedure call (LRM 11.4).
     /// </summary>
-    internal static WaitForStatement On(IEnumerable<Variable> signals, int line)
+    internal static WaitForStatement On(IEnumerable<Variable> signals, int line) => On(signals, [], line);
+
+    /// <summary>
+    /// <c>wait on</c> the whole <paramref name="signals"/> and the signal <paramref name="parts"/> at
+    /// <paramref name="line"/>: the final wait of a process whose sensitivity list names parts (C6).
+    /// </summary>
+    internal static WaitForStatement On(IEnumerable<Variable> signals, IReadOnlyList<SensitivityPart> parts, int line)
     {
         var wait = new WaitForStatement(null!) { _line = line };
         wait.Sensitivity.UnionWith(signals);
+        wait.WholeSignals.UnionWith(signals);
+        wait.Parts.AddRange(parts);
+        wait.Sensitivity.UnionWith(parts.Select(p => p.Signal));
         if (wait.Sensitivity.Count == 0) wait.IsTerminal = true;
         else wait.IsCondition = true;
         return wait;
@@ -129,7 +148,8 @@ public sealed class WaitForStatement : ISControl
         _line = waitToken?.SourceLine ?? 0;
         _streamer.MoveNext(); // consume 'wait'
 
-        var on = new List<Token>();
+        var on = new List<List<Token>>();
+        int depth = 0;
         var until = new List<string>();
         var forTokens = new List<Token>();
         string clause = string.Empty;
@@ -146,7 +166,13 @@ public sealed class WaitForStatement : ISControl
             if (next) { clause = low; _streamer.MoveNext(); continue; }
             switch (clause)
             {
-                case "on": if (cur.Value != ",") on.Add(cur); break;
+                case "on":
+                    // One name per top-level comma: `v(0)`, `a(1, 2)` and `r.lo` are names too (C5).
+                    if (cur.Value == "(") depth++;
+                    else if (cur.Value == ")") depth--;
+                    if (cur.Value == "," && depth == 0) on.Add([]);
+                    else { if (on.Count == 0) on.Add([]); on[^1].Add(cur); }
+                    break;
                 case "until": until.Add(cur.Value); break;
                 case "for": forTokens.Add(cur); break;
                 default:
@@ -210,18 +236,21 @@ public sealed class WaitForStatement : ISControl
     }
 
     /// <summary><c>wait on … [until …];</c> / <c>wait until …;</c>.</summary>
-    private void SetCondition(List<Token> on, List<string> until)
+    private void SetCondition(List<List<Token>> on, List<string> until)
     {
         if (_variables == null) { IsTerminal = true; return; }
         if (until.Count > 0) Condition = ExpressionCompiler.Compile(string.Join(" ", until), _variables, _line);
 
         if (on.Count > 0)
         {
-            foreach (var name in on)
+            foreach (var name in on.Where(n => n.Count > 0))
             {
-                var sig = _variables.FirstOrDefault(v => v is not null && v.Name.Equals(name.Value, StringComparison.OrdinalIgnoreCase))
-                    ?? throw ParserException.UndeclaredVariable(name.Value, name);
+                string baseName = SensitivityPart.BaseName(name[0].Value);
+                var sig = _variables.FirstOrDefault(v => v is not null && v.Name.Equals(baseName, StringComparison.OrdinalIgnoreCase))
+                    ?? throw ParserException.UndeclaredVariable(baseName, name[0]);
                 Sensitivity.Add(sig);
+                if (name.Count == 1 && baseName.Length == name[0].Value.Length) WholeSignals.Add(sig);
+                else Parts.Add(SensitivityPart.Compile(sig, name, _variables));
             }
         }
         else
@@ -245,4 +274,24 @@ public sealed class WaitForStatement : ISControl
         return Truth.Of(Condition.Evaluate());
     }
 
+}
+
+/// <summary>
+/// A part of a signal in a sensitivity set — <c>v(0)</c>, <c>v(3 downto 1)</c>, <c>r.lo</c> (C5/C6):
+/// an event on <see cref="Signal"/> is an event on the part only when <see cref="Value"/> changed.
+/// </summary>
+/// <param name="Signal">The signal the name selects from.</param>
+/// <param name="Value">The part, compiled once (read when the process suspends and when the signal changes).</param>
+/// <param name="Text">The name as written (descriptions).</param>
+public sealed record SensitivityPart(Variable Signal, Ir.IrExpr Value, string Text)
+{
+    /// <summary>The signal a name starts with: <c>r</c> of the qualified token <c>r.lo</c>.</summary>
+    internal static string BaseName(string first) => first.Split('.')[0];
+
+    /// <summary>Compiles the name <paramref name="name"/> (its first token is <paramref name="signal"/>) in <paramref name="scope"/>.</summary>
+    internal static SensitivityPart Compile(Variable signal, IReadOnlyList<Token> name, HashSet<Variable> scope)
+    {
+        string text = string.Join(' ', name.Select(t => t.Value));
+        return new SensitivityPart(signal, ExpressionCompiler.Compile(text, scope, name[0].SourceLine), text);
+    }
 }

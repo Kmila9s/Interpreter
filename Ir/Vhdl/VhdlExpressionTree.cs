@@ -165,7 +165,8 @@ internal static class VhdlExpressionTree
 
         private IrNode Attribute(DeferredAttribute a)
         {
-            var signal = Object(a.Signal);
+            // Of an element or a slice (`clk_in(i)'event`): of that part.
+            var signal = a.Part is { } part ? Index(part) : Object(a.Signal);
             var kind = a.AttributeName switch
             {
                 "event" => IrAttributeKind.Event,

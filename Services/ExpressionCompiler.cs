@@ -315,6 +315,11 @@ internal sealed class ExpressionCompiler
             // Check for signal attributes (e.g., clk'event). Tier 4.1: dynamic
             // attributes now come back as DeferredAttribute so Execute() re-
             // evaluates against live handler state; static ones stay Variable.
+            if (TryParsePartAttribute(currentItem) is { } partAttribute)
+            {
+                items.Add(partAttribute);
+                continue;
+            }
             var attributeResult = TryParseSignalAttribute(currentItem);
             if (attributeResult.isAttribute)
             {
@@ -650,6 +655,28 @@ internal sealed class ExpressionCompiler
             Constants.DATATYPES.INTEGER);
         resultVar.PortType = Constants.PortType.OUT;
         return (true, resultVar);
+    }
+
+    /// <summary>
+    /// <c>clk_in(i)'event</c>, <c>v(3 downto 2)'last_value</c>: a signal attribute of a static element or
+    /// slice (LRM 16.2), with the stream left past the attribute; null (nothing consumed) for anything else.
+    /// </summary>
+    private Models.DeferredAttribute? TryParsePartAttribute(string token)
+    {
+        int open = _currentSyntetizeIndex + 1;
+        if (open >= _data.Length || _data[open] != "(") return null;
+        int close = MatchingClose(open);
+        if (close < 0 || close + 1 >= _data.Length || _data[close + 1] is not { Length: > 1 } attribute || attribute[0] != '\'') return null;
+        string name = attribute[1..].ToLowerInvariant();
+        if (name is not ("event" or "last_value" or "stable" or "active")) return null;
+        var signal = Variables.FirstOrDefault(v => v.Name.Equals(token, StringComparison.OrdinalIgnoreCase));
+        if (signal is null) return null;
+        int start = _currentSyntetizeIndex;
+        if (TryConsumeSliceArg(signal) is not { } part) { _currentSyntetizeIndex = start; return null; }
+        // On the attribute token: `'stable(T)` reads its argument from here.
+        long? timeArg = name == "stable" ? TryConsumeStableTimeArg() : null;
+        _currentSyntetizeIndex++;
+        return new Models.DeferredAttribute(signal, name, name == "last_value" ? part.Type : Constants.DATATYPES.BOOLEAN, timeArg, part);
     }
 
     /// <summary>

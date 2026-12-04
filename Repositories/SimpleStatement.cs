@@ -177,7 +177,8 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
                 ?? throw new ParserException(
                     $"Unexpected end of input in the assignment to '{first.Value}' — missing ';'?", stream.Previous);
             // Stray UNKNOWN tokens (`$`, pasted mojibake) are never valid VHDL.
-            if (cur.Type == UNKNOWN && !Token.IsQualifierMarkText(cur.Value))
+            if (cur.Type == UNKNOWN && !Token.IsQualifierMarkText(cur.Value)
+                && !(history is [.., { Value: ")" }] && Token.IsAttributeMarkText(cur.Value)))
                 throw new ParserException(
                     $"Unexpected token '{cur.Value}' inside the statement — not a valid VHDL identifier, keyword, operator, or literal", cur);
             if (depth == 0 && cur.Type == KEYWORDS && StatementWords.Contains(cur.Value))

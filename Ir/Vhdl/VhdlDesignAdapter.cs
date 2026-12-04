@@ -145,6 +145,8 @@ public static class VhdlDesignAdapter
                 };
             case Process p:
                 bool waits = p.FirstWait is not null;
+                // A list that names parts of signals (C6): their signals, and the parts that filter their events.
+                var partSignals = p.SensitiveParts.Select(x => x.Signal).Where(s => !p.SensitiveList.Contains(s)).ToList();
                 return new IrProcess
                 {
                     Label = p.Label,
@@ -154,11 +156,13 @@ public static class VhdlDesignAdapter
                         : p.SensitiveToAll ? IrSensitivityKind.All
                         : p.IsEquivalent ? IrSensitivityKind.Implicit
                         : IrSensitivityKind.Explicit,
-                    Sensitivity = waits ? [] : named(p.SensitiveList),
+                    Sensitivity = waits ? [] : named([.. p.SensitiveList, .. partSignals]),
+                    SensitivityParts = waits ? [] : p.SensitiveParts,
+                    PartSignals = waits ? [] : named(partSignals),
                     Variables = [.. p.Variables.Where(v => v.AliasOf is null).Select(v => lower(v, v.IsConstant ? IrObjectKind.Constant : IrObjectKind.Variable))],
                     // R1 under rule 26: a process with a list that also waits keeps the list as its final wait.
                     Body = waits && p.HasSensitivityList
-                        ? [.. p.Statements, new IrWait(WaitForStatement.On(p.SensitiveList, p.SourceLine)) { SourceLine = p.SourceLine }]
+                        ? [.. p.Statements, new IrWait(WaitForStatement.On(p.SensitiveList, p.SensitiveParts, p.SourceLine)) { SourceLine = p.SourceLine }]
                         : p.Statements,
                 };
             case IConcurrentStatement statement:

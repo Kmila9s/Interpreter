@@ -70,16 +70,24 @@ public class DeferredIndex
     private static Signedness ArithmeticOf(Variable source) => Services.PackageRegistry.Instance.ArithmeticFor(source.Name);
     private string? _name;
 
-    // The element or slice read now: its name, text and type.
-    private (string Name, object Value, Constants.DATATYPES Type) Read()
+    /// <summary>The characters of this element or slice in <paramref name="vec"/>, a value of <see cref="Source"/> (now, or its <c>'last_value</c>).</summary>
+    internal string Of(string vec)
     {
-        string vec = Source.Value?.ToString() ?? "";
-        bool element = Source.ElementSize > 1;
-        int width = IsSlice ? VectorIndexing.RangeWidth(Source, High, Low) : (element ? Source.ElementSize : 1);
+        int width = IsSlice ? VectorIndexing.RangeWidth(Source, High, Low) : (Source.ElementSize > 1 ? Source.ElementSize : 1);
         var span = vec.Length == 0 ? null
             : IsSlice ? VectorIndexing.Range(Source, High, Low, vec.Length)
             : VectorIndexing.Element(Source, High, vec.Length);
-        string value = span is { } s ? vec.Substring(s.Start, s.Width) : new string('U', width);
+        return span is { } s ? vec.Substring(s.Start, s.Width) : new string('U', width);
+    }
+
+    /// <summary>The type of the part: what <see cref="Evaluate"/> reads it as.</summary>
+    internal Constants.DATATYPES Type => Read().Type;
+
+    // The element or slice read now: its name, text and type.
+    private (string Name, object Value, Constants.DATATYPES Type) Read()
+    {
+        bool element = Source.ElementSize > 1;
+        string value = Of(Source.Value?.ToString() ?? "");
         _name ??= VectorIndexing.PartName(Source.Name, High, IsSlice ? Low : null);
         // An integer, enumeration or real element is decoded (G129).
         if (!IsSlice && FieldCodec.ElementSlot(Source) is { } slot)

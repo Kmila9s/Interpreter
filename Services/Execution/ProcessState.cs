@@ -35,6 +35,13 @@ internal sealed class ProcessState
     /// <summary>The <c>wait on/until</c> it is blocked on (cancelled when its timeout fires first).</summary>
     public WaitForStatement? ConditionWait { get; set; }
 
+    /// <summary>
+    /// The values of the signal parts it is sensitive to — the <see cref="WaitForStatement.Parts"/> of
+    /// <see cref="ConditionWait"/>, or its list's <see cref="IrProcess.SensitivityParts"/> — when it
+    /// suspended (or last saw them change).
+    /// </summary>
+    public object?[] PartValues { get; set; } = [];
+
     /// <summary>The signals <see cref="ConditionWait"/> is registered under (a signal formal is its actual signal).</summary>
     public List<IrSignal> ConditionKeys { get; } = [];
 

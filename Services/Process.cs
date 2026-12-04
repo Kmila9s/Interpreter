@@ -16,6 +16,9 @@ public partial class Process : ISControl
     /// </summary>
     public HashSet<Variable> SensitiveList { get; private set; } = new();
 
+    /// <summary>The parts of signals its sensitivity list names (<c>process (v(1), r.lo)</c>, C6): it then waits for them at its end.</summary>
+    public List<Repositories.SensitivityPart> SensitiveParts { get; } = [];
+
     /// <summary>
     /// Gets the signals and ports of the process.
     /// </summary>
@@ -184,13 +187,25 @@ public partial class Process : ISControl
                         $"')' is expected instead of '{word.Value}'", "ends the sensitivity list there");
                     goto listEnded;
                 }
-                string varName = _streamer.Current?.Value ?? string.Empty;
-                _streamer.Expect(IDENTIFIERS);
+                var nameToken = _streamer.Current;
+                string varName = Repositories.SensitivityPart.BaseName(nameToken?.Value ?? string.Empty);
+                if (nameToken?.Type != QUALIFIED_IDENTIFIERS) _streamer.Expect(IDENTIFIERS);
+                else _streamer.MoveNext();
+                // `v(1)`, `r.lo`: a part of the signal (C6).
+                var name = new List<Token> { nameToken! };
+                for (int depth = 0; _streamer.Current is { } t && (depth > 0 || t.Value is "(" or "." || name[^1].Value is "."); _streamer.MoveNext())
+                {
+                    if (t.Value == "(") depth++;
+                    else if (t.Value == ")") depth--;
+                    name.Add(t);
+                }
                 var variable = SignalsPorts.FirstOrDefault(p => p.Name.Equals(varName, StringComparison.OrdinalIgnoreCase));
                 if (variable is null)
                     // Rule 26 (I5): a name declared nowhere is left out of the list; the process runs.
                     SkipDiagnosticLog.Instance.AddConformance("BROKEN-NAME", _streamer.Previous!, $"no declaration for \"{varName}\"",
                         "leaves it out of the sensitivity list", broken: true);
+                else if (name.Count > 1 || nameToken!.Type == QUALIFIED_IDENTIFIERS)
+                    SensitiveParts.Add(Repositories.SensitivityPart.Compile(variable, name, SignalsPorts));
                 else
                 {
                     SensitiveList.Add(Models.ObjectAliases.Target(variable, SignalsPorts));   // an alias: its target (G138)
