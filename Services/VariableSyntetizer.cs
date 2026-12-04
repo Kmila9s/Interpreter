@@ -2318,13 +2318,30 @@ public class VariableSyntetizer : ISControl
             string typeTok = _streamer.Current?.Value ?? "std_logic";
             var dataType = Variable.GetDatatype(typeTok);
             string? customTypeName = dataType == Constants.DATATYPES.UNKNOWN ? typeTok : null;
-            _streamer.MoveNext();
-
-            // The index constraint, folded like any other range (`W-1 downto 0`); none
-            // written means an unconstrained formal that takes its actual's shape.
-            bool constrained = _streamer.Current?.Value == "(";
-            var range = constrained ? FoldRange(ReadParenthesized()) : null;
-            int size = range is var (rl, rr, _) ? Math.Abs(rl - rr) + 1 : 0;
+            bool constrained;
+            (int Left, int Right, bool IsDownto)? range;
+            int size;
+            if (dataType == Constants.DATATYPES.UNKNOWN && PeekTypeMark() is { Custom: { Kind: TypeKind.Subtype } } subtypeMark)
+            {
+                // A subtype (`v : word`, `word is unsigned(WIDTH - 1 downto 0)`): its base type, mark and
+                // range, read by the one subtype-indication parser objects use (C24b).
+                var subtype = ParseSubtypeIndication(subtypeMark);
+                dataType = subtype.Type;
+                typeTok = BaseTypeMark(subtype);
+                customTypeName = null;
+                range = subtype.Left is int sl && subtype.Right is int sr ? (sl, sr, subtype.IsDownto) : null;
+                constrained = range is not null;
+                size = range is not null ? subtype.Width : 0;
+            }
+            else
+            {
+                _streamer.MoveNext();
+                // The index constraint, folded like any other range (`W-1 downto 0`); none
+                // written means an unconstrained formal that takes its actual's shape.
+                constrained = _streamer.Current?.Value == "(";
+                range = constrained ? FoldRange(ReadParenthesized()) : null;
+                size = range is var (rl, rr, _) ? Math.Abs(rl - rr) + 1 : 0;
+            }
 
             // Optional default value `:= expr` (G109): its text, up to the next `;` or the closing `)`.
             string? defaultValue = null;
