@@ -480,27 +480,46 @@ public class GenerateBlock : ISControl
     }
 
     /// <summary>
-    /// A signal or constant declared in the generate's own region (v3.2.4 I, G57): parsed like an
-    /// architecture's and visible in this copy of the body only (each iteration has its own).
+    /// The declarative region of a generate or of a block inside it, up to its <c>begin</c> (v3.2.4 I
+    /// and C2, G57): every declaration an architecture may have (objects, types, subtypes, subprograms,
+    /// aliases, attributes, components), read by the one declaration reader and visible in this copy
+    /// of the body only (each iteration has its own).
     /// </summary>
-    private static void DeclareLocal(TokenStream stream, HashSet<Variable> variables)
+    private static void DeclareRegion(TokenStream stream, HashSet<Variable> variables)
     {
-        var declaration = new List<Token>();
-        while (stream.Current is not null && stream.Current.Value != ";")
-        {
-            declaration.Add(stream.Current);
-            stream.MoveNext();
-        }
-        if (stream.Current is not null) declaration.Add(stream.Current);
-        stream.MoveNext();
-        var parser = new Services.VariableSyntetizer(new TokenStream([.. declaration, new Token("begin", KEYWORDS)]), variables,
-            IsSignal: declaration[0].Value.Equals("signal", StringComparison.OrdinalIgnoreCase));
+        var parser = new Services.VariableSyntetizer(stream, variables, IsSignal: true);
         parser.Syntetize();
         foreach (var local in parser.Variables)
         {
             variables.RemoveWhere(v => v.Name.Equals(local.Name, StringComparison.OrdinalIgnoreCase));
             variables.Add(local);
         }
+    }
+
+    /// <summary>
+    /// <c>label : block [(guard)] [is] declarations begin statements end block [label];</c> inside a
+    /// generate (C2): its declarations are local to this copy, its statements part of the body.
+    /// </summary>
+    private void ParseBlock(TokenStream stream, HashSet<Variable> variables)
+    {
+        stream.MoveNext(); // block
+        // A guard expression: the block's statements here are not guarded (no guarded assignment in a generate copy).
+        for (int depth = 0; stream.Current?.Value == "(" || depth > 0; stream.MoveNext())
+            depth += stream.Current?.Value switch { "(" => 1, ")" => -1, null => -depth, _ => 0 };
+        if (EndClause.Is(stream.Current, "is")) stream.MoveNext();
+        var scope = new HashSet<Variable>(variables);
+        if (!EndClause.Is(stream.Current, "begin")) DeclareRegion(stream, scope);
+        stream.MoveNext(); // begin
+        while (stream.Current is not null && !(EndClause.Is(stream.Current, "end") && EndClause.Is(stream.Peek(), "block")))
+        {
+            int start = stream.Position;
+            try { DispatchBodyStatement(stream, scope); }
+            catch (Exception e) when (e is ParserException or TokenStream.StreamerException)
+            {
+                BrokenStatement.Skip(stream, start, e);
+            }
+        }
+        EndClause.Consume(stream, "block");
     }
 
     /// <summary>
@@ -574,16 +593,9 @@ public class GenerateBlock : ISControl
                 case "begin":
                     stream.MoveNext(); // end of the generate's declarative part
                     break;
-                case "signal" or "constant":
-                    DeclareLocal(stream, variables);
-                    break;
-                case "variable" or "type" or "subtype" or "attribute" or "alias" or "component":
-                    // Other generate-local declarations are not modelled yet (G57): skip the
-                    // declaration as a whole instead of reading its pieces as statements, and say so.
-                    SkipDiagnosticLog.Instance.AddWarning("VHD-LEFT-OUT", stream.Current.Value,
-                        $"Kmila does not model a generate-local '{stream.Current.Value.ToLowerInvariant()}' declaration yet (G57); it is left out",
-                        stream.Current.SourceLine);
-                    stream.SkipPastSemicolon();
+                case "signal" or "constant" or "variable" or "shared" or "file" or "type" or "subtype" or "attribute"
+                    or "alias" or "component" or "function" or "procedure" or "pure" or "impure" or "use" or "disconnect":
+                    DeclareRegion(stream, variables);
                     break;
                 default:
                     throw new ParserException(
@@ -600,7 +612,7 @@ public class GenerateBlock : ISControl
             // assignments are NOT special-cased — they fall through to
             // ParseConcurrentStatement, whose leading-':' guard handles them.
             if (IsLabeledStatement(stream, out string stmtKeyword)
-                && (stmtKeyword is "process" or "if" or "for" or "with" or "assert" or "postponed"))
+                && (stmtKeyword is "process" or "if" or "for" or "with" or "assert" or "postponed" or "block"))
             {
                 string stmtLabel = stream.Current!.Value;
                 stream.MoveNext(); // consume label
@@ -634,6 +646,9 @@ public class GenerateBlock : ISControl
                     case "assert" or "postponed":
                         if (ConcurrentStatements.SkipPostponedOfAssignment(stream)) { ParseConcurrentStatement(stream, variables); break; }
                         Tasks.Add(ConcurrentStatements.ProcessOrAssert(stream, variables, stmtLabel));
+                        break;
+                    case "block":
+                        ParseBlock(stream, variables);
                         break;
                 }
             }
