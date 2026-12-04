@@ -46,6 +46,10 @@ public class VariableSyntetizer : ISControl
     private HashSet<Variable> _comparator;
     private readonly string _breaker = "begin";
     private bool _isPort, _isGeneric, _isSignal;
+
+    // A subprogram's declarative region: a range that cannot be computed here depends on the
+    // parameters and is elaborated at each call, so its width is not a fallback to report.
+    private bool _subprogramRegion;
     private TokenStream _streamer;
     private TypeRegistry? _typeRegistry;
 
@@ -1045,7 +1049,8 @@ public class VariableSyntetizer : ISControl
         return subtype.Type switch
         {
             Constants.DATATYPES.STD_LOGIC => "U",
-            Constants.DATATYPES.STD_LOGIC_VECTOR => new string(subtype.TypeName is "bit_vector" or "boolean_vector" ? '0' : 'U', subtype.Width),
+            Constants.DATATYPES.STD_LOGIC_VECTOR => new string(subtype.TypeName is "bit_vector" or "boolean_vector"
+                || subtype.TypeName is "unsigned" or "signed" && PackageRegistry.Instance.NumericIsBit ? '0' : 'U', subtype.Width),
             Constants.DATATYPES.BIT => "0",
             Constants.DATATYPES.BOOLEAN => false,
             Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL =>
@@ -1162,7 +1167,7 @@ public class VariableSyntetizer : ISControl
         }
         if (nestedSubprogram)
         {
-            var whole = new VariableSyntetizer(_streamer, scope, TypeRegistry: types);
+            var whole = new VariableSyntetizer(_streamer, scope, TypeRegistry: types) { _subprogramRegion = true };
             whole.Syntetize(_currentCt);
             return [.. whole.Variables];
         }
@@ -1179,7 +1184,7 @@ public class VariableSyntetizer : ISControl
             var stream = new TokenStream([.. decl, new Token("begin", KEYWORDS)]);
             try
             {
-                var parser = new VariableSyntetizer(stream, [.. scope, .. locals], TypeRegistry: types);
+                var parser = new VariableSyntetizer(stream, [.. scope, .. locals], TypeRegistry: types) { _subprogramRegion = true };
                 parser.Syntetize(_currentCt);
                 locals.AddRange(parser.Variables);
                 foreach (var t in parser.ParsedTypes.Types.Values) types.TryRegister(t);
@@ -1345,11 +1350,13 @@ public class VariableSyntetizer : ISControl
                 }
                 else
                 {
-                    // Never the historical width in silence (rule 25): the warning says which range.
+                    // Never the historical width in silence (rule 25): the warning says which range —
+                    // outside subprograms, where it is not elaborated again at each call.
                     VectorSize = 8;
                     string text = string.Join(" ", rangeTokens);
-                    SkipDiagnosticLog.Instance.AddWarning("VHD-WIDTH-UNKNOWN", text,
-                        $"the range ({text}) of {dataTypeStr} could not be computed when the design was read; Kmila gives the object 8 bits until it is known", line);
+                    if (!_subprogramRegion)
+                        SkipDiagnosticLog.Instance.AddWarning("VHD-WIDTH-UNKNOWN", text,
+                            $"the range ({text}) of {dataTypeStr} could not be computed when the design was read; Kmila gives the object 8 bits until it is known", line);
                 }
             }
         }
