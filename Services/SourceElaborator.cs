@@ -277,7 +277,10 @@ public sealed partial class SourceElaborator
                 // `open` gets its own alias too, so it never drives a parent signal of
                 // the same name.
                 portMappings.RemoveAll(kv => kv.Value.Equals("open", StringComparison.OrdinalIgnoreCase));
-                portMappings = portMappings.Select(kv => WithoutTypeConversions(kv, portInfo, label)).ToList();
+                // A conversion function on an output's formal (`to_slv(y) => bus`, C15) converts the
+                // value the port drives; a type-mark conversion keeps the bits.
+                var formalConversions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                portMappings = portMappings.Select(kv => WithoutTypeConversions(kv, portInfo, label, formalConversions)).ToList();
                 var associated = portMappings.Select(kv => FormalBase(kv.Key)).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var unassociated = portInfo.Where(p => !associated.Contains(p.Key))
                     .Select(p => p.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -380,7 +383,9 @@ public sealed partial class SourceElaborator
                     }
                     if (info.IsOutput)
                     {
-                        bodySb.AppendLine($"  {mapped} <= {aliasName};");
+                        bodySb.AppendLine(formalConversions.TryGetValue(kv.Key, out var conversion)
+                            ? $"  {mapped} <= {conversion}({aliasName});"
+                            : $"  {mapped} <= {aliasName};");
                     }
                     else
                     {
@@ -583,7 +588,7 @@ public sealed partial class SourceElaborator
     /// dropped as an association with an unknown port.
     /// </summary>
     private static KeyValuePair<string, string> WithoutTypeConversions(
-        KeyValuePair<string, string> association, Dictionary<string, PortInfo> ports, string label)
+        KeyValuePair<string, string> association, Dictionary<string, PortInfo> ports, string label, Dictionary<string, string> formalConversions)
     {
         if (ConversionRe().Match(association.Key) is not { Success: true } formal
             || ports.ContainsKey(formal.Groups["fn"].Value) || !ports.TryGetValue(formal.Groups["arg"].Value, out var port))
@@ -592,9 +597,13 @@ public sealed partial class SourceElaborator
         var actualConversion = ConversionRe().Match(actual);
         bool formalIsTypeMark = TypeMarks.IsBitVector(formal.Groups["fn"].Value);
         bool actualIsTypeMark = actualConversion.Success && TypeMarks.IsBitVector(actualConversion.Groups["fn"].Value);
-        // An inout needs the conversion both ways; an in/out formal only its own.
-        if (!formalIsTypeMark || port.IsInout && !actualIsTypeMark)
-            throw new ParserException($"port \"{portName}\" of {label}: conversion \"{association.Key.Trim()} => {actual}\" is not supported yet", 0, 0);
+        // An inout is its actual (no copy), so only type marks, which keep the bits, can convert it.
+        if (port.IsInout && !(formalIsTypeMark && actualIsTypeMark))
+            throw new ParserException($"port \"{portName}\" of {label}: the inout association \"{association.Key.Trim()} => {actual}\" converts with a function; " +
+                "Kmila wires an inout port to its actual signal and cannot convert it yet (use the same type on both sides, or type marks)", 0, 0);
+        // An output's function converts the value it drives (C15); an input's formal conversion does
+        // not apply to the value read (LRM 6.5.7.1: it converts the formal for the actual).
+        if (!formalIsTypeMark && port.IsOutput) formalConversions[portName] = formal.Groups["fn"].Value;
         return new(portName, port.IsInout ? actualConversion.Groups["arg"].Value : actual);
     }
 
