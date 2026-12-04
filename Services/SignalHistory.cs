@@ -594,6 +594,11 @@ public class SignalHistory
             for (int c = open.Count; c >= 0; c--) sb.AppendLine("$upscope $end");
             return;
         }
+        if (signal.Type == IrTypeKind.Real)
+        {
+            AddColumn(sb, columns, signal, "real", 64, signal.Name, Whole, v => $"r{RealVcdText(v)} ");
+            return;
+        }
         if (signal.Type == IrTypeKind.Integer)
         {
             AddColumn(sb, columns, signal, "integer", 32, signal.Name, Whole, IntegerVcdValue);
@@ -625,6 +630,33 @@ public class SignalHistory
         long n = FieldCodec.IntegerOf(value);
         string bits = n < 0 ? FieldCodec.IntegerBits(n, 32) : Convert.ToString(n, 2);
         return $"b{bits} ";
+    }
+
+    /// <summary>
+    /// A real as GHDL dumps it (v3.2.5 E): the shortest digits that read back to the same double, in
+    /// scientific form <c>d.ddd</c> with the exponent written only when it is not 0
+    /// (<c>2.75</c>, <c>1.23456789e5</c>, <c>1.0e-1</c>, <c>-1.7976931348623157e308</c>, <c>0.0</c>).
+    /// </summary>
+    internal static string RealVcdText(object? value)
+    {
+        double d = value switch
+        {
+            double x => x,
+            null => 0.0,
+            _ => double.TryParse(Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
+                     System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed) ? parsed : 0.0,
+        };
+        if (d == 0) return "0.0";
+        string r = Math.Abs(d).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        int exponent = 0, e = r.IndexOfAny(['E', 'e']);
+        if (e >= 0) { exponent = int.Parse(r[(e + 1)..], System.Globalization.CultureInfo.InvariantCulture); r = r[..e]; }
+        int dot = r.IndexOf('.');
+        string whole = dot < 0 ? r : r[..dot], all = whole + (dot < 0 ? string.Empty : r[(dot + 1)..]);
+        int lead = all.Length - all.TrimStart('0').Length;
+        string digits = all.Trim('0');
+        int exp10 = exponent + whole.Length - 1 - lead;
+        string mantissa = digits[0] + "." + (digits.Length > 1 ? digits[1..] : "0");
+        return (d < 0 ? "-" : string.Empty) + mantissa + (exp10 != 0 ? "e" + exp10.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty);
     }
 
     /// <summary>

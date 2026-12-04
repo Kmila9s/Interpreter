@@ -28,7 +28,9 @@ public sealed record OperandForm(DATATYPES Type, string? TypeMark, int Size, boo
         new(v.Type, v.TypeMark, v.Size, v.IsStub, v.Name, v.EnumLiterals, BoxedShapes.Of(v.Value)) { Arith = arith };
 
     /// <summary>The language-neutral kind of a value of this form (how its boxed value converts to an <see cref="IrValue"/>).</summary>
-    public IrTypeKind Kind => EnumLiterals is not null ? IrTypeKind.Enum : Vhdl.VhdlTypes.KindOf(Type);
+    public IrTypeKind Kind => EnumLiterals is not null ? IrTypeKind.Enum
+        : string.Equals(TypeMark, "real", StringComparison.OrdinalIgnoreCase) ? IrTypeKind.Real
+        : Vhdl.VhdlTypes.KindOf(Type);
 }
 
 /// <summary>How the engine's boxed value of an operand is shaped where its value does not say it.</summary>

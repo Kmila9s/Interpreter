@@ -61,6 +61,8 @@ public enum IrTypeKind
     Unknown,
     /// <summary>A physical time value (<c>now</c>, delays); only expressions have it.</summary>
     Time,
+    /// <summary>A floating-point number (<c>real</c>, IEEE 754 double, v3.2.5 E).</summary>
+    Real,
 }
 
 /// <summary>A declared index range: <c>Left</c> to/downto <c>Right</c>.</summary>

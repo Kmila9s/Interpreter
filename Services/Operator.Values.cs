@@ -180,6 +180,10 @@ public partial class Operator
             case DATATYPES.INTEGER:
             case DATATYPES.NATURAL:
             {
+                // Reals (v3.2.5 E): ordered and compared by value, also against an integral-looking real (1.0 vs 1.5).
+                if ((lf.Kind == IrTypeKind.Real || rf.Kind == IrTypeKind.Real || l.Kind == IrValueKind.Real || r.Kind == IrValueKind.Real)
+                    && IsNumber(l) && IsNumber(r))
+                    return Relational(Double(l).CompareTo(Double(r)));
                 bool i1ok = TryInteger(l, out var i1), i2ok = TryInteger(r, out var i2);
                 if (!i1ok && !i2ok)
                 {
@@ -288,9 +292,14 @@ public partial class Operator
         if (lf.Type is not (DATATYPES.INTEGER or DATATYPES.NATURAL) || rf.Type is not (DATATYPES.INTEGER or DATATYPES.NATURAL))
             throw new SimulationRuntimeException(
                 $"the operator \"{OperatorName}\" is arithmetic on integers; it got {Shown(lf, l)} and {Shown(rf, r)} (GHDL: no function declarations for operator \"{OperatorName}\")");
-        if (!IsIntegral(l) || !IsIntegral(r))
-            return IntegerArithmetic.ApplyReal(OperatorName, Double(l), Double(r));
         bool time = PhysicalTime.IsTimeMark(lf.TypeMark) || PhysicalTime.IsTimeMark(rf.TypeMark);
+        if (!IsIntegral(l) || !IsIntegral(r))
+        {
+            double real = IntegerArithmetic.ApplyReal(OperatorName, Double(l), Double(r));
+            // time × real, real × time, time / real (G131): a time, rounded to the femtosecond as GHDL does.
+            bool timeResult = OperatorName == "*" && time || OperatorName == "/" && PhysicalTime.IsTimeMark(lf.TypeMark);
+            return timeResult ? (object)(long)Math.Round(real, MidpointRounding.AwayFromZero) : real;
+        }
         TryInteger(l, out var x);
         TryInteger(r, out var y);
         var result = LogicVector.Apply(op, x, y);
@@ -320,6 +329,7 @@ public partial class Operator
             if (vf.Type == DATATYPES.STD_LOGIC_VECTOR)
                 return StdLogic.IsX(s) ? new string('X', s.Length)
                     : LogicVector.TryToInteger(s, SignednessOf(vf), out var n) ? LogicVector.FromInteger(BigInteger.Abs(n), s.Length) : s;
+            if (vf.Kind == IrTypeKind.Real || !IsIntegral(v)) return Math.Abs(Double(v));   // abs of a real (C20)
             return TryInteger(v, out var m) ? LogicVector.ToInt32(BigInteger.Abs(m))
                 : throw new SimulationRuntimeException($"abs is not defined for {Shown(vf, v)}");
         }
@@ -364,10 +374,24 @@ public partial class Operator
             ? LogicVector.TryToInteger(StripLiteralQuotes(Text(v)), SignednessOf(f), out value)
             : TryInteger(v, out value);
 
-    private static bool IsIntegral(IrValue v) => v.Kind is IrValueKind.Integer or IrValueKind.Time || !Text(v).Contains('.');
+    private static bool IsIntegral(IrValue v) => v.Kind is IrValueKind.Integer or IrValueKind.Time
+        || v.Kind != IrValueKind.Real && !IsRealText(Text(v));
 
-    private static double Double(IrValue v) =>
-        double.TryParse(Text(v), NumberStyles.Float, CultureInfo.InvariantCulture, out double d) ? d : 0.0;
+    // A real written as text: a number with a point or an exponent (`2.5`, `1.0e-3`), never a name (`IDLE`).
+    private static bool IsRealText(string s) =>
+        (s.Contains('.') || s.Contains('e', StringComparison.OrdinalIgnoreCase))
+        && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+
+    // True when the value is a number (an integer, a time or a real), so it orders with a real by value.
+    private static bool IsNumber(IrValue v) => v.Kind is IrValueKind.Integer or IrValueKind.Time or IrValueKind.Real
+        || double.TryParse(Text(v), NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+
+    private static double Double(IrValue v) => v.Kind switch
+    {
+        IrValueKind.Real => v.Double,
+        IrValueKind.Integer or IrValueKind.Time => v.Int64,
+        _ => double.TryParse(Text(v), NumberStyles.Float, CultureInfo.InvariantCulture, out double d) ? d : 0.0,
+    };
 
     private static char ScalarChar(IrValue v)
     {

@@ -58,6 +58,7 @@ internal static class VhdlTypes
         if (v.EnumLiterals is not null || v.EnumTypeName is not null) return IrTypeKind.Enum;
         if (v.Layout is not null) return IrTypeKind.Record;
         if (v.ElementSize > 0 || v.ElementShape is not null) return IrTypeKind.Array;   // array of vectors/records (memories)
+        if (string.Equals(v.TypeMark, "real", StringComparison.OrdinalIgnoreCase)) return IrTypeKind.Real;
         return KindOf(v.Type);
     }
 

@@ -63,7 +63,7 @@ public static partial class StandardFunctions
     public static DATATYPES ResultType(string functionName, IReadOnlyList<object> args) => functionName.ToLowerInvariant() switch
     {
         "rising_edge" or "falling_edge" or "is_x" or "std_match" or "endfile" => DATATYPES.BOOLEAN,
-        "to_integer" or "conv_integer" or "clog2" => DATATYPES.INTEGER,
+        "to_integer" or "conv_integer" or "clog2" or "integer" or "natural" or "positive" or "real" => DATATYPES.INTEGER,
         "to_x01" or "to_x01z" or "to_ux01" when args.Count > 0 && args[0] is Variable { Type: DATATYPES.STD_LOGIC } => DATATYPES.STD_LOGIC,
         "to_stdulogic" => DATATYPES.STD_LOGIC,
         "to_bit" => DATATYPES.BIT,
@@ -99,6 +99,7 @@ public static partial class StandardFunctions
     {
         "to_slv" or "to_suv" => "std_logic_vector",
         "to_bv" => "bit_vector",
+        "real" => "real",
         "unsigned" or "to_unsigned" or "conv_unsigned" => "unsigned",
         "signed" or "to_signed" or "conv_signed" => "signed",
         "std_logic_vector" or "conv_std_logic_vector" or "to_stdlogicvector" or "ext" or "sxt" => "std_logic_vector",
@@ -133,6 +134,8 @@ public static partial class StandardFunctions
         "to_x01", "to_x01z", "to_ux01", "to_01", "is_x", "std_match",
         "to_stdulogic", "to_stdlogicvector", "to_stdulogicvector", "to_bit", "to_bitvector",
         "shl", "shr", "ext", "sxt", "conv_unsigned", "conv_signed", "endfile",
+        // v3.2.5 E: numeric type conversions and math_real, on the values they read while simulating.
+        "integer", "natural", "positive", "real", "floor", "ceil", "round", "sqrt",
     };
 
     /// <summary>
@@ -159,6 +162,8 @@ public static partial class StandardFunctions
             "to_unsigned" => true,
             "to_signed" => true,
             // IEEE aliases, unless the design declares its own function of that name (it hides them).
+            // Type conversions between the numeric types (v3.2.5 E: `integer(r)`, `real(n)`).
+            "integer" or "natural" or "positive" or "real" => true,
             "to_slv" or "to_suv" or "to_bv" => PackageRegistry.Instance.GetFunction(name) is not { HasBody: true },
             "unsigned" => true,
             "signed" => true,
@@ -316,6 +321,13 @@ public static partial class StandardFunctions
                     return ((long)Math.Round(GetDoubleValue(arguments[0], variables))).ToString();
                 return "0";
 
+            case "integer":
+            case "natural":
+            case "positive":
+                return arguments.Length >= 1 ? ToIntegerConversion(GetDoubleValue(arguments[0], variables)) : 0;
+            case "real":
+                return arguments.Length >= 1 ? GetDoubleValue(arguments[0], variables) : 0.0;
+
             case "sqrt":
                 if (arguments.Length >= 1)
                 {
@@ -444,6 +456,18 @@ public static partial class StandardFunctions
     /// - a <see cref="Variable"/> whose Value is a numeric string.
     /// Falls back to 0.0 if none parse.
     /// </summary>
+    /// <summary>
+    /// <c>integer(x)</c> of a real (LRM 9.3.6): the nearest integer, a half rounded away from zero
+    /// (<c>integer(2.5) = 3</c>, <c>integer(-2.5) = -3</c>), as GHDL; outside the integer range it is GHDL's
+    /// «overflow» run-time error.
+    /// </summary>
+    internal static int ToIntegerConversion(double x)
+    {
+        double r = Math.Round(x, MidpointRounding.AwayFromZero);
+        return r is >= int.MinValue and <= int.MaxValue ? (int)r
+            : throw new SimulationRuntimeException($"integer({x.ToString(System.Globalization.CultureInfo.InvariantCulture)}) is outside the integer range {int.MinValue} to {int.MaxValue} (overflow)");
+    }
+
     private static double GetDoubleValue(object arg, HashSet<Variable> variables)
     {
         string s = GetStringValue(arg, variables);

@@ -19,8 +19,8 @@ public static class IrValues
         null => IrValue.None,
         IrValue v => v,
         bool b => IrValue.Boolean(b),
-        int i => type == IrTypeKind.Time ? IrValue.Time(i) : IrValue.Integer(i),
-        long l => type == IrTypeKind.Time ? IrValue.Time(l) : IrValue.Integer(l),
+        int i => type == IrTypeKind.Time ? IrValue.Time(i) : type == IrTypeKind.Real ? IrValue.Real(i) : IrValue.Integer(i),
+        long l => type == IrTypeKind.Time ? IrValue.Time(l) : type == IrTypeKind.Real ? IrValue.Real(l) : IrValue.Integer(l),
         BigInteger n => IrValue.Integer(n),
         double d => IrValue.Real(d),
         char c when type is IrTypeKind.Logic or IrTypeKind.Bit && StdLogic.Values.IndexOf(c) >= 0 => IrValue.Logic(c),
@@ -41,6 +41,11 @@ public static class IrValues
             case IrTypeKind.Integer when long.TryParse(s, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out long n)
                                          && n.ToString(System.Globalization.CultureInfo.InvariantCulture) == s:
                 return IrValue.Integer(n);
+            // A real packs when its text is the double's own (`2.5`); one written otherwise (`1.0`, `3e2`) keeps its text,
+            // so every value reads back to what it was (evaluation and the VCD read either form by value).
+            case IrTypeKind.Real when double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d)
+                                      && d.ToString(System.Globalization.CultureInfo.InvariantCulture) == s:
+                return IrValue.Real(d);
             case IrTypeKind.Enum when enumLiterals is not null:
                 for (int i = 0; i < enumLiterals.Count; i++)
                     if (string.Equals(enumLiterals[i], s, StringComparison.Ordinal)) return IrValue.Enum(i, enumLiterals);

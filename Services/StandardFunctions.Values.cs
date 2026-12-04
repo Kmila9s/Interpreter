@@ -73,7 +73,7 @@ public static partial class StandardFunctions
     private static DATATYPES ResultTypeOf(string functionName, ReadOnlySpan<Arg> args) => functionName.ToLowerInvariant() switch
     {
         "rising_edge" or "falling_edge" or "is_x" or "std_match" or "endfile" => DATATYPES.BOOLEAN,
-        "to_integer" or "conv_integer" or "clog2" => DATATYPES.INTEGER,
+        "to_integer" or "conv_integer" or "clog2" or "integer" or "natural" or "positive" or "real" => DATATYPES.INTEGER,
         "to_x01" or "to_x01z" or "to_ux01" when args.Length > 0 && args[0].IsVariable && args[0].Form!.Type == DATATYPES.STD_LOGIC => DATATYPES.STD_LOGIC,
         "to_stdulogic" => DATATYPES.STD_LOGIC,
         "to_bit" => DATATYPES.BIT,
@@ -84,6 +84,7 @@ public static partial class StandardFunctions
     {
         "to_slv" or "to_suv" => "std_logic_vector",
         "to_bv" => "bit_vector",
+        "real" => "real",
         "unsigned" or "to_unsigned" or "conv_unsigned" => "unsigned",
         "signed" or "to_signed" or "conv_signed" => "signed",
         "std_logic_vector" or "conv_std_logic_vector" or "to_stdlogicvector" or "ext" or "sxt" => "std_logic_vector",
@@ -163,6 +164,13 @@ public static partial class StandardFunctions
                 return args.Length >= 1 ? ((long)Math.Ceiling(DoubleOf(args[0]))).ToString(CultureInfo.CurrentCulture) : "0";
             case "round":
                 return args.Length >= 1 ? ((long)Math.Round(DoubleOf(args[0]))).ToString(CultureInfo.CurrentCulture) : "0";
+            case "integer":
+            case "natural":
+            case "positive":
+                return args.Length >= 1 ? ToIntegerConversion(DoubleOf(args[0])) : 0;
+            case "real":
+                return args.Length >= 1 ? DoubleOf(args[0]) : 0.0;
+
             case "sqrt":
                 if (args.Length >= 1)
                 {
