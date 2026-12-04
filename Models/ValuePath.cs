@@ -110,9 +110,7 @@ public sealed class ValuePath
             switch (step)
             {
                 case IndexStep ix:
-                    int l = ix.Left.Evaluate();
-                    int r = ix.Right?.Evaluate() ?? l;
-                    if (l < 0 || r < 0) return null;
+                    if (ix.Left.Evaluate() is not int l || (ix.Right is null ? l : ix.Right.Evaluate()) is not int r) return null;
                     var part = ix.Right is null
                         ? (_isStatic ? VectorIndexing.Element(shape, l, width) : VectorIndexing.ElementAtRunTime(shape, l, width))
                         : VectorIndexing.Range(shape, l, r, width);

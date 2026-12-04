@@ -12,7 +12,7 @@ namespace Interpreter.Models;
 public sealed class IndexValue
 {
     private readonly int? _literal;
-    // The index expression, compiled once (v3.2.2); null when it does not compile (the index is then -1).
+    // The index expression, compiled once (v3.2.2); null when it does not compile (the index is then unresolved).
     private readonly Ir.IrExpr? _expression;
 
     /// <summary>The variable holding the index, in variable mode.</summary>
@@ -65,8 +65,11 @@ public sealed class IndexValue
     /// <summary>The literal value, when the index is fixed.</summary>
     public int? StaticValue => _literal;
 
-    /// <summary>The index value now, or -1 when it cannot be resolved (e.g. an uninitialised signal).</summary>
-    public int Evaluate()
+    /// <summary>
+    /// The index value now, or null when it cannot be resolved (e.g. an uninitialised signal); any integer
+    /// is an index — a range may be negative (<c>sfixed(3 downto -4)</c>, C24b).
+    /// </summary>
+    public int? Evaluate()
     {
         if (_literal is int fixedIndex) return fixedIndex;
         if (Source is not null)
@@ -76,10 +79,10 @@ public sealed class IndexValue
             {
                 int i => i,
                 long l => (int)l,
-                var other => int.TryParse(other?.ToString(), out int parsed) ? parsed : -1,
+                var other => int.TryParse(other?.ToString(), out int parsed) ? parsed : null,
             };
         }
-        if (_expression is null) return -1;
+        if (_expression is null) return null;
         try
         {
             return ToInt(_expression.EvaluateResult());
@@ -90,9 +93,7 @@ public sealed class IndexValue
         }
     }
 
-    /// <summary>Integer value of an expression result (a number; a vector read unsigned), or -1.</summary>
-    private static int ToInt(Variable result) =>
-        result.Value is null ? -1
-        : Services.Operator.TryNumber(result, out var n) ? (int)n
-        : -1;
+    /// <summary>Integer value of an expression result (a number; a vector read unsigned), or null.</summary>
+    private static int? ToInt(Variable result) =>
+        result.Value is not null && Services.Operator.TryNumber(result, out var n) ? (int)n : null;
 }

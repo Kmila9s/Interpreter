@@ -1449,8 +1449,9 @@ internal sealed class ExpressionCompiler
         _currentSyntetizeIndex++; // skip "("
 
         // Parse the index expression - could be simple "7" or range "7 downto 0"
-        int startIndex = -1;
-        int endIndex = -1;
+        // Null until known: a bound may be negative (`sfixed(3 downto -4)`, C24b).
+        int? startIndex = null;
+        int? endIndex = null;
         bool isDownto = false;
         bool isTo = false;
 
@@ -1530,7 +1531,7 @@ internal sealed class ExpressionCompiler
                 // non-trivial (function call, signal-dependent arithmetic).
                 // Capture it as a runtime-deferred expression that will be
                 // re-evaluated each delta cycle when the indexed access fires.
-                if (startIndex < 0)
+                if (startIndex is null)
                 {
                     _pendingDynamicIndexSource = variable;
                     _pendingDynamicIndexExpression = expr;
@@ -1550,21 +1551,13 @@ internal sealed class ExpressionCompiler
             {
                 isDownto = true;
                 _currentSyntetizeIndex++;
-                if (_currentSyntetizeIndex < _data.Length && int.TryParse(_data[_currentSyntetizeIndex], out int end))
-                {
-                    endIndex = end;
-                    _currentSyntetizeIndex++;
-                }
+                endIndex = ReadStaticBound();
             }
             else if (rangeToken == "to")
             {
                 isTo = true;
                 _currentSyntetizeIndex++;
-                if (_currentSyntetizeIndex < _data.Length && int.TryParse(_data[_currentSyntetizeIndex], out int end))
-                {
-                    endIndex = end;
-                    _currentSyntetizeIndex++;
-                }
+                endIndex = ReadStaticBound();
             }
         }
 
@@ -1578,19 +1571,27 @@ internal sealed class ExpressionCompiler
         // variable each time the containing expression evaluates. Bench
         // Phase F bug #5 sub-cause D fix.
         bool isSlice = isDownto || isTo;
-        int high, low;
-        if (isSlice)
-        {
-            high = isDownto ? startIndex : endIndex;
-            low  = isDownto ? endIndex   : startIndex;
-        }
-        else
-        {
-            high = startIndex;
-            low  = startIndex;
-        }
-        if (startIndex < 0) return (false, null);
+        if (startIndex is not int first || (isSlice && endIndex is null)) return (false, null);
+        int last = endIndex ?? first;
+        int high = isSlice ? (isDownto ? first : last) : first;
+        int low = isSlice ? (isDownto ? last : first) : first;
         return (true, new Models.DeferredIndex(variable, high, low, isSlice));
+    }
+
+    /// <summary>
+    /// The right bound of a slice up to its <c>)</c> (not consumed) when it is static — a literal,
+    /// a negative one (<c>-4</c>), or an expression over constants — else null; the stream is left on the <c>)</c>.
+    /// </summary>
+    private int? ReadStaticBound()
+    {
+        int start = _currentSyntetizeIndex, depth = 0;
+        while (_currentSyntetizeIndex < _data.Length && (depth > 0 || _data[_currentSyntetizeIndex] != ")"))
+        {
+            if (_data[_currentSyntetizeIndex] == "(") depth++;
+            else if (_data[_currentSyntetizeIndex] == ")") depth--;
+            _currentSyntetizeIndex++;
+        }
+        return Models.IndexValue.Parse(string.Join(" ", _data[start.._currentSyntetizeIndex]), Variables).StaticValue;
     }
 
     /// <summary>

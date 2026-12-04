@@ -143,20 +143,20 @@ public class DynamicIndex
         var source = CurrentSource();
         string vec = source?.Value?.ToString() ?? "";
         if (SliceRight is not null) return ReadSlice(source, vec);
-        int index = Index.Evaluate();
+        int? index = Index.Evaluate();
         bool element = (source?.ElementSize ?? 0) > 1;
         int width = element ? source!.ElementSize : 1;
-        // An unresolvable index (-1) still reads 'U'; a resolved one outside the range is a run-time error.
-        var span = source is null || vec.Length == 0 || index < 0 ? ((int, int)?)null
-            : VectorIndexing.ElementAtRunTime(source, index, Math.Max(vec.Length, source.Size));
+        // An unresolvable index still reads 'U'; a resolved one outside the range is a run-time error.
+        var span = source is null || vec.Length == 0 || index is not int at ? ((int, int)?)null
+            : VectorIndexing.ElementAtRunTime(source, at, Math.Max(vec.Length, source.Size));
         if (span is { } sp && sp.Item1 + sp.Item2 > vec.Length) span = null;
         string value = span is { } s ? vec.Substring(s.Item1, s.Item2) : new string('U', width);
         var names = _names ??= [];
-        int key = index < 0 ? -1 : index;
+        int key = index ?? int.MinValue;
         if (!names.TryGetValue(key, out var name))
         {
             var srcName = Call is null ? Source?.Name ?? "unknown" : CallName;
-            names[key] = name = index < 0 ? $"{srcName}_dyn" : $"{srcName}_dyn_{index}";
+            names[key] = name = index is null ? $"{srcName}_dyn" : $"{srcName}_dyn_{index}";
         }
         // An integer, enumeration or real element is decoded (G129).
         if (span is not null && source is not null && FieldCodec.ElementSlot(source) is { } slot)
@@ -170,11 +170,11 @@ public class DynamicIndex
     // null slice (`3 downto 4`) is empty; a bound outside the range is a run-time error, as in GHDL.
     private (string Name, object Value, Constants.DATATYPES Type) ReadSlice(Variable? source, string vec)
     {
-        int left = Index.Evaluate(), right = SliceRight!.Evaluate();
-        _lastSlice = (left, right);
         string name = $"{CallName}_slice";
         var type = source?.Type == Constants.DATATYPES.STRING ? Constants.DATATYPES.STRING : Constants.DATATYPES.STD_LOGIC_VECTOR;
-        if (source is null || vec.Length == 0 || left < 0 || right < 0) return (name, string.Empty, type);
+        if (Index.Evaluate() is not int left || SliceRight!.Evaluate() is not int right) return (name, string.Empty, type);
+        _lastSlice = (left, right);
+        if (source is null || vec.Length == 0) return (name, string.Empty, type);
         if (_sliceDownto ? left < right : left > right) return (name, string.Empty, type);
         var span = VectorIndexing.Range(source, left, right, vec.Length)
             ?? throw new SimulationRuntimeException(

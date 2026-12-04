@@ -177,8 +177,7 @@ public sealed class Aggregate : IDeferredOperand
             {
                 if (choice is OthersChoice) { others = e; continue; }
                 if (choice is not IndexChoice ix) continue;
-                int left = ix.Left.Evaluate(), right = ix.Right?.Evaluate() ?? left;
-                if (left < 0 || right < 0) continue;
+                if (ix.Left.Evaluate() is not int left || (ix.Right is null ? left : ix.Right.Evaluate()) is not int right) continue;
                 string bits = UnitBits(e, unit, shape.ElementShape);
                 for (int index = Math.Min(left, right); index <= Math.Max(left, right); index++)
                     if (VectorIndexing.Element(shape, index, width) is { } slot)
