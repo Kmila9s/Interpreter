@@ -377,7 +377,8 @@ internal sealed class ExpressionCompiler
                         var funcResult = ParseFunctionCall(currentItem);
                         if (funcResult.success)
                         {
-                            items.Add(funcResult.result);  // Can be Variable or DeferredFunction
+                            // Variable or DeferredFunction; an element or slice of it follows (C12).
+                            items.Add(IndexedResult(funcResult.result));
                             continue;
                         }
                     }
@@ -826,7 +827,8 @@ internal sealed class ExpressionCompiler
                         : ParseUserDefinedFunctionCall(token);
                     if (nested.success)
                     {
-                        argBuffer.Add(nested.result);
+                        // An element or slice of the nested result (`to_unsigned(13, 8)(3 downto 0)`, C12).
+                        argBuffer.Add(IndexedResult(nested.result));
                         continue;
                     }
                     // Recursive parse failed — fall through to the legacy
@@ -1248,8 +1250,8 @@ internal sealed class ExpressionCompiler
     /// </summary>
     /// <summary>Index of the <c>)</c> token closing the <c>(</c> at <paramref name="open"/> in the token list, or -1.</summary>
     /// <summary>
-    /// G125b: a call followed by <c>(i)</c> is an element of its result (<c>rev(a)(3)</c>), read
-    /// on every evaluation; any other call stays as it is.
+    /// G125b: a call followed by <c>(i)</c> is an element of its result (<c>rev(a)(3)</c>), and C12:
+    /// <c>(l downto r)</c> a slice of it, read on every evaluation; any other call stays as it is.
     /// </summary>
     private object IndexedResult(object call)
     {
@@ -1258,11 +1260,20 @@ internal sealed class ExpressionCompiler
         int open = _currentSyntetizeIndex, close = MatchingClose(open);
         if (close < 0) return call;
         var inner = _data[(open + 1)..close];
-        if (inner.Any(t => t.Equals("downto", StringComparison.OrdinalIgnoreCase) || t.Equals("to", StringComparison.OrdinalIgnoreCase)))
-            throw new Parser.Models.ParserException(
-                $"a slice of a function result ('{string.Join(" ", _data[..(close + 1)])}') is not supported yet; assign the result to a signal or variable and slice that", SourceLine, 0);
         _currentSyntetizeIndex = close + 1;
-        return new Models.DynamicIndex(call, string.Join(" ", inner), Variables);
+        // A slice of the result (`rev(a)(3 downto 1)`, C12): its direction keyword at depth 0.
+        int depth = 0, direction = -1;
+        for (int i = 0; i < inner.Length && direction < 0; i++)
+        {
+            if (inner[i] == "(") depth++;
+            else if (inner[i] == ")") depth--;
+            else if (depth == 0 && (inner[i].Equals("downto", StringComparison.OrdinalIgnoreCase) || inner[i].Equals("to", StringComparison.OrdinalIgnoreCase)))
+                direction = i;
+        }
+        return direction > 0
+            ? new Models.DynamicIndex(call, string.Join(" ", inner[..direction]), string.Join(" ", inner[(direction + 1)..]),
+                inner[direction].Equals("downto", StringComparison.OrdinalIgnoreCase), Variables)
+            : new Models.DynamicIndex(call, string.Join(" ", inner), Variables);
     }
 
     private int MatchingClose(int open)

@@ -116,10 +116,13 @@ public class DeferredUserFunction
     /// </summary>
     public Variable Evaluate()
     {
-        var resultVar = new Variable(_resultName, Run() ?? "0", ResultType);
+        var returned = Run();
+        var resultVar = new Variable(_resultName, Value(returned) ?? "0", ResultType);
         if (ReturnTypeSize > 0) resultVar.Size = ReturnTypeSize;
         resultVar.PortType = PortType.OUT;
         resultVar.TypeMark = ResultTypeMark;
+        if (ResultRange(returned, resultVar.Value?.ToString()?.Length ?? 0) is { } range)
+            resultVar.SetDeclaredRange(range.Left, range.Right, range.Downto);
         return resultVar;
     }
 
@@ -129,7 +132,7 @@ public class DeferredUserFunction
     /// </summary>
     internal Ir.IrValue EvaluateValue(out Ir.Values.OperandForm form)
     {
-        var (stored, size) = FitReturn(Run() ?? "0");
+        var (stored, size) = FitReturn(Value(Run()) ?? "0");
         var boxed = Ir.Values.BoxedShapes.Of(stored);
         form = _lastForm is { } l && l.Size == size && l.Boxed == boxed
             ? l
@@ -158,6 +161,29 @@ public class DeferredUserFunction
     }
 
     private DATATYPES ResultType => ReturnType == DATATYPES.UNKNOWN ? DATATYPES.STD_LOGIC_VECTOR : ReturnType;
+
+    // The returned value without what fixes its range (Ir.ReturnedValue).
+    private static object? Value(object? returned) => returned is Ir.ReturnedValue r ? r.Value : returned;
+
+    /// <summary>
+    /// The index range of the result when the return type is unconstrained (G125c): the returned
+    /// object's declared range, or — for a concatenation of a one-dimensional array of bits or
+    /// characters — the index subtype's left bound, ascending (0 for <c>natural</c>, 1 for
+    /// <c>string</c>'s <c>positive</c>; LRM 9.2.5). Null keeps <c>(length-1 downto 0)</c>.
+    /// </summary>
+    private (int Left, int Right, bool Downto)? ResultRange(object? returned, int length)
+    {
+        if (returned is not Ir.ReturnedValue r || ReturnTypeSize > 0) return null;
+        if (r.ObjectRange is { } range) return range;
+        if (!r.Concatenation || length == 0 || ResultTypeMark is not { } mark || !BitArrayIndexLeft.TryGetValue(mark, out int left)) return null;
+        return (left, left + length - 1, false);
+    }
+
+    // The one-dimensional arrays of one-character elements and the left bound of their index subtype.
+    private static readonly Dictionary<string, int> BitArrayIndexLeft = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["std_logic_vector"] = 0, ["std_ulogic_vector"] = 0, ["bit_vector"] = 0, ["unsigned"] = 0, ["signed"] = 0, ["string"] = 1,
+    };
 
     private string? ResultTypeMark
     {

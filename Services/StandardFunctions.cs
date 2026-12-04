@@ -393,6 +393,9 @@ public static partial class StandardFunctions
         // so `unsigned(mbr_reg(7 downto 0))` sees the current slice value.
         if (arg is Models.DeferredIndex di)
             return di.Evaluate().Value?.ToString() ?? "";
+        // An element or slice of a call's result (`to_unsigned(13, 8)(3 downto 0)`, C12).
+        if (arg is Models.DynamicIndex dyn)
+            return dyn.Evaluate().Value?.ToString() ?? "";
 
         // Sub-expression inside a function-call arg (2026-07-05 DIP-adder
         // fix). Re-fold live so `std_logic_vector(unsigned(a)+unsigned(b))`

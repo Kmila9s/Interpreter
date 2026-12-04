@@ -74,6 +74,22 @@ public class DynamicIndex
         _arith = Services.PackageRegistry.Instance.ArithmeticFor(CallName);
     }
 
+    /// <summary>
+    /// C12: the right bound of a slice of a call's result (<c>rev(a)(3 downto 1)</c>), evaluated
+    /// like <see cref="Index"/> (the left bound); null for one element.
+    /// </summary>
+    public IndexValue? SliceRight { get; }
+
+    // The slice's direction (true for downto).
+    private readonly bool _sliceDownto;
+
+    /// <summary>A slice <c>(left to|downto right)</c> of the result of <paramref name="call"/> (C12).</summary>
+    public DynamicIndex(object call, string left, string right, bool downto, HashSet<Variable> scope) : this(call, left, scope)
+    {
+        SliceRight = IndexValue.Of(right, scope);
+        _sliceDownto = downto;
+    }
+
     private string CallName => Call switch
     {
         DeferredUserFunction u => u.FunctionName,
@@ -96,8 +112,14 @@ public class DynamicIndex
     public Variable Evaluate()
     {
         var (name, value, type) = Read();
-        return new Variable(name, value, type);
+        var result = new Variable(name, value, type);
+        // A slice keeps the indices it names (LRM 8.5): `f(a)(3 downto 1)` is indexed 3 downto 1.
+        if (_lastSlice is { } slice && value.Length > 0) result.SetDeclaredRange(slice.Left, slice.Right, _sliceDownto);
+        return result;
     }
+
+    // The bounds of the slice read last.
+    private (int Left, int Right)? _lastSlice;
 
     /// <summary>The current value packed, and its form (what <see cref="Evaluate"/> returns, without the object; v3.2.5 C4).</summary>
     internal Ir.IrValue EvaluateValue(out Ir.Values.OperandForm form)
@@ -120,6 +142,7 @@ public class DynamicIndex
         // indexed name; return 'U' instead of aborting the whole run.
         var source = CurrentSource();
         string vec = source?.Value?.ToString() ?? "";
+        if (SliceRight is not null) return ReadSlice(source, vec);
         int index = Index.Evaluate();
         bool element = (source?.ElementSize ?? 0) > 1;
         int width = element ? source!.ElementSize : 1;
@@ -138,5 +161,25 @@ public class DynamicIndex
         return (name, value,
             source?.Type == Constants.DATATYPES.STRING ? Constants.DATATYPES.CHARACTER
             : element ? Constants.DATATYPES.STD_LOGIC_VECTOR : Constants.DATATYPES.STD_LOGIC);
+    }
+
+    // The slice read now (C12): the elements between its bounds, in the result's index range; a
+    // null slice (`3 downto 4`) is empty; a bound outside the range is a run-time error, as in GHDL.
+    private (string Name, string Value, Constants.DATATYPES Type) ReadSlice(Variable? source, string vec)
+    {
+        int left = Index.Evaluate(), right = SliceRight!.Evaluate();
+        _lastSlice = (left, right);
+        string name = $"{CallName}_slice";
+        var type = source?.Type == Constants.DATATYPES.STRING ? Constants.DATATYPES.STRING : Constants.DATATYPES.STD_LOGIC_VECTOR;
+        if (source is null || vec.Length == 0 || left < 0 || right < 0) return (name, string.Empty, type);
+        if (_sliceDownto ? left < right : left > right) return (name, string.Empty, type);
+        var span = VectorIndexing.Range(source, left, right, vec.Length)
+            ?? throw new SimulationRuntimeException(
+                $"slice ({left} {(_sliceDownto ? "downto" : "to")} {right}) out of bounds " +
+                (source.HasDeclaredRange
+                    ? $"({source.LeftBound} {(source.IsDownto ? "downto" : "to")} {source.RightBound})"
+                    : $"({vec.Length / Math.Max(source.ElementSize, 1) - 1} downto 0)") +
+                $" of the result of \"{CallName}\"");
+        return (name, vec.Substring(span.Start, span.Width), type);
     }
 }
