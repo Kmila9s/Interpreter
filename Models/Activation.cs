@@ -53,7 +53,10 @@ public sealed class Activation
         return cell;
     }
 
-    /// <summary>Starts the call: the slots forward to this call's cells.</summary>
+    /// <summary>
+    /// Starts the call: the slots forward to this call's cells, and each local whose range is
+    /// written with the parameters takes its range now (LRM 14.4.2: elaborated at each call).
+    /// </summary>
     public void Enter()
     {
         for (int i = 0; i < _slots.Length; i++)
@@ -61,6 +64,47 @@ public sealed class Activation
             _previous[i] = _slots[i].BoundCell;
             _slots[i].BindCell(_cells[i]);
         }
+        _shapes ??= new (int, int, bool, int, int)[Body.LocalRanges.Length];
+        for (int i = 0; i < Body.LocalRanges.Length; i++)
+        {
+            var (local, left, right, downto) = Body.LocalRanges[i];
+            int at = Body.Formals.Count + local;
+            Elaborate(_cells[at], Bound(left), Bound(right), downto);
+            _slotShapes[i] = Shape(_slots[at]);
+            Apply(_slots[at], Shape(_cells[at]));
+        }
+    }
+
+    // The range a local has in this call (also its slot's while the call runs, since the body's
+    // reads index the slot), and the slot's range before the call, given back when it ends.
+    private (int Left, int Right, bool Downto, int Size, int Length)[]? _shapes;
+    private (int Left, int Right, bool Downto, int Size, int Length)[] _slotShapes => _shapes!;
+
+    private static (int, int, bool, int, int) Shape(Variable v) =>
+        (v.LeftBound ?? 0, v.RightBound ?? 0, v.IsDownto, v.Size, v.ArrayLength);
+
+    private static void Apply(Variable v, (int Left, int Right, bool Downto, int Size, int Length) shape)
+    {
+        v.SetDeclaredRange(shape.Left, shape.Right, shape.Downto);
+        v.Size = shape.Size;
+        if (v.ElementSize > 1) v.ArrayLength = shape.Length;
+    }
+
+    private int Bound(Ir.IrExpr bound) =>
+        HdlLiteral.TryInteger(bound.Evaluate(), out long n) && n is >= int.MinValue and <= int.MaxValue ? (int)n
+        : throw new SimulationRuntimeException($"the range of a local of \"{Body.Definition.Name}\" is not an integer: '{bound.Text}' is '{bound.Evaluate()}'");
+
+    // A local given its range at the call: its width, and its declared value (each element's 'left).
+    private static void Elaborate(Variable cell, int left, int right, bool downto)
+    {
+        int count = Math.Max(0, downto ? left - right + 1 : right - left + 1);
+        int unit = Math.Max(cell.ElementSize, 1);
+        cell.SetDeclaredRange(left, right, downto);
+        if (cell.ElementSize > 1) cell.ArrayLength = count;
+        string value = FieldCodec.ElementSlot(cell) is { } slot ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(slot), count))
+            : new string(cell.TypeMark is "bit_vector" or "boolean_vector" ? '0' : 'U', count * unit);
+        cell.Size = count * unit;
+        cell.Value = value;
     }
 
     /// <summary>Resumes the call after a <c>wait</c>: the slots forward to its cells again.</summary>
@@ -69,6 +113,11 @@ public sealed class Activation
         // The parts of signals first, read in the caller's scope (outer calls are already reinstated).
         foreach (var (formal, actual) in _refreshed) _cells[formal].Value = actual.Evaluate();
         for (int i = 0; i < _slots.Length; i++) _slots[i].BindCell(_cells[i]);
+        for (int i = 0; i < Body.LocalRanges.Length; i++)
+        {
+            int at = Body.Formals.Count + Body.LocalRanges[i].Local;
+            Apply(_slots[at], Shape(_cells[at]));
+        }
     }
 
     /// <summary>
@@ -89,5 +138,8 @@ public sealed class Activation
     public void Unbind()
     {
         for (int i = 0; i < _slots.Length; i++) _slots[i].BindCell(_previous[i]);
+        if (_shapes is not null)
+            for (int i = 0; i < Body.LocalRanges.Length; i++)
+                Apply(_slots[Body.Formals.Count + Body.LocalRanges[i].Local], _shapes[i]);
     }
 }

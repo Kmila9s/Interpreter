@@ -496,6 +496,7 @@ public class VariableSyntetizer : ISControl
                 };
 
                 ApplyShape(newVar, subtype);
+                newVar.CallRange = subtype.CallRange;
                 ConstrainByInitializer(newVar, subtype);
 #if DEBUG
                 if (_isPort && dataType == Constants.DATATYPES.STD_LOGIC_VECTOR)
@@ -1034,7 +1035,7 @@ public class VariableSyntetizer : ISControl
     private readonly record struct SubtypeIndication(
         Constants.DATATYPES Type, TypeDefinition? Custom, int Width,
         int? Left, int? Right, bool IsDownto, bool Signed,
-        string TypeName = "", long? ScalarLeft = null, (long Low, long High)? ScalarRange = null);
+        string TypeName = "", long? ScalarLeft = null, (long Low, long High)? ScalarRange = null, string? CallRange = null);
 
     /// <summary>
     /// The LRM initial value of an object of <paramref name="subtype"/> declared without
@@ -1083,7 +1084,7 @@ public class VariableSyntetizer : ISControl
 
     /// <summary>A template object of <paramref name="subtype"/> (record fields, array elements, initializer shape).</summary>
     private static Variable ShapeOf(SubtypeIndication subtype) =>
-        ApplyShape(new Variable { Type = subtype.Type, Size = subtype.Width }, subtype);
+        ApplyShape(new Variable { Type = subtype.Type, Size = subtype.Width, ScalarRange = subtype.ScalarRange }, subtype);
 
     /// <summary>
     /// Gives <paramref name="v"/> the shape declared by <paramref name="subtype"/>:
@@ -1313,6 +1314,7 @@ public class VariableSyntetizer : ISControl
             _streamer.Expect(KEYWORDS); // consume standard type keyword (e.g., 'std_logic')
         }
         int VectorSize = 0;
+        string? callRange = null;
 
         // Declared vector range (VHDL 'left/'right/direction), captured here
         // and applied to the created Variable below so index/slice/attribute
@@ -1354,6 +1356,7 @@ public class VariableSyntetizer : ISControl
                     // outside subprograms, where it is not elaborated again at each call.
                     VectorSize = 8;
                     string text = string.Join(" ", rangeTokens);
+                    if (_subprogramRegion) callRange = text;
                     if (!_subprogramRegion)
                         SkipDiagnosticLog.Instance.AddWarning("VHD-WIDTH-UNKNOWN", text,
                             $"the range ({text}) of {dataTypeStr} could not be computed when the design was read; Kmila gives the object 8 bits until it is known", line);
@@ -1411,6 +1414,8 @@ public class VariableSyntetizer : ISControl
                 var bounds = ReadParenthesized();
                 if (customTypeDef is { Kind: TypeKind.Array, IsUnconstrained: true } && FoldRange(bounds) is { } range)
                     customTypeDef = customTypeDef.Constrain(range.Left, range.Right, range.IsDownto);
+                else if (customTypeDef is { Kind: TypeKind.Array, IsUnconstrained: true } && _subprogramRegion)
+                    callRange = string.Join(" ", bounds);   // `tbl_t(0 to n - 1)`: elaborated at each call
             }
             VectorSize = customTypeDef.TotalSize;
             // For custom types, use base type if available (for arrays/subtypes)
@@ -1450,7 +1455,7 @@ public class VariableSyntetizer : ISControl
             }
         }
         return new SubtypeIndication(dataType, customTypeDef, VectorSize, declLeft, declRight, declIsDownto, signedInt,
-            dataTypeStr, scalarLeft, scalarRange);
+            dataTypeStr, scalarLeft, scalarRange, callRange);
     }
 
     /// <summary>
@@ -1651,6 +1656,9 @@ public class VariableSyntetizer : ISControl
         if (_streamer.Current?.Value == "(")
         {
             var bounds = ReadParenthesized();
+            // `natural range 0 to 4`: the index subtype's name before `range` does not change the bounds.
+            int rangeWord = bounds.FindIndex(t => t.Equals("range", StringComparison.OrdinalIgnoreCase));
+            if (rangeWord > 0 && !bounds.Contains("<>")) bounds = bounds[(rangeWord + 1)..];
             if (bounds.Contains("<>"))
             {
                 typeDef.IsUnconstrained = true;
@@ -1671,9 +1679,9 @@ public class VariableSyntetizer : ISControl
         typeDef.BaseTypeName = _streamer.Current?.Value ?? "std_logic";
         var element = ParseElementSubtype();
         typeDef.BaseType = element.Shape.Type;
-        // Integer/enum elements keep the legacy one-slot width until per-element
-        // decoding exists for them (pending, see the v3.1.2 plan).
-        if (element.Kind is FieldKind.Vector or FieldKind.Record)
+        // Integer, enumeration, boolean and real elements are stored with their width and read and
+        // written through FieldCodec.ElementSlot (G129; before, one character per element).
+        if (element.Kind is FieldKind.Vector or FieldKind.Record or FieldKind.Integer or FieldKind.Enum or FieldKind.Real)
         {
             typeDef.ElementSize = element.Width;
             typeDef.ElementShape = element.Shape;
@@ -1765,6 +1773,8 @@ public class VariableSyntetizer : ISControl
             return new FieldSlot(string.Empty, 0, Math.Max(subtype.Width, 1), FieldKind.Vector, shape);
         return subtype.Type switch
         {
+            Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL when string.Equals(subtype.TypeName, "real", StringComparison.OrdinalIgnoreCase) =>
+                new FieldSlot(string.Empty, 0, 64, FieldKind.Real, shape),
             Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL =>
                 new FieldSlot(string.Empty, 0, subtype.Width > 0 ? subtype.Width : 32, FieldKind.Integer, shape, subtype.Signed),
             Constants.DATATYPES.BOOLEAN => new FieldSlot(string.Empty, 0, 1, FieldKind.Boolean, shape),

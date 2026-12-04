@@ -63,6 +63,12 @@ public class DeferredAttribute
             "last_value" => h.GetLastValue(Signal),
             "stable"     => TimeArgFs is long fs ? h.GetStable(Signal, fs) : h.GetStable(Signal),
             "active"     => h.GetActive(Signal),
+            // The range of a local elaborated at each call (Variable.CallRange): read now.
+            "length"     => Signal.HasDeclaredRange ? Math.Abs(Signal.LeftBound!.Value - Signal.RightBound!.Value) + 1 : Signal.Size,
+            "left"       => Signal.LeftBound ?? Math.Max(0, Signal.Size - 1),
+            "right"      => Signal.RightBound ?? 0,
+            "high"       => Math.Max(Signal.LeftBound ?? Math.Max(0, Signal.Size - 1), Signal.RightBound ?? 0),
+            "low"        => Math.Min(Signal.LeftBound ?? Math.Max(0, Signal.Size - 1), Signal.RightBound ?? 0),
             _            => false
         };
 

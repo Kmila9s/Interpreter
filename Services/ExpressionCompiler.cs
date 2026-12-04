@@ -613,6 +613,10 @@ internal sealed class ExpressionCompiler
             return (true, new Models.DeferredAttribute(signal, attributeName, resultType, timeArg));
         }
 
+        // The range of a local elaborated at each call (`variable t : tbl_t(0 to n - 1)`): read when evaluated.
+        if (signal.CallRange is not null && attributeName is "length" or "high" or "low" or "left" or "right")
+            return (true, new Models.DeferredAttribute(signal, attributeName, Constants.DATATYPES.INTEGER));
+
         // Range-aware static attributes. Derive 'left/'right/'high/'low/'ascending
         // from the declared range when present; otherwise fall back to the
         // conventional (Size-1 downto 0) form (identical to the legacy values).

@@ -71,7 +71,7 @@ public class DeferredIndex
     private string? _name;
 
     // The element or slice read now: its name, text and type.
-    private (string Name, string Value, Constants.DATATYPES Type) Read()
+    private (string Name, object Value, Constants.DATATYPES Type) Read()
     {
         string vec = Source.Value?.ToString() ?? "";
         bool element = Source.ElementSize > 1;
@@ -81,6 +81,9 @@ public class DeferredIndex
             : VectorIndexing.Element(Source, High, vec.Length);
         string value = span is { } s ? vec.Substring(s.Start, s.Width) : new string('U', width);
         _name ??= VectorIndexing.PartName(Source.Name, High, IsSlice ? Low : null);
+        // An integer, enumeration or real element is decoded (G129).
+        if (!IsSlice && FieldCodec.ElementSlot(Source) is { } slot)
+            return (_name, FieldCodec.DecodeValue(slot, value), Constants.DATATYPES.INTEGER);
         return (_name, value, Source.Type == Constants.DATATYPES.STRING
             ? (IsSlice ? Constants.DATATYPES.STRING : Constants.DATATYPES.CHARACTER)
             : IsSlice || element ? Constants.DATATYPES.STD_LOGIC_VECTOR : Constants.DATATYPES.STD_LOGIC);

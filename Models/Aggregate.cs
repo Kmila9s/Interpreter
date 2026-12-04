@@ -200,6 +200,8 @@ public sealed class Aggregate : IDeferredOperand
 
     private string UnitBits(Element e, int width, Variable? elementShape)
     {
+        // An integer, enumeration or real element is encoded like a record field (G129).
+        if (e.NestedInner is null && FieldCodec.ElementSlot(elementShape, width) is { } slot) return FieldCodec.Encode(slot, ValueOf(e));
         if (e.NestedInner is null) return VectorBits(ValueOf(e), width);
         if (elementShape is null && !_unitShapes.TryGetValue(width, out elementShape))
             _unitShapes[width] = elementShape = new Variable { Type = Constants.DATATYPES.STD_LOGIC_VECTOR, Size = width };

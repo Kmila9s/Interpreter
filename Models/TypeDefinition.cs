@@ -187,7 +187,9 @@ public class TypeDefinition
             TypeKind.Enumeration => EnumValues.Count > 0 ? EnumValues[0] : "UNKNOWN",
             TypeKind.Array => ElementShape?.Layout is { } element
                 ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(element), ArrayLength))
-                : new string('U', TotalSize),
+                : FieldCodec.ElementSlot(ElementShape, ElementSize) is { } slot
+                    ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(slot), ArrayLength))
+                    : new string('U', TotalSize),
             TypeKind.Record => FieldCodec.DefaultBits(Layout!),
             TypeKind.Subtype => new string('U', TotalSize),
             _ => "U"

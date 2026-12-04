@@ -114,7 +114,7 @@ public class DynamicIndex
         var (name, value, type) = Read();
         var result = new Variable(name, value, type);
         // A slice keeps the indices it names (LRM 8.5): `f(a)(3 downto 1)` is indexed 3 downto 1.
-        if (_lastSlice is { } slice && value.Length > 0) result.SetDeclaredRange(slice.Left, slice.Right, _sliceDownto);
+        if (_lastSlice is { } slice && value is string { Length: > 0 }) result.SetDeclaredRange(slice.Left, slice.Right, _sliceDownto);
         return result;
     }
 
@@ -136,7 +136,7 @@ public class DynamicIndex
     private Dictionary<int, string>? _names;
 
     // The element read now: its name, text and type.
-    private (string Name, string Value, Constants.DATATYPES Type) Read()
+    private (string Name, object Value, Constants.DATATYPES Type) Read()
     {
         // Source can be null when the parser captured a function call as the
         // indexed name; return 'U' instead of aborting the whole run.
@@ -158,6 +158,9 @@ public class DynamicIndex
             var srcName = Call is null ? Source?.Name ?? "unknown" : CallName;
             names[key] = name = index < 0 ? $"{srcName}_dyn" : $"{srcName}_dyn_{index}";
         }
+        // An integer, enumeration or real element is decoded (G129).
+        if (span is not null && source is not null && FieldCodec.ElementSlot(source) is { } slot)
+            return (name, FieldCodec.DecodeValue(slot, value), Constants.DATATYPES.INTEGER);
         return (name, value,
             source?.Type == Constants.DATATYPES.STRING ? Constants.DATATYPES.CHARACTER
             : element ? Constants.DATATYPES.STD_LOGIC_VECTOR : Constants.DATATYPES.STD_LOGIC);
@@ -165,7 +168,7 @@ public class DynamicIndex
 
     // The slice read now (C12): the elements between its bounds, in the result's index range; a
     // null slice (`3 downto 4`) is empty; a bound outside the range is a run-time error, as in GHDL.
-    private (string Name, string Value, Constants.DATATYPES Type) ReadSlice(Variable? source, string vec)
+    private (string Name, object Value, Constants.DATATYPES Type) ReadSlice(Variable? source, string vec)
     {
         int left = Index.Evaluate(), right = SliceRight!.Evaluate();
         _lastSlice = (left, right);

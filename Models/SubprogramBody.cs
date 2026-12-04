@@ -33,6 +33,13 @@ public sealed class SubprogramBody
     /// <summary>One slot per <c>for</c> loop parameter of the body.</summary>
     internal Variable[] Loops { get; private set; } = [];
 
+    /// <summary>
+    /// The locals whose index range is written with the parameters (<see cref="Variable.CallRange"/>):
+    /// the local's index and its bounds, compiled once against the body's slots and evaluated when
+    /// each call starts (<see cref="Activation.Enter"/>).
+    /// </summary>
+    internal (int Local, Ir.IrExpr Left, Ir.IrExpr Right, bool Downto)[] LocalRanges { get; private set; } = [];
+
     private SubprogramBody(FunctionDefinition definition, Variable[] formals, Variable[] locals)
     {
         Definition = definition;
@@ -135,6 +142,9 @@ public sealed class SubprogramBody
             throw;
         }
         body.Loops = [.. Ir.IrWalk.Descendants(body.Statements).OfType<Ir.IrLoop>().Select(l => l.Range?.LoopVar).OfType<Variable>()];
+        body.LocalRanges = [.. locals.Select((local, i) => (local, i)).Where(l => l.local.CallRange is not null)
+            .Select(l => CompileRange(l.i, l.local.CallRange!, scope, definition))
+            .OfType<(int, Ir.IrExpr, Ir.IrExpr, bool)>()];
         body.SlotArray = [.. formals, .. locals, .. body.Loops];
         return body;
     }
@@ -167,6 +177,24 @@ public sealed class SubprogramBody
     internal Variable[] SlotArray { get; private set; } = [];
 
     /// <summary>A writable per-call copy of a declared local (its shape and initial value).</summary>
+    // `0 to n - 1` → its bounds compiled against the body's slots; null when it has no direction (kept as declared).
+    private static (int, Ir.IrExpr, Ir.IrExpr, bool)? CompileRange(int local, string range, HashSet<Variable> scope, FunctionDefinition definition)
+    {
+        var tokens = range.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        int depth = 0, dir = -1;
+        for (int i = 0; i < tokens.Length && dir < 0; i++)
+        {
+            if (tokens[i] == "(") depth++;
+            else if (tokens[i] == ")") depth--;
+            else if (depth == 0 && tokens[i].ToLowerInvariant() is "to" or "downto") dir = i;
+        }
+        if (dir <= 0 || dir == tokens.Length - 1) return null;
+        int line = definition.Body.FirstOrDefault()?.SourceLine ?? 0;
+        return (local, ExpressionCompiler.Compile(string.Join(' ', tokens[..dir]), scope, line),
+            ExpressionCompiler.Compile(string.Join(' ', tokens[(dir + 1)..]), scope, line),
+            tokens[dir].Equals("downto", StringComparison.OrdinalIgnoreCase));
+    }
+
     internal static Variable Writable(Variable declared)
     {
         var copy = declared.CloneShaped();

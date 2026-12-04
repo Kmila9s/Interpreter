@@ -165,6 +165,21 @@ public class ForLoopStructure : ISControl
             int width = sig?.Size ?? 0;
             if (width <= 0) width = 1;
 
+            // A local whose range is elaborated at each call: its bounds are read when the loop starts.
+            if (sig?.CallRange is { } callRange)
+            {
+                bool downto = System.Text.RegularExpressions.Regex.IsMatch(callRange, @"\bdownto\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                int line = _streamer.Previous?.SourceLine ?? 0;
+                _startExpr = ExpressionCompiler.Compile($"{sigName}'{(reverse ? "right" : "left")}", _variables, line);
+                _endExpr = ExpressionCompiler.Compile($"{sigName}'{(reverse ? "left" : "right")}", _variables, line);
+                IsAscending = reverse ? downto : !downto;
+                ExpectLoopKeyword();
+                Variable dynamicLoopVar = new(LoopVariableName, "0", Constants.DATATYPES.INTEGER);
+                _loopVar = dynamicLoopVar;
+                SyntetizeLoopBody([.. _variables, dynamicLoopVar]);
+                return;
+            }
+
             // Range-aware: honour the signal's declared range (to/downto +
             // bounds). Falls back to the conventional (size-1 downto 0) form
             // when no range was recorded — identical to the legacy behaviour.

@@ -118,9 +118,10 @@ public sealed class ValuePath
                     start += p.Start;
                     width = p.Width;
                     // An element continues with the element template; a bit or a
-                    // slice ends the path.
+                    // slice ends the path. An integer, enum or real element reads and writes
+                    // through its slot (G129).
+                    field = ix.Right is null ? FieldCodec.ElementSlot(shape) : null;
                     shape = ix.Right is null ? shape.ElementShape : null;
-                    field = null;
                     break;
                 case FieldStep f:
                     if (shape.Layout?.Field(f.Name) is not { } slot) return null;
