@@ -1924,92 +1924,72 @@ public class VariableSyntetizer : ISControl
     /// </remarks>
     private void SkipAliasDeclaration()
     {
-        int _iter = 0;
         int declLine = CurrentSourceLine;
-        ParseTrace.Log($"begin@{(_streamer.Current?.Line ?? 0) + 1}");
-        _streamer.MoveNext(); // consume 'alias'
-
+        _streamer.MoveNext(); // 'alias'
         string aliasName = _streamer.Current?.Value ?? string.Empty;
-        if (_streamer.Current?.Type == IDENTIFIERS)
-            _streamer.MoveNext();
+        if (_streamer.Current?.Type == IDENTIFIERS) _streamer.MoveNext();
 
-        int declaredSize = 0;
-        Constants.DATATYPES declaredType = Constants.DATATYPES.UNKNOWN;
-
-        // Optional subtype: `: std_logic_vector(7 downto 0)`
-        if (_streamer.Current?.Value == ":")
+        // `: subtype` (its range renumbers the indices) and `is target;`, as written.
+        var subtypeTokens = new List<string>();
+        var targetTokens = new List<string>();
+        var into = subtypeTokens;
+        if (_streamer.Current?.Value == ":") _streamer.MoveNext();
+        for (int depth = 0; _streamer.Current is { } t && !(depth == 0 && t.Value == ";"); _streamer.MoveNext())
         {
-            _streamer.MoveNext(); // ':'
-            if (_streamer.Current?.Type == KEYWORDS)
+            if (depth == 0 && t.Value.Equals("is", StringComparison.OrdinalIgnoreCase) && into == subtypeTokens) { into = targetTokens; continue; }
+            if (t.Value == "(") depth++;
+            else if (t.Value == ")") depth--;
+            into.Add(t.Value);
+        }
+        if (_streamer.Current?.Value == ";") _streamer.MoveNext();
+        if (string.IsNullOrEmpty(aliasName)) return;
+
+        // G138: an alias of an object (`alias hi : std_logic_vector(3 downto 0) is a(7 downto 4);`)
+        // names that object or that part of it; its references are rewritten to the target (ObjectAliases).
+        string[] path = targetTokens.Count > 0 ? targetTokens[0].Split('.') : [];   // `r.lo` is one token
+        string? targetBase = path.Length > 0 ? path[0] : null;
+        var scope = ElaborationScope();
+        var target = targetBase is null ? null
+            : scope.FirstOrDefault(v => v.Name.Equals(targetBase, StringComparison.OrdinalIgnoreCase) && v.AliasOf is null);
+        // A field of a record (`alias rlo is r.lo`): the field's shape.
+        Variable? shape = target;
+        foreach (var field in path.Skip(1))
+            shape = shape?.Layout?.Field(field)?.Shape;
+        if (target is not null && shape is not null)
+        {
+            var alias = new Variable { Name = aliasName, Type = shape.Type, Size = shape.Size, Value = target.Value, IsConstant = target.IsConstant };
+            alias.CopyShapeFrom(shape);
+            alias.AliasOf = string.Join(" ", targetTokens);
+            alias.AliasRange = RangeOf(subtypeTokens);
+            alias.AliasTargetRange = targetTokens.Count > 1 ? RangeOf(targetTokens[1..]) : target.HasDeclaredRange ? (target.LeftBound!.Value, target.RightBound!.Value, target.IsDownto) : null;
+            // The alias's own shape: the part it names, indexed as its subtype says (or as the target part).
+            if ((alias.AliasRange ?? alias.AliasTargetRange) is { } own && targetTokens.Count > 1)
             {
-                string typeText = _streamer.Current.Value.ToLower();
-                declaredType = typeText switch
-                {
-                    "std_logic"        => Constants.DATATYPES.STD_LOGIC,
-                    "std_logic_vector" => Constants.DATATYPES.STD_LOGIC_VECTOR,
-                    "bit"              => Constants.DATATYPES.BIT,
-                    "integer"          => Constants.DATATYPES.INTEGER,
-                    "boolean"          => Constants.DATATYPES.BOOLEAN,
-                    "natural"          => Constants.DATATYPES.NATURAL,
-                    _                  => Constants.DATATYPES.UNKNOWN
-                };
-                _streamer.MoveNext();
-                if (_streamer.Current?.Value == "(")
-                {
-                    declaredSize = ConsumeAndMeasureRange();
-                }
+                alias.SetDeclaredRange(own.Left, own.Right, own.Downto);
+                alias.Size = (Math.Abs(own.Left - own.Right) + 1) * Math.Max(1, target.ElementSize);
             }
+            Variables.Add(alias);
+            return;
         }
-
-        // 'is' <target>[(range)]
-        if (_streamer.Current?.Value?.ToLower() == "is")
+        // An alias of a subprogram, a type or a name Kmila does not see here: a placeholder, as before.
+        int finalSize = Math.Max(1, subtypeTokens.Count > 0 && RangeOf(subtypeTokens) is { } r ? Math.Abs(r.Left - r.Right) + 1 : 1);
+        Variables.Add(new Variable
         {
-            _streamer.MoveNext(); // 'is'
-            // Target identifier (skipped — we only need its slice for sizing).
-            if (_streamer.Current?.Type == IDENTIFIERS)
-                _streamer.MoveNext();
-            if (_streamer.Current?.Value == "(" && declaredSize == 0)
-            {
-                declaredSize = ConsumeAndMeasureRange();
-            }
-        }
+            Name = aliasName,
+            Type = finalSize > 1 ? Constants.DATATYPES.STD_LOGIC_VECTOR : Constants.DATATYPES.STD_LOGIC,
+            Size = finalSize,
+            Value = 0,
+        });
+        SkipDiagnosticLog.Instance.AddInfo("VHD-ALIAS-PLACEHOLDER", aliasName, line: declLine,
+            message: $"Alias '{aliasName}' of '{string.Join(" ", targetTokens)}': Kmila reads aliases of objects only; this one stands for a constant placeholder of {finalSize} bit(s)");
+    }
 
-        // Drain anything else up to the ';' (covers `alias x is X'high downto Y;`
-        // attribute forms we don't yet model).
-        while (_streamer.Current != null && _streamer.Current.Value != ";")
-        {
-            ParseTrace.Step(ref _iter, _streamer, _currentCt);
-            if (_streamer.Current.Value == "(") { ConsumeAndMeasureRange(); continue; }
-            _streamer.MoveNext();
-        }
-        if (_streamer.Current?.Value == ";")
-            _streamer.MoveNext();
-
-        if (!string.IsNullOrEmpty(aliasName))
-        {
-            // Choose the most informative type/size we recovered.
-            int finalSize = declaredSize > 0 ? declaredSize : 1;
-            var resolvedType = declaredType != Constants.DATATYPES.UNKNOWN
-                ? declaredType
-                : (finalSize > 1 ? Constants.DATATYPES.STD_LOGIC_VECTOR
-                                 : Constants.DATATYPES.STD_LOGIC);
-            Variables.Add(new Variable
-            {
-                Name  = aliasName,
-                Type  = resolvedType,
-                Size  = finalSize,
-                Value = 0
-            });
-            SkipDiagnosticLog.Instance.AddInfo(
-                "VHD-ALIAS-PLACEHOLDER",
-                aliasName,
-                line: declLine,
-                message:
-                $"Alias '{aliasName}' registered as a placeholder " +
-                $"(size={finalSize}). Read-as-target slice mapping is not yet " +
-                "wired into the netlist — references will resolve to a " +
-                "constant placeholder rather than the underlying signal slice.");
-        }
+    // The static range `(L to|downto R)` in <paramref name="tokens"/> (after a type mark or a name), or null.
+    private (int Left, int Right, bool Downto)? RangeOf(List<string> tokens)
+    {
+        int open = tokens.IndexOf("(");
+        if (open < 0 || tokens.LastIndexOf(")") is var close && close <= open) return null;
+        return FoldRange(tokens[(open + 1)..close]) is { } range ? (range.Left, range.Right, range.IsDownto) : null;
     }
 
     /// <summary>

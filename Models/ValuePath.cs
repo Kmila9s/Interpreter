@@ -57,6 +57,7 @@ public sealed class ValuePath
     /// </summary>
     public static ValuePath? Parse(string text, HashSet<Variable> scope)
     {
+        text = ObjectAliases.Rewrite(text, scope); // an alias of an object is its target (G138)
         text = MultiIndex.Rewrite(text, scope);   // m(i, j) of a matrix → m(i)(j) (G127)
         int pos = 0;
         string? name = Identifier(text, ref pos);

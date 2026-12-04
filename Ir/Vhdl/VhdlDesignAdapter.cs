@@ -86,7 +86,8 @@ public static class VhdlDesignAdapter
                 Scope = scope,
                 HasBody = false,
             };
-        var signals = arch.Signals.Select(s => Lower(s, s.IsConstant ? IrObjectKind.Constant : IrObjectKind.Signal)).ToList();
+        // An alias of an object is not an object of its own (G138): its references read and write the target.
+        var signals = arch.Signals.Where(s => s.AliasOf is null).Select(s => Lower(s, s.IsConstant ? IrObjectKind.Constant : IrObjectKind.Signal)).ToList();
 
         var store = new SignalStore(cells, ports, ports.Concat(signals));
         // Sensitivity lists name objects of the architecture scope (compared by name, as VHDL does).
@@ -96,8 +97,10 @@ public static class VhdlDesignAdapter
             [.. read.Select(v => byName.GetValueOrDefault(v)).OfType<IrSignal>().Distinct()];
 
         HashSet<Variable> objectCells = [.. store.Objects.Select(store.Cell)];
+        // The names a statement reads: the objects, and the aliases that stand for them (G138).
+        HashSet<Variable> readable = [.. objectCells, .. arch.Signals.Where(s => s.AliasOf is not null)];
         var processes = GenerateBlock.Flatten(arch.Tasks)
-            .Select(task => ProcessOf(task, objectCells, Named, Lower))
+            .Select(task => ProcessOf(task, readable, Named, Lower))
             .ToList();
         foreach (var process in processes) IrBind.Body(process.Body, scope);
         HashSet<Variable> visible = [.. objectCells, .. generics.Select(g => cells[g])];
@@ -152,7 +155,7 @@ public static class VhdlDesignAdapter
                         : p.IsEquivalent ? IrSensitivityKind.Implicit
                         : IrSensitivityKind.Explicit,
                     Sensitivity = waits ? [] : named(p.SensitiveList),
-                    Variables = [.. p.Variables.Select(v => lower(v, v.IsConstant ? IrObjectKind.Constant : IrObjectKind.Variable))],
+                    Variables = [.. p.Variables.Where(v => v.AliasOf is null).Select(v => lower(v, v.IsConstant ? IrObjectKind.Constant : IrObjectKind.Variable))],
                     // R1 under rule 26: a process with a list that also waits keeps the list as its final wait.
                     Body = waits && p.HasSensitivityList
                         ? [.. p.Statements, new IrWait(WaitForStatement.On(p.SensitiveList, p.SourceLine)) { SourceLine = p.SourceLine }]

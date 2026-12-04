@@ -193,7 +193,7 @@ public partial class Process : ISControl
                         "leaves it out of the sensitivity list", broken: true);
                 else
                 {
-                    SensitiveList.Add(variable);
+                    SensitiveList.Add(Models.ObjectAliases.Target(variable, SignalsPorts));   // an alias: its target (G138)
                 }
                 if (_streamer.Current?.Value == ",")
                     _streamer.MoveNext();

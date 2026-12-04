@@ -45,7 +45,7 @@ public static partial class ImplicitSensitivity
             {
                 if (m.Index > 0 && code[m.Index - 1] == '.') continue;   // a record field, not a name
                 if (scope.TryGetValue(new Variable { Name = m.Value }, out var signal) && !signal.IsConstant)
-                    yield return signal;
+                    yield return Models.ObjectAliases.Target(signal, scope);   // an alias is sensitive to its target (G138)
             }
         }
     }
