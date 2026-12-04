@@ -62,11 +62,27 @@ public static class PackageSubtypeScanner
     public static void ScanFile(string filePath)
     {
         if (!File.Exists(filePath)) return;
+        ScanText(File.ReadAllText(filePath), filePath);
+    }
 
+    /// <summary>
+    /// The declarations of <c>STD.STANDARD</c> Kmila does not build in (C9): the kinds and
+    /// statuses of <c>file_open</c>, visible everywhere like the rest of the package.
+    /// </summary>
+    public const string StandardDeclarations = """
+        package standard is
+          type file_open_kind is (read_mode, write_mode, append_mode);
+          type file_open_status is (open_ok, status_error, name_error, mode_error);
+        end package standard;
+        """;
+
+    /// <summary><see cref="ScanFile"/> of the text <paramref name="text"/> of <paramref name="filePath"/>.</summary>
+    public static void ScanText(string source, string filePath)
+    {
         // Strip line-comments (string-aware) -- they can hide inside package
         // bodies and confuse the greedy match. Line breaks are kept, so an
         // offset in this text is on the same line as in the file.
-        string src = VhdlText.StripLineComments(File.ReadAllText(filePath));
+        string src = VhdlText.StripLineComments(source);
 
         var registry = PackageRegistry.Instance;
 

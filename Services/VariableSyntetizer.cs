@@ -1201,8 +1201,8 @@ public class VariableSyntetizer : ISControl
 
     /// <summary>
     /// A file declaration: <c>file f : text open read_mode is "name";</c> (or the
-    /// VHDL-87 <c>is in "name"</c>). Read mode opens the file for <c>readline</c>;
-    /// writing to a file is not supported yet (an error, never a silent no-op).
+    /// VHDL-87 <c>is in "name"</c>): read mode opens the file for <c>readline</c>, write and
+    /// append modes for <c>writeline</c> (<see cref="TextioFiles"/>).
     /// </summary>
     private void ParseFileDeclaration()
     {
@@ -1219,14 +1219,14 @@ public class VariableSyntetizer : ISControl
         while (_streamer.Current is { } t && t.Value != ";") { words.Add(t); _streamer.MoveNext(); }
         if (_streamer.Current?.Value == ";") _streamer.MoveNext();
         string? path = words.FirstOrDefault(w => w.IsStringLiteral)?.Value.Trim('"');
-        bool writes = words.Any(w => w.Value.Equals("write_mode", StringComparison.OrdinalIgnoreCase) || w.Value.Equals("append_mode", StringComparison.OrdinalIgnoreCase)
-            || w.Value.Equals("out", StringComparison.OrdinalIgnoreCase));
-        if (writes)
-            throw new ParserException("files opened for writing are not supported yet (use writeline(output, …))", start);
+        // VHDL-93 modes, and the VHDL-87 `is in|out "name"` (C10: written files go outside the project).
+        var mode = words.Any(w => w.Value.Equals("append_mode", StringComparison.OrdinalIgnoreCase)) ? TextioFiles.Mode.Append
+            : words.Any(w => w.Value.Equals("write_mode", StringComparison.OrdinalIgnoreCase) || w.Value.Equals("out", StringComparison.OrdinalIgnoreCase)) ? TextioFiles.Mode.Write
+            : TextioFiles.Mode.Read;
         foreach (var name in names)
         {
             var file = new Variable(name, string.Empty, Constants.DATATYPES.UNKNOWN) { TypeMark = "text" };
-            if (path is not null) TextioFiles.OpenRead(file, path);
+            if (path is not null) TextioFiles.Declare(file, path, mode);
             Variables.Add(file);
         }
     }

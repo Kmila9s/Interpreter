@@ -45,6 +45,7 @@ public static class InitialValueSeeder
     {
         // Every run starts from the declared values, then the policy and the initials apply.
         design.Store.StartRun(design.Objects.Concat(design.Processes.SelectMany(p => p.Variables)));
+        Models.TextioFiles.StartRun();
         Apply(policy, ObjectsOf(design), new HashSet<Variable>(driven.Select(design.Store.Cell)));
         foreach (var (signal, value, part) in initials) design.Store.Write(signal, value, part, scheduler: null);
     }
