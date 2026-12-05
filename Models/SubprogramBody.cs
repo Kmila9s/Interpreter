@@ -151,6 +151,8 @@ public sealed class SubprogramBody
         body.LocalInitials = [.. locals.Select((local, i) => (local, i)).Where(l => l.local.CallInitial is not null)
             .Select(l => (l.i, Services.ExpressionCompiler.Compile(l.local.CallInitial!, scope, definition.Body.FirstOrDefault()?.SourceLine ?? 0, l.local)))];
         body.SlotArray = [.. formals, .. locals, .. body.Loops];
+        // Each slot reads its value in the current activation of this body (v3.2.5 D7).
+        for (int i = 0; i < body.SlotArray.Length; i++) (body.SlotArray[i].SlotOwner, body.SlotArray[i].SlotIndex) = (body, i);
         body.PerCallFormals = [.. formals.Select((f, i) => (f, i)).Where(x => x.f.FormalRangePerCall).Select(x => x.i)];
         return body;
     }

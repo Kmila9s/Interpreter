@@ -129,6 +129,7 @@ internal sealed class Executor
     public RunOutcome Run()
     {
         int saved = t_depth;
+        var current = Activation.Current;   // the activations this run enters are this process's; the caller's come back after
         foreach (var frame in _frames)
         {
             if (frame is CallFrame) t_depth++;
@@ -142,6 +143,7 @@ internal sealed class Executor
         finally
         {
             t_depth = saved;
+            Activation.Current = current;
             if (Scheduler is not null) Scheduler.CallSiteLine = null; // the next process reports its own lines
         }
     }
@@ -176,6 +178,7 @@ internal sealed class Executor
     /// <summary>Reads <paramref name="read"/> where the process waits (<paramref name="ended"/> when a function in it ended the run).</summary>
     private T InWait<T>(Func<T> read, T ended)
     {
+        var current = Activation.Current;
         try
         {
             Reinstate(); // a wait inside a procedure reads its formals: its calls' cells first
@@ -183,6 +186,7 @@ internal sealed class Executor
         }
         catch (FunctionEndedRun e) { Ended = e.End; return ended; }
         catch (SimulationRuntimeException e) when (!e.Located) { throw Locate(e); } // the wait may be in a body of another file
+        finally { Activation.Current = current; }
     }
 
     /// <summary>
@@ -194,6 +198,7 @@ internal sealed class Executor
     {
         var x = new Executor(scheduler: null, conditionTaken: null);
         int saved = t_depth;
+        var current = Activation.Current;
         try
         {
             x.PushCall(activation, line);
@@ -206,7 +211,7 @@ internal sealed class Executor
             return x._returned;
         }
         catch { x.Unwind(); throw; }
-        finally { t_depth = saved; }
+        finally { t_depth = saved; Activation.Current = current; }
     }
 
     /// <summary>

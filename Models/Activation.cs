@@ -19,7 +19,24 @@ public sealed class Activation
     private readonly Variable[] _cells;
     private readonly (int Formal, AssignmentTarget Target)[] _copyOut;
     private readonly (int Formal, Ir.IrExpr Actual)[] _refreshed;
-    private readonly IValueCell?[] _previous;
+    // The activation that was current when this one entered (its caller's, or an outer call of the same body).
+    private Activation? _outer;
+
+    // The activation whose cells this thread's slots resolve to now (v3.2.5 D7: replaces binding every slot).
+    [ThreadStatic] private static Activation? t_current;
+
+    /// <summary>The activation current on this thread (the executor saves and restores it around a run).</summary>
+    internal static Activation? Current { get => t_current; set => t_current = value; }
+
+    static Activation() => Variable.SlotResolver = Resolve;
+
+    // A slot's cell: in the innermost activation of its body, from the current one outward.
+    private static IValueCell? Resolve(Variable slot)
+    {
+        for (var a = t_current; a is not null; a = a._outer)
+            if (ReferenceEquals(a.Body, slot.SlotOwner)) return a._cells[slot.SlotIndex];
+        return null;
+    }
 
     /// <summary>The body this call runs.</summary>
     public SubprogramBody Body { get; }
@@ -36,7 +53,6 @@ public sealed class Activation
         Body = body;
         _slots = body.SlotArray;
         _cells = new Variable[_slots.Length];
-        _previous = new IValueCell?[_slots.Length];
         int at = 0;
         foreach (var cell in formalCells) _cells[at++] = cell;
         foreach (var local in body.Definition.LocalVariables) _cells[at++] = SubprogramBody.Writable(local);
@@ -60,11 +76,8 @@ public sealed class Activation
     /// </summary>
     public void Enter()
     {
-        for (int i = 0; i < _slots.Length; i++)
-        {
-            _previous[i] = _slots[i].BoundCell;
-            _slots[i].BindCell(_cells[i]);
-        }
+        _outer = t_current;
+        t_current = this;
         // The formals whose range each call gives: their slots take their cells' (the actual's) while the call runs.
         _formalShapes ??= new (int?, int?, bool, int, int)[Body.PerCallFormals.Length];
         for (int k = 0; k < Body.PerCallFormals.Length; k++)
@@ -141,7 +154,7 @@ public sealed class Activation
     {
         // The parts of signals first, read in the caller's scope (outer calls are already reinstated).
         foreach (var (formal, actual) in _refreshed) _cells[formal].Value = actual.Evaluate();
-        for (int i = 0; i < _slots.Length; i++) _slots[i].BindCell(_cells[i]);
+        t_current = this;
         foreach (int f in Body.PerCallFormals) Apply(_slots[f], Shape(_cells[f]));
         for (int i = 0; i < Body.LocalRanges.Length; i++)
         {
@@ -167,7 +180,7 @@ public sealed class Activation
     /// </summary>
     public void Unbind()
     {
-        for (int i = 0; i < _slots.Length; i++) _slots[i].BindCell(_previous[i]);
+        t_current = _outer;
         if (_shapes is not null)
             for (int i = 0; i < Body.LocalRanges.Length; i++)
                 Apply(_slots[Body.Formals.Count + Body.LocalRanges[i].Local], _shapes[i]);
