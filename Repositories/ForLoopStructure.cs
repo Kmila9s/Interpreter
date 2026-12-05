@@ -168,7 +168,7 @@ public class ForLoopStructure : ISControl
             // A local whose range is elaborated at each call: its bounds are read when the loop starts.
             if (sig?.CallRange is { } callRange)
             {
-                bool downto = System.Text.RegularExpressions.Regex.IsMatch(callRange, @"\bdownto\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                bool downto = DowntoOf(callRange);
                 int line = _streamer.Previous?.SourceLine ?? 0;
                 _startExpr = ExpressionCompiler.Compile($"{sigName}'{(reverse ? "right" : "left")}", _variables, line);
                 _endExpr = ExpressionCompiler.Compile($"{sigName}'{(reverse ? "left" : "right")}", _variables, line);
@@ -311,4 +311,21 @@ public class ForLoopStructure : ISControl
     private void SyntetizeLoopBody(HashSet<Variable> loopVariables) =>
         (_reader ?? new SequentialStatementReader(_streamer, _variables))
             .WithScope(loopVariables).InLoop(LoopLabel).ReadUntil(Tasks, "end");
+
+    /// <summary>
+    /// The direction of a per-call range as written: <c>downto</c>, or — for a range copied from another object
+    /// (<c>copy : uf (arg'range)</c>, C24b) — that object's (a formal has its actual's when the body is compiled).
+    /// </summary>
+    private bool DowntoOf(string callRange, int depth = 0)
+    {
+        if (Models.RangeAttribute.Match(callRange) is { } copied && depth < 8)
+        {
+            string name = copied.Left[..copied.Left.IndexOf('\'')];
+            bool reverse = copied.Ascending.StartsWith("not ", StringComparison.Ordinal);
+            var source = _variables.FirstOrDefault(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            bool downto = source is { CallRange: { } inner } ? DowntoOf(inner, depth + 1) : source is not { HasDeclaredRange: true } || source.IsDownto;
+            return reverse ? !downto : downto;
+        }
+        return System.Text.RegularExpressions.Regex.IsMatch(callRange, @"\bdownto\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
 }

@@ -81,7 +81,26 @@ public sealed class SkipDiagnosticLog
 
     /// <summary>Records a single diagnostic.</summary>
     public void Add(SkipSeverity severity, string code, string subject, string message, int line = 0, string? file = null)
-        => _entries.Add(new SkipDiagnostic(severity, code, subject, message, line, file));
+        => _entries.Add(new SkipDiagnostic(severity, code, subject, message, line, file ?? t_file));
+
+    // The file of the text being read when it is not the design's (a subprogram body of a package in another file).
+    [ThreadStatic] private static string? t_file;
+
+    /// <summary>
+    /// While the returned scope lasts, a notice without a file is placed in <paramref name="file"/>: the body of a
+    /// subprogram of another file (an IEEE package read verbatim, C24b) reports its own lines in its own file.
+    /// </summary>
+    public static IDisposable InFile(string? file)
+    {
+        string? previous = t_file;
+        t_file = file ?? previous;
+        return new FileScope(previous);
+    }
+
+    private sealed class FileScope(string? previous) : IDisposable
+    {
+        public void Dispose() => t_file = previous;
+    }
 
     /// <summary>Convenience for the very common Info severity.</summary>
     public void AddInfo(string code, string subject, string message, int line = 0, string? file = null)

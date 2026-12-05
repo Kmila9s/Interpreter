@@ -452,9 +452,11 @@ public class VariableSyntetizer : ISControl
                 var prevShape = _currentShape;
                 _currentShape = ShapeOf(subtype);
 
-                int initStart = _streamer.Position;
-                value = subtype.TypeName == PhysicalTime.TypeMark ? ParseTimeInitializer() : ParseInitializationValue();
-                callInitial = CallInitialOf(initStart, _currentShape);
+                // A subprogram local whose value reads names is computed at each call, never when it is read
+                // (it may call a function whose locals do the same: math_real, fixed_pkg; C24b).
+                callInitial = CallInitialOf(_streamer.Position, _currentShape);
+                value = callInitial is not null ? new object()
+                    : subtype.TypeName == PhysicalTime.TypeMark ? ParseTimeInitializer() : ParseInitializationValue();
 
                 _currentShape = prevShape;
             }
@@ -1274,7 +1276,7 @@ public class VariableSyntetizer : ISControl
     /// </summary>
     private (Constants.DATATYPES Type, string Name, TypeDefinition? Custom) PeekTypeMark()
     {
-        string name = _streamer.Current?.Value?.ToLower() ?? string.Empty;
+        string name = Variable.CanonicalMark(_streamer.Current?.Value ?? string.Empty);
         var type = Variable.GetDatatype(name);
         TypeDefinition? custom = type != Constants.DATATYPES.UNKNOWN ? null
             : _typeRegistry?.Get(name) ?? ParsedTypes.Get(name) ?? PackageSubtypeScanner.LookupGlobally(name);
@@ -1413,9 +1415,11 @@ public class VariableSyntetizer : ISControl
             // For custom types, use base type if available (for arrays/subtypes)
             if (customTypeDef.Kind == TypeKind.Array)
             {
-                dataType = customTypeDef.BaseType != Constants.DATATYPES.UNKNOWN
-                    ? customTypeDef.BaseType
-                    : Constants.DATATYPES.STD_LOGIC_VECTOR;
+                // An array of std_logic/bit elements of the design (ufixed, sfixed: C24b) is a vector, not its element.
+                dataType = customTypeDef.BaseType is Constants.DATATYPES.UNKNOWN
+                    || customTypeDef is { ElementSize: <= 1, BaseType: Constants.DATATYPES.STD_LOGIC or Constants.DATATYPES.BIT }
+                    ? Constants.DATATYPES.STD_LOGIC_VECTOR
+                    : customTypeDef.BaseType;
             }
             else if (customTypeDef.Kind == TypeKind.Enumeration)
             {
@@ -1931,8 +1935,9 @@ public class VariableSyntetizer : ISControl
     /// </summary>
     private bool PeekRegisteredSubtypeBase()
     {
-        // `subtype NAME is BASE …`: the base mark three tokens on.
-        var name = _streamer.Slice(_streamer.Position + 3, _streamer.Position + 4) is [var mark] ? mark.Value.ToLowerInvariant() : string.Empty;
+        // `subtype NAME is BASE …`: the base mark three tokens on (six after a resolution `(resolved)`).
+        int at = _streamer.Slice(_streamer.Position + 3, _streamer.Position + 4) is [{ Value: "(" }] ? 6 : 3;
+        var name = _streamer.Slice(_streamer.Position + at, _streamer.Position + at + 1) is [var mark] ? mark.Value.ToLowerInvariant() : string.Empty;
         if (name == "real") return true;
         return (_typeRegistry?.Get(name) ?? ParsedTypes.Get(name) ?? PackageSubtypeScanner.LookupGlobally(name)) is
             { Kind: TypeKind.Array } or { Kind: TypeKind.Subtype, BaseTypeName: "real" };
@@ -1954,8 +1959,21 @@ public class VariableSyntetizer : ISControl
     /// array type, constrained by the subtype's range when it has one, under the subtype's name; null for another base.
     /// The stream is left after the constraint.
     /// </summary>
+    /// <summary>
+    /// Steps over the resolution indication of a subtype (<c>(resolved)</c> of <c>subtype ufixed is (resolved)
+    /// UNRESOLVED_ufixed</c>, or a function name before the mark): the values are resolved as std_logic's are.
+    /// </summary>
+    private void SkipResolutionIndication()
+    {
+        if (_streamer.Current?.Value == "(" && _streamer.Slice(_streamer.Position + 2, _streamer.Position + 3) is [{ Value: ")" }])
+            for (int i = 0; i < 3; i++) _streamer.MoveNext();
+        else if (_streamer.Current?.Type == IDENTIFIERS && _streamer.Peek() is { Type: IDENTIFIERS } && PeekTypeMark().Custom is null)
+            _streamer.MoveNext();
+    }
+
     private TypeDefinition? ArraySubtype(string subtypeName)
     {
+        SkipResolutionIndication();
         if (PeekTypeMark() is not { Custom: { Kind: TypeKind.Array } baseType }) return null;
         _streamer.MoveNext(); // the type mark
         if (_streamer.Current?.Value != "(") return baseType.Renamed(subtypeName);
@@ -2434,6 +2452,11 @@ public class VariableSyntetizer : ISControl
             }
             else
             {
+                // An array of std_logic/bit of the design (`arg : uf`, ufixed: C24b) is a vector formal: it takes its
+                // actual's range when unconstrained; its type name stays for overloads.
+                if (dataType == Constants.DATATYPES.UNKNOWN && PeekTypeMark() is { Custom: { Kind: TypeKind.Array, ElementSize: <= 1,
+                        BaseType: Constants.DATATYPES.STD_LOGIC or Constants.DATATYPES.BIT } })
+                    dataType = Constants.DATATYPES.STD_LOGIC_VECTOR;
                 _streamer.MoveNext();
                 // The index constraint, folded like any other range (`W-1 downto 0`); none
                 // written means an unconstrained formal that takes its actual's shape.
@@ -2466,7 +2489,7 @@ public class VariableSyntetizer : ISControl
                     Name = n,
                     Type = dataType,
                     CustomTypeName = customTypeName,
-                    TypeMark = typeTok.ToLowerInvariant(),
+                    TypeMark = Variable.CanonicalMark(typeTok),
                     Mode = mode,
                     Size = size,
                     Range = range,

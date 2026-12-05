@@ -63,7 +63,7 @@ public static partial class StandardFunctions
     public static DATATYPES ResultType(string functionName, IReadOnlyList<object> args) => functionName.ToLowerInvariant() switch
     {
         "rising_edge" or "falling_edge" or "is_x" or "std_match" or "endfile" => DATATYPES.BOOLEAN,
-        "to_integer" or "conv_integer" or "clog2" or "integer" or "natural" or "positive" or "real" => DATATYPES.INTEGER,
+        "to_integer" or "conv_integer" or "clog2" or "integer" or "natural" or "positive" or "real" or "minimum" or "maximum" => DATATYPES.INTEGER,
         "to_x01" or "to_x01z" or "to_ux01" when args.Count > 0 && args[0] is Variable { Type: DATATYPES.STD_LOGIC } => DATATYPES.STD_LOGIC,
         "to_stdulogic" => DATATYPES.STD_LOGIC,
         "to_bit" => DATATYPES.BIT,
@@ -100,9 +100,10 @@ public static partial class StandardFunctions
         "to_slv" or "to_suv" => "std_logic_vector",
         "to_bv" => "bit_vector",
         "real" => "real",
-        "unsigned" or "to_unsigned" or "conv_unsigned" => "unsigned",
-        "signed" or "to_signed" or "conv_signed" => "signed",
-        "std_logic_vector" or "conv_std_logic_vector" or "to_stdlogicvector" or "ext" or "sxt" => "std_logic_vector",
+        "minimum" or "maximum" when args.Count >= 2 && (IsRealArgument(args[0]) || IsRealArgument(args[1])) => "real",
+        "unsigned" or "unresolved_unsigned" or "u_unsigned" or "to_unsigned" or "conv_unsigned" => "unsigned",
+        "signed" or "unresolved_signed" or "u_signed" or "to_signed" or "conv_signed" => "signed",
+        "std_logic_vector" or "std_ulogic_vector" or "conv_std_logic_vector" or "to_stdlogicvector" or "ext" or "sxt" => "std_logic_vector",
         "resize" or "shift_left" or "shift_right" or "rotate_left" or "rotate_right" or "shl" or "shr"
             when args.Count > 0 && args[0] is Variable v => v.TypeMark,
         _ => null,
@@ -136,7 +137,19 @@ public static partial class StandardFunctions
         "shl", "shr", "ext", "sxt", "conv_unsigned", "conv_signed", "endfile",
         // v3.2.5 E: numeric type conversions and math_real, on the values they read while simulating.
         "integer", "natural", "positive", "real", "floor", "ceil", "round", "sqrt",
+        // VHDL-2008 std.standard: the predefined minimum and maximum of two scalars (fixed_pkg's mins, C24b).
+        "minimum", "maximum",
     };
+
+    /// <summary>
+    /// <c>minimum</c>/<c>maximum</c> of two numbers (VHDL-2008, LRM 9.2.9 predefined for scalar types): an integer when
+    /// both are, a real otherwise. The single implementation both call paths use.
+    /// </summary>
+    internal static object MinMax(string functionName, double a, bool aReal, double b, bool bReal)
+    {
+        double r = functionName.Equals("minimum", StringComparison.OrdinalIgnoreCase) ? Math.Min(a, b) : Math.Max(a, b);
+        return aReal || bReal ? r : (object)(int)r;
+    }
 
     /// <summary>
     /// The function an IEEE alias computes (C24a): <c>numeric_std_unsigned.to_slv</c>/<c>to_suv</c> and
@@ -146,6 +159,11 @@ public static partial class StandardFunctions
     public static string Canonical(string functionName) => functionName.ToLowerInvariant() switch
     {
         "to_slv" or "to_suv" or "to_bv" => "to_unsigned",
+        // VHDL-2008: std_logic_vector is a subtype of std_ulogic_vector, the same conversion (fixed_pkg, C24b).
+        "std_ulogic_vector" => "std_logic_vector",
+        // numeric_std 2008: the unresolved names of its types (fixed_pkg's to_ufixed of an UNRESOLVED_UNSIGNED).
+        "unresolved_unsigned" or "u_unsigned" => "unsigned",
+        "unresolved_signed" or "u_signed" => "signed",
         var name => name,
     };
 
@@ -158,6 +176,12 @@ public static partial class StandardFunctions
         // GHDL — exactly GHDL's values (its sqrt(2.0) is 1.414213562373095, not the nearest double).
         if (PackageRegistry.Instance.Overloads(name).Any(f => f is { HasBody: true, SourceFile: { } file } && file.StartsWith("ieee/", StringComparison.Ordinal)))
             return false;
+        return IsNative(name);
+    }
+
+    /// <summary>True when Kmila implements <paramref name="name"/> itself (whatever the design or a verbatim package declares).</summary>
+    public static bool IsNative(string name)
+    {
         return name.ToLower() switch
         {
             "rising_edge" => true,
@@ -178,7 +202,8 @@ public static partial class StandardFunctions
             "rotate_right" => true,
             "conv_std_logic_vector" => true,
             "conv_integer" => true,
-            "std_logic_vector" => true,
+            "std_logic_vector" or "std_ulogic_vector" => true,
+            "unresolved_unsigned" or "u_unsigned" or "unresolved_signed" or "u_signed" => true,
             "clog2" => true,
             var other => LiveFunctions.Contains(other)
         };
@@ -332,6 +357,13 @@ public static partial class StandardFunctions
             case "real":
                 return arguments.Length >= 1 ? GetDoubleValue(arguments[0], variables) : 0.0;
 
+            case "minimum":
+            case "maximum":
+                return arguments.Length >= 2
+                    ? MinMax(functionName, GetDoubleValue(arguments[0], variables), IsRealArgument(arguments[0]),
+                        GetDoubleValue(arguments[1], variables), IsRealArgument(arguments[1])).ToString()!
+                    : "0";
+
             case "sqrt":
                 if (arguments.Length >= 1)
                 {
@@ -471,6 +503,11 @@ public static partial class StandardFunctions
         return r is >= int.MinValue and <= int.MaxValue ? (int)r
             : throw new SimulationRuntimeException($"integer({x.ToString(System.Globalization.CultureInfo.InvariantCulture)}) is outside the integer range {int.MinValue} to {int.MaxValue} (overflow)");
     }
+
+    // A real argument (a real object, or a real literal), for minimum/maximum's result type.
+    private static bool IsRealArgument(object arg) =>
+        arg is double || arg is Variable { TypeMark: "real" } || arg is Variable { Value: double }
+        || arg is Variable { Value: string t } && Operator.IsRealText(t);
 
     private static double GetDoubleValue(object arg, HashSet<Variable> variables)
     {

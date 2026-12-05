@@ -1144,6 +1144,7 @@ internal sealed class ExpressionCompiler
     /// </remarks>
     private (bool success, object item) ParseUserDefinedFunctionCall(string functionName)
     {
+        int nameAt = _currentSyntetizeIndex;
         // Skip the function name (already processed), move to "("
         _currentSyntetizeIndex++;
 
@@ -1186,6 +1187,15 @@ internal sealed class ExpressionCompiler
         // wrapper that re-evaluates on every Operation.Execute. Falls back
         // to the legacy "0" stub Variable when the function is unknown or
         // has no body (keeps black-box / IEEE stubs working as before).
+        // A predefined function no declared body takes these arguments for (`Is_X` of a std_ulogic_vector in
+        // fixed_pkg, whose Is_X are for ufixed and sfixed; C24b): the predefined one.
+        if (StandardFunctions.IsNative(functionName) && !OverloadResolution.AnyAccepts(functionName, argExpressions, Variables, SourceLine))
+        {
+            _currentSyntetizeIndex = nameAt;
+            var standard = ParseFunctionCall(functionName);
+            return (standard.success, standard.result);
+        }
+
         FunctionDefinition? def = null;
         try
         {
@@ -1198,7 +1208,8 @@ internal sealed class ExpressionCompiler
                     def.ReturnType,
                     def.ReturnTypeSize,
                     Variables,
-                    SourceLine);
+                    SourceLine,
+                    _shape);
                 return (true, deferred);
             }
         }
@@ -1395,6 +1406,8 @@ internal sealed class ExpressionCompiler
         if (groups.Count == 1)
         {
             var (open, end) = groups[0];
+            // `x(y'range)`: a slice whose bounds are y's (C24b), read through the path.
+            if (Models.RangeAttribute.Match(string.Join(" ", _data[(open + 1)..end])) is not null) computedSlice = true;
             for (int k = open + 1, depth = 0; k < end; k++)
             {
                 string t = _data[k];

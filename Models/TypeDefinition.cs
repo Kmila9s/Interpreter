@@ -170,14 +170,23 @@ public class TypeDefinition
     public TypeDefinition Renamed(string name)
     {
         var renamed = (TypeDefinition)MemberwiseClone();
+        renamed.RootName = RootName ?? Name;
         renamed.Name = name;
         return renamed;
     }
 
+    /// <summary>
+    /// The type a subtype comes from (<c>ufixed</c> and <c>sfixed</c> are subtypes of <c>UNRESOLVED_ufixed</c> and
+    /// <c>UNRESOLVED_sfixed</c>): two subtypes of one type are one type for an overload (C24b); null for a type.
+    /// </summary>
+    public string? RootName { get; set; }
+
     public TypeDefinition Constrain(int left, int right, bool isDownto)
     {
         var constrained = (TypeDefinition)MemberwiseClone();
-        constrained.ArrayBounds = (Math.Min(left, right), Math.Max(left, right));
+        // A null range (`0 downto 1`, `1 to 0`; fixed_pkg's NAUF) has no elements.
+        bool empty = isDownto ? left < right : left > right;
+        constrained.ArrayBounds = empty ? (0, -1) : (Math.Min(left, right), Math.Max(left, right));
         constrained.IsDownto = isDownto;
         constrained.IsUnconstrained = false;
         return constrained;
@@ -196,6 +205,10 @@ public class TypeDefinition
         return Kind switch
         {
             TypeKind.Enumeration => EnumValues.Count > 0 ? EnumValues[0] : "UNKNOWN",
+            // Unconstrained over the whole of `integer range <>` (fixed_pkg's ufixed, C24b): no value until an object
+            // of it is constrained (its range, or its initial value, gives it one).
+            // A null range (`0 downto 1`) has none either.
+            TypeKind.Array when ArrayLength <= 0 || TotalSize < 0 => string.Empty,
             // A two-dimensional array (G127): each row its elements' defaults.
             TypeKind.Array when ElementShape is { ElementSize: > 1 } row && FieldCodec.ElementSlot(row) is { } rowSlot =>
                 string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(rowSlot), row.ArrayLength * ArrayLength)),

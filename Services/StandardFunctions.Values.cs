@@ -73,7 +73,7 @@ public static partial class StandardFunctions
     private static DATATYPES ResultTypeOf(string functionName, ReadOnlySpan<Arg> args) => functionName.ToLowerInvariant() switch
     {
         "rising_edge" or "falling_edge" or "is_x" or "std_match" or "endfile" => DATATYPES.BOOLEAN,
-        "to_integer" or "conv_integer" or "clog2" or "integer" or "natural" or "positive" or "real" => DATATYPES.INTEGER,
+        "to_integer" or "conv_integer" or "clog2" or "integer" or "natural" or "positive" or "real" or "minimum" or "maximum" => DATATYPES.INTEGER,
         "to_x01" or "to_x01z" or "to_ux01" when args.Length > 0 && args[0].IsVariable && args[0].Form!.Type == DATATYPES.STD_LOGIC => DATATYPES.STD_LOGIC,
         "to_stdulogic" => DATATYPES.STD_LOGIC,
         "to_bit" => DATATYPES.BIT,
@@ -85,9 +85,10 @@ public static partial class StandardFunctions
         "to_slv" or "to_suv" => "std_logic_vector",
         "to_bv" => "bit_vector",
         "real" => "real",
-        "unsigned" or "to_unsigned" or "conv_unsigned" => "unsigned",
-        "signed" or "to_signed" or "conv_signed" => "signed",
-        "std_logic_vector" or "conv_std_logic_vector" or "to_stdlogicvector" or "ext" or "sxt" => "std_logic_vector",
+        "minimum" or "maximum" when args.Length >= 2 && (IsRealArg(args[0]) || IsRealArg(args[1])) => "real",
+        "unsigned" or "unresolved_unsigned" or "u_unsigned" or "to_unsigned" or "conv_unsigned" => "unsigned",
+        "signed" or "unresolved_signed" or "u_signed" or "to_signed" or "conv_signed" => "signed",
+        "std_logic_vector" or "std_ulogic_vector" or "conv_std_logic_vector" or "to_stdlogicvector" or "ext" or "sxt" => "std_logic_vector",
         "resize" or "shift_left" or "shift_right" or "rotate_left" or "rotate_right" or "shl" or "shr"
             when args.Length > 0 && args[0].IsVariable => args[0].Form!.TypeMark,
         _ => null,
@@ -158,6 +159,9 @@ public static partial class StandardFunctions
                         functionName.Equals("sxt", StringComparison.OrdinalIgnoreCase) ? Signedness.Signed : Signedness.Unsigned)
                     : "";
 
+            case "minimum":
+            case "maximum":
+                return args.Length >= 2 ? MinMax(functionName, DoubleOf(args[0]), IsRealArg(args[0]), DoubleOf(args[1]), IsRealArg(args[1])) : 0;
             case "floor":
                 return args.Length >= 1 ? ((long)Math.Floor(DoubleOf(args[0]))).ToString(CultureInfo.CurrentCulture) : "0";
             case "ceil":
@@ -268,6 +272,9 @@ public static partial class StandardFunctions
             return LogicVector.ToInt32(bits);
         return Operator.TryInteger(v, out var n) ? LogicVector.ToInt32(n) : 0;
     }
+
+    // A real argument (its form's mark, or real text), for minimum/maximum's result type.
+    private static bool IsRealArg(Arg a) => a.Form?.TypeMark == "real" || Operator.IsRealText(Str(a));
 
     // GetDoubleValue: the text as a real number, else the integer reading.
     private static double DoubleOf(Arg a) =>

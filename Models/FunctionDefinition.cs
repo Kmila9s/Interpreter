@@ -113,7 +113,9 @@ public class FunctionDefinition
     {
         // A type of the design by its name (`COMPLEX`, `COMPLEX_POLAR`: C24b) — two overloads on two records are two
         // functions, not one declared twice.
-        var paramTypes = string.Join(", ", Parameters.Select(p => p.CustomTypeName ?? p.Type.ToString()));
+        // numeric_std's unsigned and signed are two types (to_fixed of each, in fixed_pkg).
+        var paramTypes = string.Join(", ", Parameters.Select(p => p.CustomTypeName
+            ?? (p.TypeMark is "unsigned" or "signed" ? p.TypeMark.ToUpperInvariant() : p.Type.ToString())));
         return $"{Name}({paramTypes}) : {CustomReturnTypeName ?? ReturnType.ToString()}";
     }
 

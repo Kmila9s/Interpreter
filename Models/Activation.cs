@@ -65,17 +65,30 @@ public sealed class Activation
             _slots[i].BindCell(_cells[i]);
         }
         _shapes ??= new (int, int, bool, int, int)[Body.LocalRanges.Length];
-        for (int i = 0; i < Body.LocalRanges.Length; i++)
+        // In declaration order (LRM 14.4.2): a local's range may read a constant declared before it
+        // (`constant left_index : integer := arg'high;` then `variable r : ufixed(left_index downto …)`).
+        int range = 0, initial = 0;
+        while (range < Body.LocalRanges.Length || initial < Body.LocalInitials.Length)
         {
-            var (local, left, right, downto) = Body.LocalRanges[i];
-            int at = Body.Formals.Count + local;
-            Elaborate(_cells[at], Bound(left), Bound(right), downto);
-            _slotShapes[i] = Shape(_slots[at]);
-            Apply(_slots[at], Shape(_cells[at]));
+            bool rangeNext = initial >= Body.LocalInitials.Length
+                || range < Body.LocalRanges.Length && Body.LocalRanges[range].Local <= Body.LocalInitials[initial].Local;
+            if (rangeNext)
+            {
+                var (local, left, right, downto, ascending) = Body.LocalRanges[range];
+                int at = Body.Formals.Count + local;
+                Elaborate(_cells[at], Bound(left), Bound(right), ascending is null ? downto : !Truth.Of(ascending.Evaluate()));
+                _slotShapes[range] = Shape(_slots[at]);
+                Apply(_slots[at], Shape(_cells[at]));
+                range++;
+            }
+            else
+            {
+                var (local, value) = Body.LocalInitials[initial++];
+                var cell = _cells[Body.Formals.Count + local];
+                // `(others => '0')` of a local sized at this call: filled to its width now.
+                cell.Value = HdlLiteral.ExpandOthers(value.Evaluate(), cell.Size);
+            }
         }
-        // The initial values that read the parameters (or earlier locals), in declaration order.
-        foreach (var (local, value) in Body.LocalInitials)
-            _cells[Body.Formals.Count + local].Value = value.Evaluate();
     }
 
     // The range a local has in this call (also its slot's while the call runs, since the body's
@@ -106,8 +119,9 @@ public sealed class Activation
         if (cell.ElementSize > 1) cell.ArrayLength = count;
         string value = FieldCodec.ElementSlot(cell) is { } slot ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(slot), count))
             : new string(cell.TypeMark is "bit_vector" or "boolean_vector" ? '0' : 'U', count * unit);
-        cell.Size = count * unit;
+        // The value first: the size setter shrinks an object whose value is still the one-character "U" to 1.
         cell.Value = value;
+        cell.Size = count * unit;
     }
 
     /// <summary>Resumes the call after a <c>wait</c>: the slots forward to its cells again.</summary>

@@ -75,7 +75,10 @@ public sealed class ValuePath
             {
                 int close = VhdlText.MatchingParen(text, pos);
                 if (close < 0) return null;
-                var (left, right, _) = AssignmentTarget.SplitRange(text[(pos + 1)..close]);
+                // `x(y'range)`: the slice between y's bounds (C24b); a reversed range is the same elements.
+                var (left, right, _) = RangeAttribute.Match(text[(pos + 1)..close]) is { } copied
+                    ? (copied.Left, (string?)copied.Right, false)
+                    : AssignmentTarget.SplitRange(text[(pos + 1)..close]);
                 steps.Add(new IndexStep(IndexValue.Parse(left, scope),
                     right == null ? null : IndexValue.Parse(right, scope)));
                 pos = close + 1;

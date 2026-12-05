@@ -38,7 +38,12 @@ public sealed class SubprogramBody
     /// the local's index and its bounds, compiled once against the body's slots and evaluated when
     /// each call starts (<see cref="Activation.Enter"/>).
     /// </summary>
-    internal (int Local, Ir.IrExpr Left, Ir.IrExpr Right, bool Downto)[] LocalRanges { get; private set; } = [];
+    /// <summary>
+    /// The locals whose range is written with the parameters (<see cref="Variable.CallRange"/>), compiled once: its
+    /// bounds, and its direction — fixed, or read at the call (<c>Ascending</c>) for a range copied from another
+    /// object (<c>variable r : t (arg'range)</c>, C24b).
+    /// </summary>
+    internal (int Local, Ir.IrExpr Left, Ir.IrExpr Right, bool Downto, Ir.IrExpr? Ascending)[] LocalRanges { get; private set; } = [];
 
     /// <summary>The locals whose initial value reads objects (<see cref="Variable.CallInitial"/>), in declaration order, compiled once.</summary>
     internal (int Local, Ir.IrExpr Value)[] LocalInitials { get; private set; } = [];
@@ -111,6 +116,7 @@ public sealed class SubprogramBody
         Action<SubprogramBody> register, Action unregister)
     {
         Parser.Services.ParseProfile.RecordCompile();
+        using var inFile = Services.SkipDiagnosticLog.InFile(definition.SourceFile);   // its notices cite its own file
         var locals = definition.LocalVariables.Select(Writable).ToArray();
         var body = new SubprogramBody(definition, formals, locals);
         register(body);
@@ -147,7 +153,7 @@ public sealed class SubprogramBody
         body.Loops = [.. Ir.IrWalk.Descendants(body.Statements).OfType<Ir.IrLoop>().Select(l => l.Range?.LoopVar).OfType<Variable>()];
         body.LocalRanges = [.. locals.Select((local, i) => (local, i)).Where(l => l.local.CallRange is not null)
             .Select(l => CompileRange(l.i, l.local.CallRange!, scope, definition))
-            .OfType<(int, Ir.IrExpr, Ir.IrExpr, bool)>()];
+            .OfType<(int, Ir.IrExpr, Ir.IrExpr, bool, Ir.IrExpr?)>()];
         body.LocalInitials = [.. locals.Select((local, i) => (local, i)).Where(l => l.local.CallInitial is not null)
             .Select(l => (l.i, Services.ExpressionCompiler.Compile(l.local.CallInitial!, scope, definition.Body.FirstOrDefault()?.SourceLine ?? 0, l.local)))];
         body.SlotArray = [.. formals, .. locals, .. body.Loops];
@@ -186,8 +192,13 @@ public sealed class SubprogramBody
 
     /// <summary>A writable per-call copy of a declared local (its shape and initial value).</summary>
     // `0 to n - 1` → its bounds compiled against the body's slots; null when it has no direction (kept as declared).
-    private static (int, Ir.IrExpr, Ir.IrExpr, bool)? CompileRange(int local, string range, HashSet<Variable> scope, FunctionDefinition definition)
+    private static (int, Ir.IrExpr, Ir.IrExpr, bool, Ir.IrExpr?)? CompileRange(int local, string range, HashSet<Variable> scope, FunctionDefinition definition)
     {
+        int line = definition.Body.FirstOrDefault()?.SourceLine ?? 0;
+        // The range of another object (`arg'range`, `arg'reverse_range`): its bounds and direction at the call.
+        if (Models.RangeAttribute.Match(range) is { } copied)
+            return (local, ExpressionCompiler.Compile(copied.Left, scope, line), ExpressionCompiler.Compile(copied.Right, scope, line), true,
+                ExpressionCompiler.Compile(copied.Ascending, scope, line));
         var tokens = range.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         int depth = 0, dir = -1;
         for (int i = 0; i < tokens.Length && dir < 0; i++)
@@ -197,10 +208,9 @@ public sealed class SubprogramBody
             else if (depth == 0 && tokens[i].ToLowerInvariant() is "to" or "downto") dir = i;
         }
         if (dir <= 0 || dir == tokens.Length - 1) return null;
-        int line = definition.Body.FirstOrDefault()?.SourceLine ?? 0;
         return (local, ExpressionCompiler.Compile(string.Join(' ', tokens[..dir]), scope, line),
             ExpressionCompiler.Compile(string.Join(' ', tokens[(dir + 1)..]), scope, line),
-            tokens[dir].Equals("downto", StringComparison.OrdinalIgnoreCase));
+            tokens[dir].Equals("downto", StringComparison.OrdinalIgnoreCase), null);
     }
 
     internal static Variable Writable(Variable declared)

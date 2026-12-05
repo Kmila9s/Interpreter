@@ -66,13 +66,15 @@ public class DeferredUserFunction
     /// <param name="returnTypeSize">The return-type bit width for vector returns; zero for scalars.</param>
     /// <param name="variables">The live scope the argument expressions resolve against.</param>
     /// <param name="line">The 1-based source line of the expression with the call (0 = unknown).</param>
+    /// <param name="expected">The type the call's value goes to, for overloads that differ only in their result; null when unknown.</param>
     public DeferredUserFunction(
         string functionName,
         IReadOnlyList<string> argExpressions,
         DATATYPES returnType,
         int returnTypeSize,
         HashSet<Variable> variables,
-        int line = 0)
+        int line = 0,
+        Variable? expected = null)
     {
         FunctionName = functionName;
         _line = line;
@@ -82,7 +84,7 @@ public class DeferredUserFunction
         Variables = variables;
         _resultName = $"UserFunction-{functionName}";
         _resultArith = PackageRegistry.Instance.ArithmeticFor(_resultName);
-        _definition = Services.OverloadResolution.Resolve(functionName, argExpressions, variables, line);
+        _definition = Services.OverloadResolution.Resolve(functionName, argExpressions, variables, line, expected);
         if (_definition is not null && !ReferenceEquals(_definition, PackageRegistry.Instance.GetFunction(functionName)))
         {
             // Another overload than the last declared (G110): its own return type and width.
@@ -234,9 +236,10 @@ public class DeferredUserFunction
             for (int i = 0; i < _args.Length; i++)
             {
                 if (_args[i] is not { } arg) continue;
-                // A fresh result per call, as a stand-alone expression yields it: an unconstrained
-                // formal takes its shape from it (G101).
-                actuals[i] = new Variable("ConditionResult", "false", DATATYPES.BOOLEAN) { PortType = PortType.OUT, Value = arg.Evaluate() };
+                // The result as a stand-alone expression yields it, with its range: an unconstrained formal takes
+                // its shape from it (G101; `arg'low` of a ufixed actual (3 downto -4) is -4, C24b). Only its shape
+                // and value are read: the formal is a fresh cell (Activation.CopyIn).
+                actuals[i] = arg.EvaluateResult();
                 values[i] = actuals[i]!.Value;
             }
             var body = _body ?? BodyFor(values, actuals);
