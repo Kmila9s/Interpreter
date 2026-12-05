@@ -5,11 +5,43 @@ namespace Interpreter.Ir;
 /// <summary>
 /// One object's value in a run's store (v3.2.5 D1, plan v325CD A6): the parsed object forwards
 /// its value here while the run lasts, so the next run starts again from the declared value
-/// (the object's own, never written while bound). Holds the boxed value the engine writes; the
-/// packed form follows in D2, when the scheduler and the history read the store directly.
+/// (the object's own, never written while bound). Holds the value the engine wrote as the object
+/// the parsed readers expect, and its packed form (<see cref="Packed"/>, v3.2.5 D2): computed
+/// once from the object, or given by the scheduler that already has it. Removed in D9, when the
+/// store holds the packed values alone.
 /// </summary>
-internal sealed class StoreCell(object value) : IValueCell
+internal sealed class StoreCell(object value, IrTypeKind kind, IReadOnlyList<string>? enumLiterals) : IValueCell
 {
+    private object _value = value;
+    private IrValue _packed;
+    private bool _packedValid;
+
     /// <inheritdoc />
-    public object Value { get; set; } = value;
+    public object Value
+    {
+        get => _value;
+        set { _value = value; _packedValid = false; }
+    }
+
+    /// <summary>The value as an <see cref="IrValue"/> (the same text as <see cref="Value"/>).</summary>
+    public IrValue Packed
+    {
+        get
+        {
+            if (!_packedValid) { _packed = IrValues.Of(_value, kind, enumLiterals); _packedValid = true; }
+            return _packed;
+        }
+    }
+
+    /// <summary>Records <paramref name="packed"/> as the packed form of the value just written, <paramref name="written"/>, when it is still the one held.</summary>
+    public void Packs(object written, IrValue packed)
+    {
+        if (!ReferenceEquals(_value, written)) return;
+        _packed = packed;
+        _packedValid = true;
+    }
+
+    /// <summary>The packed value of <paramref name="v"/>: its run cell's, or its own value read with its type.</summary>
+    public static IrValue PackedOf(Variable v) =>
+        v.Cell.BoundCell is StoreCell cell ? cell.Packed : IrValues.Of(v.Cell.Value, Vhdl.VhdlTypes.KindOf(v.Cell), v.Cell.EnumLiterals);
 }

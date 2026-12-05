@@ -27,7 +27,7 @@ internal sealed class SignalStore
         foreach (var cell in objects.Select(cells.Cell).Where(seen.Add))
         {
             cell.BindCell(null);
-            cell.BindCell(new StoreCell(cell.Value));
+            cell.BindCell(new StoreCell(cell.Value, Vhdl.VhdlTypes.KindOf(cell), cell.EnumLiterals));
         }
         return store;
     }
