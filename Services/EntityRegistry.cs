@@ -134,10 +134,18 @@ public class EntityRegistry
 
         _scannedFiles.Add(filePath);
 
-        var stream = TokenStream.FromLines(GenericPackages.Read(filePath).Split('\n'));
-
+        // Only the file's entity declarations are tokenized (v3.2.5 D10: the whole file was, and the
+        // parse tokenizes it again; the extraction is DesignLibrary's).
         int entitiesFound = 0;
+        foreach (string entityText in DesignLibrary.EntityTexts(GenericPackages.Read(filePath)))
+            entitiesFound += ScanEntities(TokenStream.FromLines(entityText.Split('\n')), filePath);
+        return entitiesFound;
+    }
 
+    // The entity declarations in stream (registered), counted.
+    private int ScanEntities(TokenStream stream, string filePath)
+    {
+        int entitiesFound = 0;
         while (stream.Current != null)
         {
             if (stream.Current.Value.ToLower() == "entity")

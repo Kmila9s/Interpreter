@@ -229,6 +229,10 @@ internal sealed class DesignLibrary
 
     private static readonly Regex UnitEndRe = new(@"\bend\b[^;]*;", RegexOptions.IgnoreCase);
 
+    /// <summary>The entity declarations of <paramref name="text"/> (<c>entity X is … end …;</c>), in order, as written.</summary>
+    internal static IEnumerable<string> EntityTexts(string text) =>
+        EntityRe.Matches(VhdlText.StripLineComments(text)).Select(m => m.Value);
+
     private void AddEntities(string file, string text)
     {
         var first = EntityRe.Match(text);
