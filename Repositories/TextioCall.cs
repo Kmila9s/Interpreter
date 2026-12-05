@@ -31,6 +31,9 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     /// <summary>The value expression (built once at analysis); null for a literal or <c>writeline</c>.</summary>
     private readonly Ir.IrExpr? _value;
 
+    /// <summary>What the call reads among the design's objects: the value it writes (v3.2.5 D6).</summary>
+    internal IEnumerable<object> ReadItems => _value is { } value ? [value] : [];
+
     /// <summary>The file of <c>readline</c>, <c>writeline</c> to a file, <c>file_open</c>, <c>file_close</c>; null otherwise.</summary>
     private readonly Variable? _file;
     /// <summary><c>file_open</c>: the file name (a literal or a string object), the mode and the status object (or null).</summary>

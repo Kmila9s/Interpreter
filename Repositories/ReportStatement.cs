@@ -102,6 +102,9 @@ public sealed class ReportStatement : ISControl, ISimpleStatement
     // The message, compiled once when the statement is read (v3.2.2).
     private ReportMessage? _message;
 
+    /// <summary>What the statement reads: its message (v3.2.5 D6).</summary>
+    internal IEnumerable<object> ReadItems => _message?.ReadItems ?? [];
+
     // 1-based line of the `report` keyword (the end of a `severity failure` cites it).
     private int _line;
 

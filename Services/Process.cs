@@ -97,13 +97,13 @@ public partial class Process : ISControl
     /// </summary>
     /// <param name="scope">Objects visible to the statement.</param>
     /// <param name="statement">The sequential form of the concurrent statement.</param>
-    /// <param name="reads">Texts the statement reads (condition, arguments): every signal named in them is in the sensitivity list.</param>
+    /// <param name="reads">What the statement reads (compiled condition, actuals): every signal they read is in the sensitivity list.</param>
     /// <param name="label">The statement label, or null.</param>
-    public static Process Implicit(HashSet<Variable> scope, object statement, IEnumerable<string> reads, string? label)
+    public static Process Implicit(HashSet<Variable> scope, object statement, IEnumerable<object> reads, string? label)
     {
         var process = new Process(scope, null!) { Label = label };
         process.Tasks.Add(statement);
-        process.SensitiveList.UnionWith(ImplicitSensitivity.SignalsIn(reads, scope));
+        process.SensitiveList.UnionWith(Ir.IrReads.Signals(reads, scope));
         process.IsEquivalent = true;
         process.Describe();
         process.SourceLine = process.Statements.FirstOrDefault()?.SourceLine ?? 0;
@@ -148,6 +148,10 @@ public partial class Process : ISControl
         progress.ReportPhase(0.7f, "Synthesizing process behavior", ProcessingPhase.ParsingProcess);
         SyntetizeBehaviour(cancellationToken);
         Describe();
+        // process (all): the signals its statements read (LRM 11.3; GHDL: not those read only inside
+        // the subprograms it calls), from the compiled statements (v3.2.5 D6).
+        if (SensitiveToAll)
+            SensitiveList.UnionWith(Ir.IrReads.Signals(Ir.IrWalk.Descendants(Statements).SelectMany(s => s.ReadItems), SignalsPorts));
         // R1 (LRM 11.3, G118): a process with a sensitivity list cannot wait, nor call a procedure that does.
         // Rule 26: it runs — suspending at its wait, and at its end waiting for its list — and says so.
         if (_hasSensitivityList && FirstWait is { } site)
@@ -235,17 +239,11 @@ public partial class Process : ISControl
     {
         // Signals/ports plus the process-local variables.
         HashSet<Variable> allVariables = [.. SignalsPorts, .. _variables];
-        int start = _streamer.Position;
         new SequentialStatementReader(_streamer, allVariables, SequentialBody.Process, cancellationToken)
             .ReadUntil(Tasks, "end");
         // A variable declared among the statements (rule 26) is a process variable too.
         foreach (var declared in allVariables)
             if (!SignalsPorts.Contains(declared)) _variables.Add(declared);
-        // process (all): the signals the statement part reads (GHDL: not those read
-        // only inside the subprograms it calls).
-        if (SensitiveToAll)
-            SensitiveList.UnionWith(ImplicitSensitivity.SignalsIn(
-                [ImplicitSensitivity.ReadText(_streamer.Slice(start, _streamer.Position))], SignalsPorts));
         EndClause.Consume(_streamer, "process", Label, allowPostponed: true);
     }
 }

@@ -40,7 +40,7 @@ internal sealed class ProcessState
     /// <see cref="ConditionWait"/>, or its list's <see cref="IrProcess.SensitivityParts"/> — when it
     /// suspended (or last saw them change).
     /// </summary>
-    public object?[] PartValues { get; set; } = [];
+    public Ir.IrValue[] PartValues { get; set; } = [];
 
     /// <summary>The signals <see cref="ConditionWait"/> is registered under (a signal formal is its actual signal).</summary>
     public List<IrSignal> ConditionKeys { get; } = [];

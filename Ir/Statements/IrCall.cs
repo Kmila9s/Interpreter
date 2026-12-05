@@ -57,6 +57,9 @@ public sealed class IrCall(ProcedureCallStatement call) : IrStatement
 
     internal override IEnumerable<IrNode> Nodes() => Arguments.Select(a => a.Actual.Value).OfType<IrNode>();
 
+    /// <summary>What the call reads: the actuals of its <c>in</c> and <c>inout</c> formals (LRM 11.4; v3.2.5 D6).</summary>
+    internal override IEnumerable<object> ReadItems => Call.InputReads ?? [];
+
     internal override Flow Execute(Executor x)
     {
         // A procedure without a body (known only by its signature) does nothing.

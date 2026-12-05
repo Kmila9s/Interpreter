@@ -154,19 +154,19 @@ internal sealed class Executor
     public bool ConditionHolds(WaitForStatement wait) => InWait(wait.EvaluateCondition, false);
 
     /// <summary>The current values of the signal <paramref name="parts"/> a wait or a sensitivity list names (C5/C6).</summary>
-    public object?[] PartValues(IReadOnlyList<SensitivityPart> parts) => InWait(() => parts.Select(p => p.Value.Evaluate()).ToArray(), []);
+    public Ir.IrValue[] PartValues(IReadOnlyList<SensitivityPart> parts) => InWait(() => parts.Select(p => p.Value.EvaluateArgument(out _)).ToArray(), []);
 
     /// <summary>
     /// True when one of <paramref name="parts"/> differs from <paramref name="values"/> (an event on it,
     /// LRM 10.2); <paramref name="values"/> then takes the new values, so the next event is against them.
     /// </summary>
-    public bool PartsChanged(IReadOnlyList<SensitivityPart> parts, object?[] values) => InWait(() =>
+    public bool PartsChanged(IReadOnlyList<SensitivityPart> parts, Ir.IrValue[] values) => InWait(() =>
     {
         bool changed = false;
         for (int i = 0; i < values.Length; i++)
         {
-            object? now = parts[i].Value.Evaluate();
-            if (Equals(now, values[i])) continue;
+            var now = parts[i].Value.EvaluateArgument(out _);
+            if (now == values[i]) continue;
             values[i] = now;
             changed = true;
         }

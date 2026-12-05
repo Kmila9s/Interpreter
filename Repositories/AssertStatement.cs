@@ -58,6 +58,9 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
     // The report message, compiled once (null when absent).
     private ReportMessage? _message;
 
+    /// <summary>What the statement reads: its condition and its message (v3.2.5 D6).</summary>
+    internal IEnumerable<object> ReadItems => [.. _condition is { } c ? [c] : Array.Empty<object>(), .. _message?.ReadItems ?? []];
+
     /// <summary>VHDL severity level (default <c>error</c> per LRM).</summary>
     public string Severity { get; private set; } = "error";
 

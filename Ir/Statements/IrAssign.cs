@@ -208,7 +208,7 @@ public sealed class IrAssign : IrStatement
     /// What the assignment reads, compiled (v3.2.5 D5): the selector and conditions, and each branch's
     /// value, waveform and target indexes — the read set of a concurrent assignment (LRM 11.6).
     /// </summary>
-    internal IEnumerable<object> ReadItems
+    internal override IEnumerable<object> ReadItems
     {
         get
         {

@@ -1,3 +1,4 @@
+using Interpreter.Models;
 using Interpreter.Ir.Expressions;
 using Interpreter.Ir.Vhdl;
 using Interpreter.Repositories;
@@ -71,10 +72,53 @@ public sealed class IrCase : IrStatement
 
     internal override IEnumerable<IrNode> Nodes() => [Selector];
 
+    // The last selector value and the branch it picked (v3.2.5 D6): the choices are matched as text only
+    // when the selector changes value. Immutable, swapped whole (two runs may share a compiled design).
+    private sealed record Memo(IrValue Selector, int Picked);
+    private Memo? _memo;
+    private bool? _static;
+
+    // The branch the selector picks now (-1: none, or no selector).
+    private int Picked()
+    {
+        // A choice naming an object that changes, or a slice of the selector: matched every time, as text.
+        _static ??= Selection.Branches.All(b => b.Compiled.All(c => c.IsStatic)) && !Selection.HasSelectorSlice;
+        if (_static != true || !TrySelectorValue(out var selector))
+            return Selection.SelectorValue() is { } text ? Selection.SelectBranch(text) : -1;
+        if (_memo is { } memo && memo.Selector == selector) return memo.Picked;
+        // The selector's text, from the value just read (an expression is evaluated once).
+        string value = Selection.HasExpressionSelector
+            ? selector.ToString().Replace("\"", "").Replace("'", "").Trim()
+            : CaseChoice.Clean(selector.ToString());
+        int picked = Selection.SelectBranch(value);
+        _memo = new Memo(selector, picked);
+        return picked;
+    }
+
+    // The selector's value now, packed: its expression's, or its object's.
+    private bool TrySelectorValue(out IrValue value)
+    {
+        if (Selection.HasExpressionSelector && Selection.CompiledSelectorExpression is { } expression)
+        {
+            value = expression.EvaluateArgument(out _);
+            return true;
+        }
+        if (Selection.Selector is { } selector)
+        {
+            value = StoreCell.PackedOf(selector);
+            return true;
+        }
+        value = default;
+        return false;
+    }
+
+    /// <summary>What the statement reads: its selector (v3.2.5 D6).</summary>
+    internal override IEnumerable<object> ReadItems =>
+        Selection.CompiledSelectorExpression is { } selector ? [selector] : Selection.Selector is { } named ? [named] : [];
+
     internal override Flow Execute(Executor x)
     {
-        if (Selection.SelectorValue() is not { } value) return Flow.Next;
-        int picked = Selection.SelectBranch(value);
+        int picked = Picked();
         if (picked < 0) return Flow.Next;
         x.ConditionTaken(Selection.Branches[picked].ConditionLine);
         x.PushBlock(BranchBodies[picked]);

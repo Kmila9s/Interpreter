@@ -20,7 +20,7 @@ public static class ConcurrentStatements
     {
         var assert = new AssertStatement(scope, stream);
         assert.Syntetize();
-        return Process.Implicit(scope, assert, [assert.ConditionString], label);
+        return Process.Implicit(scope, assert, assert.Condition is { } condition ? [condition] : [], label);
     }
 
     /// <summary>
@@ -33,13 +33,13 @@ public static class ConcurrentStatements
         {
             var call = new ProcedureCallStatement(scope, stream);
             call.Syntetize();
-            return Process.Implicit(scope, call, call.InputActuals, label);
+            return Process.Implicit(scope, call, call.InputReads ?? [], label);
         }
         var st = SimpleStatement.Read(stream, StatementRegion.Concurrent);
         if (!st.IsCall)
             throw new ParserException($"procedure call expected after label '{label}'", st.First);
-        return Process.Implicit(scope, StandardProcedures.Resolve(st, scope),
-            st.CallArguments().Select(a => string.Join(' ', a.Select(t => t.Value))), label);
+        var standard = StandardProcedures.Resolve(st, scope);
+        return Process.Implicit(scope, standard, standard is TextioCall textio ? textio.ReadItems : [], label);
     }
 
     /// <summary>

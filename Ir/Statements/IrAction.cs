@@ -56,6 +56,15 @@ public sealed class IrAction(ISimpleStatement statement) : IrStatement
 
     internal override IEnumerable<IrNode> Nodes() => Condition is { } c ? [c] : [];
 
+    /// <summary>What the statement reads: an assertion's condition and message, a report's message, the value a textio call writes (v3.2.5 D6).</summary>
+    internal override IEnumerable<object> ReadItems => Statement switch
+    {
+        AssertStatement a => a.ReadItems,
+        ReportStatement r => r.ReadItems,
+        TextioCall t => t.ReadItems,
+        _ => [],
+    };
+
     internal override Flow Execute(Executor x) =>
         Statement.Run() is { } end ? Flow.End(end.Line > 0 ? end : end with { Line = SourceLine }) : Flow.Next;
 }
