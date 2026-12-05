@@ -26,7 +26,7 @@ public static partial class StaticExpression
         // constant computed at each call (`constant right_index : integer := mine(arg'low, arg'low)`, C24b) is not static.
         var declared = scopes.SelectMany(s => s).FirstOrDefault(v => v is not null && v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (declared is not null)
-            return declared is { IsConstant: true, CallInitial: null, CallRange: null } ? declared.Value?.ToString() : null;
+            return declared is { IsConstant: true, CallInitial: null, RangePerCall: false } ? declared.Value?.ToString() : null;
         return Services.PackageRegistry.Instance.GetConstant(name)?.Value?.ToString();
     };
 

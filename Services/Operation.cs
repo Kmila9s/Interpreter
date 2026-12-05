@@ -321,7 +321,7 @@ public class Operation : IOperation, IAssignment {
         if (Target is not { IsPartial: true, StaticIndices: { } idx } || Result.Size <= 0) return;
         // A local whose range each call computes (`result (7 downto 0)` of float_pkg's normalize, G143): its
         // range is known only at the call, not from its shape at analysis.
-        if (Result.CallRange is not null) return;
+        if (Result.RangePerCall) return;
         if (VectorIndexing.Range(Result, idx.Left, idx.Right, Result.Size) == null)
         {
             Conformance(idx.Left == idx.Right

@@ -152,17 +152,29 @@ public class ParameterDefinition
             variable.Size = actual.Size > 0 ? actual.Size : Math.Abs(actual.LeftBound!.Value - actual.RightBound!.Value) + 1;
             if (actual.HasDeclaredRange)
                 variable.SetDeclaredRange(actual.LeftBound!.Value, actual.RightBound!.Value, actual.IsDownto);
+            else
+                variable.SetDeclaredRange(0, variable.Size - 1, false);   // G141: a value without a range of its own ascends from the index type's left (LRM 9.3.2)
+        }
+        else if (value is string literal && literal.Length > 0 && StdLogic.IsVector(literal))
+        {
+            // A literal actual (`f("1010")`, G141): its subtype is the index type's, ascending from its left: (0 to n-1).
+            variable.Size = literal.Length;
+            variable.SetDeclaredRange(0, literal.Length - 1, false);
         }
         else
         {
-            // A value without its object (a literal actual): (length-1 downto 0).
-            variable.Size = value is string bits && bits.Length > 0 && StdLogic.IsVector(bits) ? bits.Length : 1;
+            // No actual (the body as declared): one element until a call gives the range.
+            variable.Size = 1;
         }
         return variable;
     }
 
-    /// <summary>The shape of the formal <see cref="CreateVariable"/> makes for this call: what a body synthesised for it depends on.</summary>
-    public static string ShapeKey(Variable formal) => $"{formal.Size}:{formal.LeftBound}:{formal.RightBound}:{formal.IsDownto}";
+    /// <summary>
+    /// True when each call gives the formal its range (an unconstrained array: its actual's), so the
+    /// body is compiled once with the formal as declared and the range applied per call (v3.2.5 D7).
+    /// </summary>
+    public bool RangePerCall => IsUnconstrained
+        || CustomTypeName is { } named && Services.PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Array, ElementSize: > 1, IsUnconstrained: true };
 
     /// <summary>
     /// Returns a string representation of the parameter.

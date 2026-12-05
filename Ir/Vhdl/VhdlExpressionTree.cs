@@ -182,7 +182,7 @@ internal static class VhdlExpressionTree
 
         private IrNode UserCall(DeferredUserFunction u)
         {
-            var body = SubprogramBody.Of(u.Body, u.Definition);
+            var body = u.DescribedBody;
             var args = u.Actuals.Select(a => a?.RootIn(scope)).ToList();
             return new IrFunctionCall(u.FunctionName, false, args, body?.View(scope), VhdlTypes.KindOf(u.ReturnType), u.ReturnTypeSize);
         }

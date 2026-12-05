@@ -44,6 +44,12 @@ public class DeferredUserFunction
     /// <summary>The body compiled for this call's formals, or null (compiled per shape when called).</summary>
     internal SubprogramBody? Body => _body;
 
+    /// <summary>
+    /// The body the IR describes for this call (synthesis, flow): the subprogram's when no formal takes its
+    /// range from the call; null otherwise (its widths are known only while running; v3.2.5 D7).
+    /// </summary>
+    internal SubprogramBody? DescribedBody => _definition is { } d && !d.Parameters.Any(p => p.IsUnconstrained) ? _body : null;
+
     /// <summary>Return type declared by the function signature. Copied
     /// into the produced <see cref="Variable"/> so downstream operators
     /// see the correct <c>DATATYPES</c>.</summary>
@@ -99,12 +105,9 @@ public class DeferredUserFunction
         }
         _args = [.. ParameterAssociation.Bind(_definition.Parameters, argExpressions, functionName, line)
             .Select((a, i) => a is null ? null : ExpressionCompiler.Compile(a, variables, line, _definition.Parameters[i].AggregateShape))];
-        // Compiled now when the formals' shapes are fixed (else per call shape, and checked now with the
-        // declared formals): a body that does not compile, or a function that waits, is an analysis error (v3.2.4 E).
-        if (!_definition.Parameters.Any(p => p.IsUnconstrained))
-            _body = SubprogramBody.For(_definition, i => _definition.Parameters[i].CreateVariable(), variables);
-        else
-            SubprogramBody.ForAnalysis(_definition, variables);
+        // Compiled now, once (v3.2.5 D7): a body that does not compile, or a function that waits, is an
+        // analysis error (v3.2.4 E).
+        _body = SubprogramBody.For(_definition, variables);
     }
 
     /// <summary>
@@ -124,15 +127,9 @@ public class DeferredUserFunction
         _resultName = $"UserFunction-{definition.Name}";
         _resultArith = PackageRegistry.Instance.ArithmeticFor(_resultName);
         _args = [.. operands];
-        if (!definition.Parameters.Any(p => p.IsUnconstrained))
-            _body = SubprogramBody.For(definition, i => definition.Parameters[i].CreateVariable(), variables);
-        else
-            SubprogramBody.ForAnalysis(definition, variables);
+        _body = SubprogramBody.For(definition, variables);
     }
 
-    /// <summary>The body for formals shaped by these actuals (unconstrained formals), compiled per shape.</summary>
-    private SubprogramBody BodyFor(object?[] values, Variable?[] actuals) =>
-        SubprogramBody.For(_definition!, i => _definition!.Parameters[i].CreateVariable(values[i], actuals[i]), Variables);
 
     /// <summary>
     /// Evaluates each actual now (copy-in), runs the function's compiled body in a fresh
@@ -242,9 +239,12 @@ public class DeferredUserFunction
                 actuals[i] = arg.EvaluateResult();
                 values[i] = actuals[i]!.Value;
             }
-            var body = _body ?? BodyFor(values, actuals);
+            var body = _body!;
             var cells = new Variable[values.Length];
-            for (int i = 0; i < cells.Length; i++) cells[i] = Activation.CopyIn(body, i, values[i]);
+            // A formal whose range each call gives takes this actual's (v3.2.5 D7; G141: a literal ascends from 0).
+            for (int i = 0; i < cells.Length; i++)
+                cells[i] = Activation.CopyIn(body, i, values[i],
+                    body.Formals[i].FormalRangePerCall ? _definition.Parameters[i].CreateVariable(values[i], actuals[i]) : null);
             rv = Services.Execution.Executor.RunFunction(new Activation(body, cells, [], []), _line);
         }
         return rv;

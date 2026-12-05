@@ -32,7 +32,7 @@ public class VariableSyntetizer : ISControl
     {
         foreach (var definition in _regionBodies)
         {
-            try { SubprogramBody.ForAnalysis(definition, [.. _comparator, .. Variables]); }
+            try { SubprogramBody.For(definition, [.. _comparator, .. Variables]); }
             catch (ParserException e) { BrokenCall.Report(definition, e); }
         }
         _regionBodies.Clear();

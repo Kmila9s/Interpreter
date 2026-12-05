@@ -48,6 +48,9 @@ public sealed class SubprogramBody
     /// <summary>The locals whose initial value reads objects (<see cref="Variable.CallInitial"/>), in declaration order, compiled once.</summary>
     internal (int Local, Ir.IrExpr Value)[] LocalInitials { get; private set; } = [];
 
+    /// <summary>The formals whose range each call gives (their actual's, v3.2.5 D7): the activation applies it to their slots.</summary>
+    internal int[] PerCallFormals { get; private set; } = [];
+
     private SubprogramBody(FunctionDefinition definition, Variable[] formals, Variable[] locals)
     {
         Definition = definition;
@@ -56,28 +59,22 @@ public sealed class SubprogramBody
     }
 
     /// <summary>
-    /// The body of <paramref name="definition"/> for the formals <paramref name="formal"/> makes
-    /// (index → the formal shaped for this call), compiled on first use with the objects of
-    /// <paramref name="outer"/> visible to it.
+    /// The body of <paramref name="definition"/>, compiled once (v3.2.5 D7) with its formals as
+    /// declared and the objects of <paramref name="outer"/> visible to it: a formal whose range each
+    /// call gives (<see cref="ParameterDefinition.RangePerCall"/>) is read with the range the call's
+    /// activation applies. Its compile errors and its wait rules are the design's errors, as in GHDL,
+    /// whether the subprogram is called or not (v3.2.4 E).
     /// </summary>
-    internal static SubprogramBody For(FunctionDefinition definition, Func<int, Variable> formal, HashSet<Variable> outer)
+    internal static SubprogramBody For(FunctionDefinition definition, HashSet<Variable> outer)
     {
-        var parameters = definition.Parameters;
-        var shaped = new Variable?[parameters.Count];
-        var key = new System.Text.StringBuilder();
-        for (int i = 0; i < parameters.Count; i++)
+        if (definition.CompiledBody is { } compiled) return compiled;
+        var formals = definition.Parameters.Select(p =>
         {
-            if (!parameters[i].IsUnconstrained) continue;
-            shaped[i] = formal(i);
-            key.Append(i).Append('=').Append(ParameterDefinition.ShapeKey(shaped[i]!)).Append(';');
-        }
-        string shapeKey = key.ToString();
-        if (definition.Bodies.TryGetValue(shapeKey, out var body)) return body;
-
-        var formals = new Variable[parameters.Count];
-        for (int i = 0; i < formals.Length; i++) formals[i] = shaped[i] ?? formal(i);
-        return Compile(definition, formals, outer,
-            b => definition.Bodies[shapeKey] = b, () => definition.Bodies.Remove(shapeKey));
+            var formal = p.CreateVariable();
+            formal.FormalRangePerCall = p.RangePerCall;
+            return formal;
+        }).ToArray();
+        return Compile(definition, formals, outer, b => definition.CompiledBody = b, () => definition.CompiledBody = null);
     }
 
     /// <summary>The first wait this body reaches (searched once by <see cref="Ir.Vhdl.VhdlWaitRules"/>); null until searched.</summary>
@@ -87,31 +84,26 @@ public sealed class SubprogramBody
     internal sealed record FirstWaitResult(Ir.Vhdl.WaitSite? Site);
 
     /// <summary>
-    /// The body a call describes: its own (compiled for it), else one compiled for another call
-    /// shape of the same subprogram; null when none is compiled yet.
+    /// A body of <paramref name="definition"/> for the IR to describe a call (synthesis, flow; never run):
+    /// compiled for the shapes <paramref name="formal"/> gives its unconstrained formals, once per shape,
+    /// outside the simulation. The simulation runs the single body (<see cref="For"/>).
     /// </summary>
-    internal static SubprogramBody? Of(SubprogramBody? own, FunctionDefinition? definition) =>
-        own ?? definition?.Bodies.Values.FirstOrDefault();
-
-    /// <summary>
-    /// A body of <paramref name="definition"/> to check at analysis (v3.2.4 E): one already
-    /// compiled for a call, else one compiled now with the declared formals and kept apart
-    /// (<see cref="FunctionDefinition.AnalysisBody"/>), never run. Its compile errors and its
-    /// wait rules are the design's errors, as in GHDL, whether the subprogram is called or not.
-    /// </summary>
-    internal static SubprogramBody ForAnalysis(FunctionDefinition definition, HashSet<Variable> outer)
+    internal static SubprogramBody Shaped(FunctionDefinition definition, Func<int, Variable> formal, HashSet<Variable> outer)
     {
-        if (Of(null, definition) is { } compiled) return compiled;
-        if (definition.AnalysisBody is { } checkedBody) return checkedBody;
-        var formals = definition.Parameters.Select(p => p.CreateVariable()).ToArray();
-        return Compile(definition, formals, outer, b => definition.AnalysisBody = b, () => definition.AnalysisBody = null);
+        var parameters = definition.Parameters;
+        var key = new System.Text.StringBuilder();
+        var formals = new Variable[parameters.Count];
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            formals[i] = formal(i);
+            if (parameters[i].IsUnconstrained)
+                key.Append(i).Append('=').Append($"{formals[i].Size}:{formals[i].LeftBound}:{formals[i].RightBound}:{formals[i].IsDownto}").Append(';');
+        }
+        string shape = key.ToString();
+        if (definition.ShapedBodies.TryGetValue(shape, out var body)) return body;
+        return Compile(definition, formals, outer, b => definition.ShapedBodies[shape] = b, () => definition.ShapedBodies.Remove(shape));
     }
 
-    /// <summary>
-    /// Reads and lowers the body for <paramref name="formals"/>, registered (through
-    /// <paramref name="register"/>) before its statements are read so a recursive call finds it,
-    /// and unregistered when it is not a body (a syntax error, or a function that waits: R2).
-    /// </summary>
     private static SubprogramBody Compile(FunctionDefinition definition, Variable[] formals, HashSet<Variable> outer,
         Action<SubprogramBody> register, Action unregister)
     {
@@ -159,6 +151,7 @@ public sealed class SubprogramBody
         body.LocalInitials = [.. locals.Select((local, i) => (local, i)).Where(l => l.local.CallInitial is not null)
             .Select(l => (l.i, Services.ExpressionCompiler.Compile(l.local.CallInitial!, scope, definition.Body.FirstOrDefault()?.SourceLine ?? 0, l.local)))];
         body.SlotArray = [.. formals, .. locals, .. body.Loops];
+        body.PerCallFormals = [.. formals.Select((f, i) => (f, i)).Where(x => x.f.FormalRangePerCall).Select(x => x.i)];
         return body;
     }
 

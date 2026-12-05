@@ -165,13 +165,17 @@ public class ForLoopStructure : ISControl
             int width = sig?.Size ?? 0;
             if (width <= 0) width = 1;
 
-            // A local whose range is elaborated at each call: its bounds are read when the loop starts.
-            if (sig?.CallRange is { } callRange)
+            // An object whose range each call gives (a local written with the parameters, an unconstrained
+            // formal): its bounds and direction are read when the loop starts (v3.2.5 D7).
+            if (sig is { RangePerCall: true })
             {
-                bool downto = DowntoOf(callRange);
                 int line = _streamer.Previous?.SourceLine ?? 0;
                 _startExpr = ExpressionCompiler.Compile($"{sigName}'{(reverse ? "right" : "left")}", _variables, line);
                 _endExpr = ExpressionCompiler.Compile($"{sigName}'{(reverse ? "left" : "right")}", _variables, line);
+                _ascendingExpr = ExpressionCompiler.Compile($"{sigName}'ascending", _variables, line);
+                _reverse = reverse;
+                // The direction as written (a local) or at compile time (a formal): what the IR describes.
+                bool downto = sig.CallRange is { } callRange ? DowntoOf(callRange) : !sig.HasDeclaredRange || sig.IsDownto;
                 IsAscending = reverse ? downto : !downto;
                 ExpectLoopKeyword();
                 Variable dynamicLoopVar = new(LoopVariableName, "0", Constants.DATATYPES.INTEGER);
@@ -263,6 +267,13 @@ public class ForLoopStructure : ISControl
     /// loop entry): a bound over a signal or a variable takes its current value.
     /// </summary>
     public (int Start, int End) Bounds() => (Current(_startExpr, RangeStart), Current(_endExpr, RangeEnd));
+
+    // The direction of a range each call gives ('ascending of its object, flipped for 'reverse_range); null: static.
+    private Ir.IrExpr? _ascendingExpr;
+    private bool _reverse;
+
+    /// <summary>The direction now: <see cref="IsAscending"/>, or — for a range each call gives — its object's, read on entry.</summary>
+    public bool AscendingNow() => _ascendingExpr is null ? IsAscending : Truth.Of(_ascendingExpr.Evaluate()) != _reverse;
 
     private static int Current(Ir.IrExpr? bound, int parsed) =>
         bound is null ? parsed

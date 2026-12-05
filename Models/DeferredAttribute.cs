@@ -77,6 +77,7 @@ public class DeferredAttribute
             "right"      => Signal.RightBound ?? 0,
             "high"       => Math.Max(Signal.LeftBound ?? Math.Max(0, Signal.Size - 1), Signal.RightBound ?? 0),
             "low"        => Math.Min(Signal.LeftBound ?? Math.Max(0, Signal.Size - 1), Signal.RightBound ?? 0),
+            "ascending"  => Signal.HasDeclaredRange && !Signal.IsDownto,
             _            => false
         };
 

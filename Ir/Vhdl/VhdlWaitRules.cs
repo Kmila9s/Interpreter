@@ -57,13 +57,9 @@ public static class VhdlWaitRules
         return null;
     }
 
-    /// <summary>
-    /// The body a call runs: the one compiled for it, else one compiled for another shape, else
-    /// one compiled for analysis with the declared formals (never used to run).
-    /// </summary>
+    /// <summary>The body a call runs (its statements, and so its waits, do not depend on the actuals' shapes).</summary>
     private static SubprogramBody? CalleeBody(IrCall call) =>
-        SubprogramBody.Of(call.Call.Body, call.Call.Definition)
-        ?? (call.Call.Definition is { HasBody: true } definition ? SubprogramBody.ForAnalysis(definition, call.Call.Scope) : null);
+        call.Call.Body ?? (call.Call.Definition is { HasBody: true } definition ? SubprogramBody.For(definition, call.Call.Scope) : null);
 
     /// <summary>Where a wait reached through calls is, for messages: <c>line N</c>, with the file when it is another.</summary>
     internal static string WaitLocation(WaitSite site) =>

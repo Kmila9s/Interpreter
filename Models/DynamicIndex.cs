@@ -64,7 +64,8 @@ public class DynamicIndex
     /// <summary>
     /// An index into the result of <paramref name="call"/> (a user or standard function call),
     /// <paramref name="indexExpression"/> evaluated against <paramref name="scope"/> (G125b). A
-    /// result without a declared range is indexed <c>(length-1 downto 0)</c>, as GHDL reads it.
+    /// result is indexed with its range (C12); one Kmila has no range for is indexed <c>(length-1 downto 0)</c>
+    /// (a literal passed to a formal takes <c>(0 to length-1)</c> instead, G141).
     /// </summary>
     public DynamicIndex(object call, string indexExpression, HashSet<Variable> scope)
     {

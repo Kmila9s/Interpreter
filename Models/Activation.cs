@@ -46,9 +46,10 @@ public sealed class Activation
     }
 
     /// <summary>A fresh cell for formal <paramref name="index"/> of <paramref name="body"/> holding <paramref name="value"/> (copy-in).</summary>
-    internal static Variable CopyIn(SubprogramBody body, int index, object? value)
+    internal static Variable CopyIn(SubprogramBody body, int index, object? value, Variable? shaped = null)
     {
-        var cell = SubprogramBody.Writable(body.Formals[index]);
+        // A formal whose range each call gives takes it from the formal shaped by this call's actual (v3.2.5 D7).
+        var cell = SubprogramBody.Writable(shaped is not null && body.Formals[index].FormalRangePerCall ? shaped : body.Formals[index]);
         if (value is not null) cell.Value = value;
         return cell;
     }
@@ -64,7 +65,15 @@ public sealed class Activation
             _previous[i] = _slots[i].BoundCell;
             _slots[i].BindCell(_cells[i]);
         }
-        _shapes ??= new (int, int, bool, int, int)[Body.LocalRanges.Length];
+        // The formals whose range each call gives: their slots take their cells' (the actual's) while the call runs.
+        _formalShapes ??= new (int?, int?, bool, int, int)[Body.PerCallFormals.Length];
+        for (int k = 0; k < Body.PerCallFormals.Length; k++)
+        {
+            int f = Body.PerCallFormals[k];
+            _formalShapes[k] = Shape(_slots[f]);
+            Apply(_slots[f], Shape(_cells[f]));
+        }
+        _shapes ??= new (int?, int?, bool, int, int)[Body.LocalRanges.Length];
         // In declaration order (LRM 14.4.2): a local's range may read a constant declared before it
         // (`constant left_index : integer := arg'high;` then `variable r : ufixed(left_index downto …)`).
         int range = 0, initial = 0;
@@ -93,15 +102,18 @@ public sealed class Activation
 
     // The range a local has in this call (also its slot's while the call runs, since the body's
     // reads index the slot), and the slot's range before the call, given back when it ends.
-    private (int Left, int Right, bool Downto, int Size, int Length)[]? _shapes;
-    private (int Left, int Right, bool Downto, int Size, int Length)[] _slotShapes => _shapes!;
+    private (int? Left, int? Right, bool Downto, int Size, int Length)[]? _shapes;
+    // The same for the formals whose range each call gives (v3.2.5 D7).
+    private (int? Left, int? Right, bool Downto, int Size, int Length)[]? _formalShapes;
+    private (int? Left, int? Right, bool Downto, int Size, int Length)[] _slotShapes => _shapes!;
 
-    private static (int, int, bool, int, int) Shape(Variable v) =>
-        (v.LeftBound ?? 0, v.RightBound ?? 0, v.IsDownto, v.Size, v.ArrayLength);
+    private static (int?, int?, bool, int, int) Shape(Variable v) =>
+        (v.LeftBound, v.RightBound, v.IsDownto, v.Size, v.ArrayLength);
 
-    private static void Apply(Variable v, (int Left, int Right, bool Downto, int Size, int Length) shape)
+    private static void Apply(Variable v, (int? Left, int? Right, bool Downto, int Size, int Length) shape)
     {
-        v.SetDeclaredRange(shape.Left, shape.Right, shape.Downto);
+        if (shape is { Left: int left, Right: int right }) v.SetDeclaredRange(left, right, shape.Downto);
+        else v.ClearDeclaredRange();
         v.Size = shape.Size;
         if (v.ElementSize > 1) v.ArrayLength = shape.Length;
     }
@@ -130,6 +142,7 @@ public sealed class Activation
         // The parts of signals first, read in the caller's scope (outer calls are already reinstated).
         foreach (var (formal, actual) in _refreshed) _cells[formal].Value = actual.Evaluate();
         for (int i = 0; i < _slots.Length; i++) _slots[i].BindCell(_cells[i]);
+        foreach (int f in Body.PerCallFormals) Apply(_slots[f], Shape(_cells[f]));
         for (int i = 0; i < Body.LocalRanges.Length; i++)
         {
             int at = Body.Formals.Count + Body.LocalRanges[i].Local;
@@ -158,5 +171,8 @@ public sealed class Activation
         if (_shapes is not null)
             for (int i = 0; i < Body.LocalRanges.Length; i++)
                 Apply(_slots[Body.Formals.Count + Body.LocalRanges[i].Local], _shapes[i]);
+        if (_formalShapes is not null)
+            for (int k = 0; k < Body.PerCallFormals.Length; k++)
+                Apply(_slots[Body.PerCallFormals[k]], _formalShapes[k]);
     }
 }
