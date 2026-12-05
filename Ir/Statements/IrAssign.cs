@@ -204,6 +204,28 @@ public sealed class IrAssign : IrStatement
         Write(branch.Op!, scheduler);
     }
 
+    /// <summary>
+    /// What the assignment reads, compiled (v3.2.5 D5): the selector and conditions, and each branch's
+    /// value, waveform and target indexes — the read set of a concurrent assignment (LRM 11.6).
+    /// </summary>
+    internal IEnumerable<object> ReadItems
+    {
+        get
+        {
+            var items = new List<object>();
+            if (Assignment is SelectedAssignment { CompiledSelector: { } selector }) items.Add(selector);
+            foreach (var branch in _branches)
+            {
+                if (branch.Condition is { } condition) items.Add(condition);
+                if (branch.Op is { } op) items.AddRange(op.ReadItems);
+            }
+            // A branch target is the statement's own (one target for every branch).
+            if (Assignment is ConditionalAssignment c) items.AddRange(IrReads.TargetIndexes(c.Destination));
+            if (Assignment is SelectedAssignment s) items.AddRange(IrReads.TargetIndexes(s.Destination));
+            return items;
+        }
+    }
+
     // The branch that runs now, or null when none applies.
     private Branch? Choose()
     {

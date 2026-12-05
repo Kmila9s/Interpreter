@@ -95,6 +95,9 @@ public sealed partial class Waveform
 
     private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 
+    /// <summary>The compiled delays of the elements and the rejection limit (what a read set walks).</summary>
+    internal IEnumerable<Ir.IrExpr> DelayExpressions => _delays.Append(_reject).OfType<TimeExpr>().Select(d => d.Expression);
+
     /// <summary>The delay in fs of element <paramref name="index"/>: folded, else evaluated now.</summary>
     public long ElementDelayFs(int index, int line) =>
         _folded[index] ?? Evaluate(_delays[index], Elements[index].After!, line);

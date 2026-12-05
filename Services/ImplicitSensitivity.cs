@@ -4,33 +4,15 @@ using Parser.Models;
 namespace Interpreter.Services;
 
 /// <summary>
-/// The implicit sensitivity of a concurrent statement, a concurrent assertion or
-/// procedure call, <c>wait until</c> without <c>on</c>, and <c>process (all)</c>
-/// (LRM §10.2, §11): every signal <em>named in the statement's text</em> —
-/// waveform values and delays, conditions, selectors, index expressions and
-/// function arguments. The body of a called subprogram is never looked into,
+/// The implicit sensitivity read from text (until v3.2.5 D6): a concurrent assertion or
+/// procedure call and <c>process (all)</c> (LRM §10.2, §11): every signal <em>named in the
+/// statement's text</em>. A concurrent assignment's comes from its compiled pieces
+/// (<see cref="Ir.IrReads"/>, v3.2.5 D5). The body of a called subprogram is never looked into,
 /// so a function reading an outer signal does not make the statement
 /// sensitive to it (GHDL, G62).
 /// </summary>
 public static partial class ImplicitSensitivity
 {
-    /// <summary>
-    /// The implicit sensitivity of a concurrent statement (LRM §11.6): the signals
-    /// named in its text, never those read inside a function it calls (G62). Null
-    /// when its value can change without an event on them (implicit signals
-    /// <c>'stable</c>/<c>'quiet</c>/<c>'delayed</c>/<c>'transaction</c>, <c>now</c>):
-    /// it then runs every delta cycle.
-    /// </summary>
-    public static HashSet<Variable>? OfStatement(Interfaces.IConcurrentStatement statement, HashSet<Variable> scope)
-    {
-        var texts = statement.ReadTexts.ToList();
-        if (texts.Any(t => TimeDependent().IsMatch(t))) return null;
-        return [.. SignalsIn(texts, scope)];
-    }
-
-    [GeneratedRegex(@"'\s*(stable|quiet|delayed|transaction)\b|\bnow\b", RegexOptions.IgnoreCase)]
-    private static partial Regex TimeDependent();
-
     /// <summary>
     /// Every signal of <paramref name="scope"/> named in <paramref name="texts"/>.
     /// String and character literals and field selectors are not names;

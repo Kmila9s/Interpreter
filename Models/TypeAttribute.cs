@@ -19,6 +19,9 @@ public sealed class TypeAttribute : IDeferredOperand
     private readonly Ir.IrExpr? _argument;
     private readonly int _line;
 
+    /// <summary>The argument expression (<c>T'image(x)</c>), or null.</summary>
+    internal Ir.IrExpr? Argument => _argument;
+
     private TypeAttribute(Scale scale, string attribute, Ir.IrExpr? argument, int line) =>
         (_scale, _attribute, _argument, _line) = (scale, attribute, argument, line);
 

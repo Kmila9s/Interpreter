@@ -31,7 +31,7 @@ public enum SignalAttributeType
 /// Text without an assignment operator compiles as a plain expression whose result goes to a
 /// scratch <see cref="Result"/>; conditions use <see cref="IrExpr"/> directly.
 /// </summary>
-public class Operation : IOperation, IConcurrentStatement, IAssignment {
+public class Operation : IOperation, IAssignment {
     /// <summary>
     /// Gets the result of the operation.
     /// </summary>
@@ -95,6 +95,13 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
 
     /// <summary>The value expressions of the waveform elements after the first.</summary>
     private List<IrExpr>? _laterElements;
+
+    /// <summary>
+    /// What the assignment reads, compiled (v3.2.5 D5): its value, the later elements and delays of
+    /// its waveform, and the indexes of its target — the read set of a concurrent assignment.
+    /// </summary>
+    internal IEnumerable<object> ReadItems =>
+        [Expr, .. _laterElements ?? [], .. Waveform?.DelayExpressions ?? [], .. Ir.IrReads.TargetIndexes(Target)];
 
     /// <summary>
     /// The waveform to schedule, given the first element's value
@@ -252,8 +259,6 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
     public object Execute(Variable leftSideOperator, Variable rightSideOperator) => throw new NotImplementedException();
     
 
-    /// <inheritdoc/>
-    public IEnumerable<string> ReadTexts => [TargetSelectors(_lhs), _rhs];
 
     /// <summary>The target as written (the text before the assignment operator).</summary>
     internal string TargetText => _lhs;

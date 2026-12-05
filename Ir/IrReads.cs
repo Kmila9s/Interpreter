@@ -32,6 +32,10 @@ internal static class IrReads
                     break;
                 case DeferredAttribute attribute:
                     yield return attribute.Signal;
+                    if (attribute.Part is { } part) yield return part.Source;
+                    break;
+                case TypeAttribute { Argument: { } argument }:
+                    foreach (var o in Objects(argument.Postfix)) yield return o;
                     break;
                 case DeferredIndex index:
                     yield return index.Source;
@@ -39,17 +43,59 @@ internal static class IrReads
                 case DynamicIndex index:
                     if (index.Call is { } indexed) foreach (var o in Objects([indexed])) yield return o;
                     else yield return index.Source;
-                    if (index.Index.Source is { } at) yield return at;
-                    if (index.Index.Compiled is { } atExpr) foreach (var o in Objects(atExpr.Postfix)) yield return o;
+                    foreach (var o in Objects(Indexes(index.Index))) yield return o;
+                    if (index.SliceRight is { } right) foreach (var o in Objects(Indexes(right))) yield return o;
                     break;
                 case FieldRead field:
                     yield return field.Path.Base;
+                    foreach (var o in Objects(PathIndexes(field.Path))) yield return o;
                     break;
                 case Aggregate aggregate:
                     foreach (var o in Objects(aggregate.ValueExpressions)) yield return o;
                     break;
             }
         }
+    }
+
+    // What an index reads: its object, or its compiled expression.
+    private static IEnumerable<object> Indexes(IndexValue index) =>
+        index.Source is { } at ? [at] : index.Compiled is { } expr ? [expr] : [];
+
+    // What the index steps of a path read.
+    private static IEnumerable<object> PathIndexes(ValuePath path) =>
+        path.Steps.OfType<ValuePath.IndexStep>().SelectMany(step => step.Right is { } right ? Indexes(step.Left).Concat(Indexes(right)) : Indexes(step.Left));
+
+    /// <summary>What the indexes of an assignment target read (<c>(addr)</c> of <c>mem(addr) &lt;= …</c>); nothing for a whole object.</summary>
+    public static IEnumerable<object> TargetIndexes(AssignmentTarget? target) => target is null ? [] : PathIndexes(target.Path);
+
+    /// <summary>
+    /// True when <paramref name="items"/> read the time: <c>now</c>, or a signal's <c>'stable</c>,
+    /// <c>'quiet</c>, <c>'delayed</c> or <c>'transaction</c> (a concurrent statement with them runs
+    /// every delta: its value can change without an event on what it names).
+    /// </summary>
+    public static bool ReadsTime(IEnumerable<object> items)
+    {
+        foreach (var item in items)
+        {
+            switch (item)
+            {
+                case NowOperand:
+                    return true;
+                case DeferredAttribute { AttributeName: "stable" or "quiet" or "delayed" or "transaction" }:
+                    return true;
+                case IrExpr nested when ReadsTime(nested.Postfix):
+                    return true;
+                case DeferredFunction call when ReadsTime(call.ResolvedArguments.Where(a => a is not string)):
+                    return true;
+                case DeferredUserFunction call when ReadsTime(call.Actuals.OfType<IrExpr>()):
+                    return true;
+                case TypeAttribute { Argument: { } argument } when ReadsTime(argument.Postfix):
+                    return true;
+                case Aggregate aggregate when ReadsTime(aggregate.ValueExpressions):
+                    return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>The signals (non-constant objects of <paramref name="scope"/>) <paramref name="expression"/> reads: its implicit sensitivity.</summary>

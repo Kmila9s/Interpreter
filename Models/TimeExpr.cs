@@ -19,6 +19,9 @@ public sealed partial class TimeExpr
 
     private TimeExpr(Ir.IrExpr expr) => _expr = expr;
 
+    /// <summary>The compiled expression (what a read set walks).</summary>
+    internal Ir.IrExpr Expression => _expr;
+
     /// <summary>True when the value cannot change while simulating (no object read, no <c>now</c>).</summary>
     public bool IsStatic => !_expr.ReadsState;
 

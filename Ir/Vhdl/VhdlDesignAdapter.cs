@@ -171,16 +171,22 @@ public static class VhdlDesignAdapter
                         ? [.. p.Statements, new IrWait(WaitForStatement.On(p.SensitiveList, p.SensitiveParts, p.SourceLine)) { SourceLine = p.SourceLine }]
                         : p.Statements,
                 };
-            case IConcurrentStatement statement:
-                var reads = ImplicitSensitivity.OfStatement(statement, objects);
+            case IAssignment assignment:
+            {
+                // A concurrent assignment is sensitive to what it reads (LRM 11.6), from its compiled
+                // pieces (v3.2.5 D5); reading the time (now, 'stable…) it runs every delta.
+                var body = VhdlStatementLowering.Lower([task]);
+                var items = ((IrAssign)body[0]).ReadItems.ToList();
+                bool everyDelta = IrReads.ReadsTime(items);
                 return new IrProcess
                 {
-                    SourceLine = (statement as IAssignment)?.SourceLine ?? 0,
+                    SourceLine = assignment.SourceLine,
                     Origin = IrProcessOrigin.Equivalent,
-                    SensitivityKind = reads is null ? IrSensitivityKind.EveryDelta : IrSensitivityKind.Implicit,
-                    Sensitivity = reads is null ? [] : named(reads),
-                    Body = VhdlStatementLowering.Lower([task]),
+                    SensitivityKind = everyDelta ? IrSensitivityKind.EveryDelta : IrSensitivityKind.Implicit,
+                    Sensitivity = everyDelta ? [] : named(IrReads.InScope(IrReads.Objects(items), objects).Select(v => Models.ObjectAliases.Target(v, objects))),
+                    Body = body,
                 };
+            }
             default:
                 // A concurrent control structure that is not a statement with a read set runs every delta.
                 return new IrProcess { Origin = IrProcessOrigin.Equivalent, SensitivityKind = IrSensitivityKind.EveryDelta, Body = VhdlStatementLowering.Lower([task]) };
