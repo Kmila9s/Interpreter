@@ -117,10 +117,15 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
     /// a plain assignment: whole or part target, <c>after</c> delay, scheduled
     /// when a <paramref name="scheduler"/> is given, immediate otherwise.
     /// </summary>
-    public void Assign(TBranch branch, string value, SignalScheduler? scheduler)
+    /// <summary>
+    /// The assignment of <paramref name="branch"/> (value <paramref name="value"/>), compiled now when
+    /// the analysis could not check it — when the IR is built, never while running (v3.2.5 D5).
+    /// </summary>
+    /// <exception cref="Exception">The assignment does not compile: the failure the branch raises when it runs.</exception>
+    public Operation Prepared(TBranch branch, string value)
     {
         if (!_assignments.TryGetValue(branch, out var op))
             _assignments[branch] = op = new Operation(AssignmentText(value), _scope);
-        op.Assign(scheduler);
+        return op;
     }
 }

@@ -222,33 +222,6 @@ public class Operation : IOperation, IConcurrentStatement, IAssignment {
     }
 
     /// <summary>
-    /// Evaluates and writes the value — the one write path of an assignment: whole or part
-    /// target, waveform with its delay mechanism through <paramref name="scheduler"/>'s drivers,
-    /// or immediate variable (<c>:=</c>) semantics; without a scheduler, immediate.
-    /// </summary>
-    public void Assign(SignalScheduler? scheduler)
-    {
-        if (scheduler is null) { Execute(); return; }
-        EnsureWritable();
-        object computedValue = Evaluate();
-        if (IsVariableAssignment)
-        {
-            if (AggregateTarget is { } va) va.Assign(scheduler, computedValue, SourceLine, immediate: true);
-            else if (Target is { } vt) vt.Assign(scheduler, computedValue, SourceLine, immediate: true);
-            else throw new InvalidOperationException($"internal: variable assignment without a target at Line {SourceLine}");
-            return;
-        }
-        var waveform = WaveformValues(computedValue);
-        var mechanism = Waveform?.Mechanism ?? DelayMechanism.Inertial;
-        if (AggregateTarget is { } aggregate)
-            aggregate.Schedule(scheduler, waveform, SourceLine, mechanism, RejectFs);
-        else if (Target is { } target)
-            target.Schedule(scheduler, waveform, SourceLine, mechanism, RejectFs);
-        else
-            throw new InvalidOperationException($"signal assignment without a target at Line {SourceLine}");
-    }
-
-    /// <summary>
     /// Evaluates and writes the result immediately (function bodies and condition
     /// evaluation). A part target writes only its part.
     /// </summary>

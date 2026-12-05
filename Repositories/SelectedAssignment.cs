@@ -132,36 +132,11 @@ public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
     /// Assigns the value of the choice the selector's value picks, through
     /// <paramref name="scheduler"/> like a plain assignment (immediate without one).
     /// </summary>
-    public void Assign(Services.SignalScheduler? scheduler)
-    {
-        if (!_target.IsDeclared || string.IsNullOrEmpty(SelectorExpression) || Choices.Count == 0)
-            return;
+    /// <summary>True when the target names a declared object (or an aggregate of them): an assignment to anything else does nothing.</summary>
+    internal bool TargetDeclared => _target.IsDeclared;
 
-        string selectorValue = ExtractValue(_selector!.Evaluate());
-
-        // 2026-07-05 (STATUS §1): compare via numeric-value normalisation
-        // when both sides parse as integers. Previously a vector selector
-        // ("0001") never matched a decimal alternative ("1") because the
-        // clean-value string compare hit "0001" != "1". Now the check
-        // first normalises both sides to integers via BinaryOrDecimalToInt
-        // and falls back to string equality only when either side isn't
-        // numeric. Also handles bit-string chars ('0', '1').
-        if (!_choicesCompiled) CompileChoices(); // choices added after construction (tests)
-        int picked = CompiledChoice.Select(Choices, c => c.IsOthers, c => c.Compiled, selectorValue, matching: false, numeric: true);
-        if (picked >= 0) _target.Assign(Choices[picked], Choices[picked].ValueExpression, scheduler);
-    }
-
-    /// <summary>
-    /// Extracts value from result.
-    /// </summary>
-    /// <param name="result">The result object, which may be a Variable or a raw value.</param>
-    /// <returns>The string representation of the extracted value.</returns>
-    private static string ExtractValue(object? result)
-    {
-        if (result is Variable varResult)
-            return varResult.Value?.ToString() ?? "";
-        return result?.ToString() ?? "";
-    }
+    /// <summary>The assignment of <paramref name="choice"/>, compiled now if the analysis could not check it (see <see cref="BranchTarget{TBranch}.Prepared"/>).</summary>
+    internal Operation Prepared(SelectionChoice choice) => _target.Prepared(choice, choice.ValueExpression);
 
     /// <summary>
     /// Synthesizes the selected assignment from the token stream.
