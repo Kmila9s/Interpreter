@@ -184,7 +184,7 @@ public class VariableSyntetizer : ISControl
             // Skip type declarations
             if (_streamer.Current?.Value?.ToLower() == "type")
             {
-                SkipTypeDeclaration();
+                ParseTypeDeclaration();
                 continue;
             }
             // Skip subtype declarations
@@ -1911,15 +1911,6 @@ public class VariableSyntetizer : ISControl
     }
 
     /// <summary>
-    /// Legacy method - now calls ParseTypeDeclaration for backwards compatibility.
-    /// </summary>
-    private void SkipTypeDeclaration() => ParseTypeDeclaration();
-
-    /// <summary>
-    /// Skips a subtype declaration until ';'. Records the subtype's name in
-    /// the diagnostic log — synth treats subtypes as their base type.
-    /// </summary>
-    /// <summary>
     /// G133 (v3.2.5): <c>subtype NAME is std_logic_vector(7 downto 0)</c> (or <c>signed</c>,
     /// <c>unsigned</c>, <c>bit_vector</c>, <c>std_ulogic_vector</c>) as a named shape, read with
     /// the declarations' own subtype parser (bounds fold constants and generics); null for any
@@ -1974,11 +1965,6 @@ public class VariableSyntetizer : ISControl
     }
 
     /// <summary>
-    /// A subtype of an array type of the design (<c>subtype real_vector_n is real_vector (0 to 27)</c>, C24b): that
-    /// array type, constrained by the subtype's range when it has one, under the subtype's name; null for another base.
-    /// The stream is left after the constraint.
-    /// </summary>
-    /// <summary>
     /// Steps over the resolution indication of a subtype (<c>(resolved)</c> of <c>subtype ufixed is (resolved)
     /// UNRESOLVED_ufixed</c>, or a function name before the mark): the values are resolved as std_logic's are.
     /// </summary>
@@ -1990,6 +1976,11 @@ public class VariableSyntetizer : ISControl
             _streamer.MoveNext();
     }
 
+    /// <summary>
+    /// A subtype of an array type of the design (<c>subtype real_vector_n is real_vector (0 to 27)</c>, C24b): that
+    /// array type, constrained by the subtype's range when it has one, under the subtype's name; null for another base.
+    /// The stream is left after the constraint.
+    /// </summary>
     private TypeDefinition? ArraySubtype(string subtypeName)
     {
         SkipResolutionIndication();
@@ -2004,6 +1995,10 @@ public class VariableSyntetizer : ISControl
     /// <summary>1-based line of the current token (0 at the end of the text), for skip notices.</summary>
     private int CurrentSourceLine => _streamer.Current is { } t ? t.Line + 1 : 0;
 
+    /// <summary>
+    /// Skips a subtype declaration until ';'. Records the subtype's name in
+    /// the diagnostic log — synth treats subtypes as their base type.
+    /// </summary>
     private void SkipSubtypeDeclaration()
     {
         int _iter = 0;

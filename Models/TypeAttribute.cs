@@ -85,7 +85,7 @@ public sealed class TypeAttribute : IDeferredOperand
     /// <summary>The values of a scalar type: listed literals, or an integer range.</summary>
     private sealed record Scale(string Name, IReadOnlyList<string>? Literals, DATATYPES Type, long Low, long High)
     {
-        private static readonly string[] Logic9 = ["U", "X", "0", "1", "Z", "W", "L", "H", "-"];
+        private static readonly string[] Logic9 = [.. StdLogic.Values.Select(c => c.ToString())];
 
         public static Scale? Of(string type) => type.ToLowerInvariant() switch
         {

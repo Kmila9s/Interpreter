@@ -1386,7 +1386,6 @@ internal sealed class ExpressionCompiler
     /// <see cref="ParseIndexedAccess"/> entry point still resolves
     /// immediately for non-engine callers (e.g. tests).
     /// </summary>
-    /// <summary>Index of the <c>)</c> token closing the <c>(</c> at <paramref name="open"/> in the token list, or -1.</summary>
     /// <summary>
     /// G125b: a call followed by <c>(i)</c> is an element of its result (<c>rev(a)(3)</c>), and C12:
     /// <c>(l downto r)</c> a slice of it, read on every evaluation; any other call stays as it is.
@@ -1414,6 +1413,7 @@ internal sealed class ExpressionCompiler
             : new Models.DynamicIndex(call, string.Join(" ", inner), Variables);
     }
 
+    /// <summary>Index of the <c>)</c> token closing the <c>(</c> at <paramref name="open"/> in the token list, or -1.</summary>
     private int MatchingClose(int open)
     {
         int depth = 0;

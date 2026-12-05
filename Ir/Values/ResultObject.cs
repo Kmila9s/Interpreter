@@ -4,8 +4,8 @@ using Parser.Models;
 namespace Interpreter.Ir.Values;
 
 /// <summary>
-/// The <see cref="Variable"/> an evaluation hands to callers that still read one (temporary, plan
-/// v325CD A4, removed in D9): the temporary the evaluator over variables returned — named
+/// The <see cref="Variable"/> an evaluation hands to callers that still read one (plan v325CD A4;
+/// goes when every caller takes packed values, residue of D9): the temporary the evaluator over variables returned — named
 /// <c>Temp</c>, with the result's type, its value boxed in the same CLR shape, its width and type mark.
 /// </summary>
 internal static class ResultObject

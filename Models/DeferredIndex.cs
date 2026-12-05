@@ -67,7 +67,8 @@ public class DeferredIndex
     // The read's arithmetic: its source's unit (a part shares the source's name prefix), fixed when
     // the read is compiled (v3.2.5 C7).
     private readonly Signedness _arith;
-    private static Signedness ArithmeticOf(Variable source) => Services.PackageRegistry.Instance.ArithmeticFor(source.Name);
+    /// <summary>The arithmetic of a read of <paramref name="source"/>: its unit's (a part shares the source's name prefix; v3.2.5 C7).</summary>
+    internal static Signedness ArithmeticOf(Variable source) => Services.PackageRegistry.Instance.ArithmeticFor(source.Name);
     private string? _name;
 
     /// <summary>The characters of this element or slice in <paramref name="vec"/>, a value of <see cref="Source"/> (now, or its <c>'last_value</c>).</summary>

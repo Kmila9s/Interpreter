@@ -3,10 +3,10 @@ using Parser.Models;
 namespace Interpreter.Ir.Values;
 
 /// <summary>
-/// The last read of one <see cref="Variable"/> operand of an expression (temporary, plan v325CD A2,
-/// until operands are store slots in D4): the packed value and form are rebuilt only when the
-/// operand holds another value object or its form changed, so an operand that did not change since
-/// the last evaluation costs no conversion.
+/// The last read of one <see cref="Variable"/> operand of an expression (plan v325CD A2): an object of
+/// the run's store reads its cell's packed value (D4); any other (a subprogram slot, an object
+/// outside a run) is packed again only when it holds another value object or its form changed. Goes
+/// when the slots hold packed values too (residue of D9).
 /// </summary>
 /// <param name="arith">The operand's arithmetic fixed when it was compiled (v3.2.5 C7); null: looked up at its first read.</param>
 internal sealed class OperandCache(Signedness? arith = null)

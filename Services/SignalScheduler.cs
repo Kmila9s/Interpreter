@@ -66,6 +66,8 @@ public class SignalScheduler
     {
         public required Variable Signal;
         public readonly List<Driver> Drivers = [];
+        /// <summary>True for a resolved type (std_logic…): looked up once, at the first driver.</summary>
+        public bool? Resolved;
         /// <summary>The signal's value before any driver existed: a new driver's initial driving value.</summary>
         public IrValue Initial;
         public object? InitialBoxed;
@@ -276,7 +278,7 @@ public class SignalScheduler
             if (ReferenceEquals(d.Owner, owner)) { driver = d; break; }
         // Drivers are per scalar subelement (LRM 14.7.2): processes may drive disjoint elements of an
         // unresolved signal (`y(i)` in each copy of a for-generate, G130); two drivers of one element are the error.
-        bool resolved = TypeMarks.IsResolved(signal.Signal);
+        bool resolved = signal.Resolved ??= TypeMarks.IsResolved(signal.Signal);
         if (driver is null)
         {
             bool partial = span is not null && !wholeDriver;

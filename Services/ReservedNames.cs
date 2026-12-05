@@ -35,7 +35,8 @@ public sealed class ReservedNames
     public static bool IsReserved(string word) => Reserved.Contains(word);
 
     /// <summary>Reserved words that are operators: as a name they cannot be read inside an expression yet (G136).</summary>
-    private static readonly HashSet<string> OperatorWords = new(StringComparer.OrdinalIgnoreCase)
+    /// <summary>The reserved words that are operators (<c>and</c>, <c>mod</c>, <c>sll</c>…).</summary>
+    internal static readonly HashSet<string> OperatorWords = new(StringComparer.OrdinalIgnoreCase)
     {
         "abs", "and", "mod", "nand", "nor", "not", "or", "rem", "rol", "ror", "sla", "sll", "sra", "srl", "xnor", "xor",
     };

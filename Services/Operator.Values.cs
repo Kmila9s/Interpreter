@@ -9,11 +9,10 @@ using static Parser.Models.Constants;
 namespace Interpreter.Services;
 
 /// <summary>
-/// The operator over packed values (v3.2.5 C): the same semantics as <see cref="Execute(Variable, Variable)"/>
-/// and the evaluator's retagging of a result (type, width, type mark), applied to an
-/// <see cref="IrValue"/> and its <see cref="OperandForm"/> instead of a <see cref="Variable"/>, so the
-/// evaluator allocates no temporaries. Each branch mirrors the <see cref="Variable"/> one it replaces;
-/// those are deleted once every caller evaluates values (plan v325CD, C8).
+/// The operator over packed values (v3.2.5 C): each operator and the evaluator's retagging of a
+/// result (type, width, type mark), applied to an <see cref="IrValue"/> and its <see cref="OperandForm"/>,
+/// so the evaluator allocates no temporaries. The only implementation of the operators (C8 removed the
+/// one over <see cref="Variable"/> objects).
 /// </summary>
 public partial class Operator
 {
@@ -137,7 +136,7 @@ public partial class Operator
         return left ?? right;
     }
 
-    // ── The binary operator (Execute(Variable, Variable)) ──────────────────────────────────
+    // ── The binary operator ─────────────────────────────────────────────────────────────────
 
     private object? Solve(IrValue l, OperandForm lf, IrValue r, OperandForm rf)
     {

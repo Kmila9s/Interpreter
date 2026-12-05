@@ -14,19 +14,6 @@ namespace Interpreter.Services;
 /// </summary>
 internal static class ConcurrentAssignmentTermination
 {
-    /// <summary>
-    /// Operator keywords that the tokenizer may classify as <c>IDENTIFIERS</c>
-    /// rather than <c>KEYWORDS</c> — notably <c>mod</c>, which is absent from the
-    /// keyword regex. A token with one of these values is an operator, never an
-    /// operand, so it must not satisfy the operand test below. (The rest are
-    /// already typed <c>KEYWORDS</c>; they are listed for belt-and-suspenders.)
-    /// </summary>
-    private static readonly HashSet<string> OperatorKeywords = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "and", "or", "not", "nand", "nor", "xor", "xnor",
-        "mod", "rem", "abs", "sll", "srl", "sla", "sra", "rol", "ror",
-    };
-
     /// <summary>Result of <see cref="StrayTargetStart"/> when the operator is not stray.</summary>
     public const int NotStray = -1;
 
@@ -97,7 +84,7 @@ internal static class ConcurrentAssignmentTermination
 
         // Target must be a plain identifier that isn't an operator keyword leaking
         // in as IDENTIFIERS (mod). Time units / attributes are other types already.
-        if (OperatorKeywords.Contains(target.Value)) return null;
+        if (ReservedNames.OperatorWords.Contains(target.Value)) return null;
         int start = precedingIdx + 1;
         if (!requireOperandBefore) return start;
 
@@ -113,7 +100,7 @@ internal static class ConcurrentAssignmentTermination
             preceding.Type == QUALIFIED_IDENTIFIERS ||
             preceding.Value == ")";
         if (!precedingIsOperand) return null;
-        if (OperatorKeywords.Contains(preceding.Value)) return null;
+        if (ReservedNames.OperatorWords.Contains(preceding.Value)) return null;
 
         return start;
     }

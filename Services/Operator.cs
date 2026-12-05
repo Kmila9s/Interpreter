@@ -233,13 +233,13 @@ public partial class Operator {
         _ => throw new InvalidOperationException($"internal: '{OperatorName}' is not a relational operator (comparison result {c})"),
     };
 
-    /// <summary>Publishes a numeric_std assertion warning (<c>NUMERIC_STD.&lt;what&gt;</c>), as GHDL prints it.</summary>
     /// <summary>The number an operand object stands for: a vector by its signedness, an integer by its value (index reads, until D).</summary>
     internal static bool TryNumber(Variable v, out System.Numerics.BigInteger value) =>
         v.Type == DATATYPES.STD_LOGIC_VECTOR
             ? LogicVector.TryToInteger(StripLiteralQuotes(v.Value), SignednessOf(v), out value)
             : TryInteger(v, out value);
 
+    /// <summary>Publishes a numeric_std assertion warning (<c>NUMERIC_STD.&lt;what&gt;</c>), as GHDL prints it.</summary>
     internal static void NumericStdWarning(string what) =>
         ReportBus.Instance.Emit($"NUMERIC_STD.{what}", "assertion warning", file: "numeric_std-body.vhdl");
 
