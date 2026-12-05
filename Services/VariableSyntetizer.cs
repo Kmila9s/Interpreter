@@ -50,6 +50,10 @@ public class VariableSyntetizer : ISControl
     // A subprogram's declarative region: a range that cannot be computed here depends on the
     // parameters and is elaborated at each call, so its width is not a fallback to report.
     private bool _subprogramRegion;
+    // The subprograms read here belong to a package body (RegisterPackageBodySubprograms): they see the package, not their callers.
+    private bool _packageMember;
+    // The types of the subprogram whose declarative part was read last (its local subtypes), for its definition.
+    private TypeRegistry? _subprogramTypes;
     private TokenStream _streamer;
     private TypeRegistry? _typeRegistry;
 
@@ -1136,6 +1140,7 @@ public class VariableSyntetizer : ISControl
         foreach (var p in parameters) scope.Add(p.CreateVariable());
         var types = new TypeRegistry();
         foreach (var t in (_typeRegistry?.Types.Values ?? []).Concat(ParsedTypes.Types.Values)) types.TryRegister(t);
+        _subprogramTypes = types;
         return ParseSubprogramLocals(scope, types);
     }
 
@@ -1299,7 +1304,8 @@ public class VariableSyntetizer : ISControl
         (long Low, long High)? scalarRange = scalarLeft is long l0 ? (l0, int.MaxValue) : null;
         // v0.13.0: Handle custom types - they are IDENTIFIERS not KEYWORDS
         // For custom types found in the registry, consume the type identifier directly
-        if (customTypeDef != null)
+        // A custom type name, or another name of a predefined one (numeric_std's UNRESOLVED_UNSIGNED: C24b).
+        if (customTypeDef != null || _streamer.Current?.Type == IDENTIFIERS)
         {
             _streamer.Expect(IDENTIFIERS); // consume custom type name (e.g., 'reg_array_t')
         }
@@ -1429,6 +1435,8 @@ public class VariableSyntetizer : ISControl
             else if (customTypeDef.Kind == TypeKind.Subtype)
             {
                 dataType = customTypeDef.BaseType;
+                // A subtype sized at each call (TryVectorSubtype in a subprogram): its objects too.
+                if (customTypeDef.CallRange is { } subtypeRange) callRange = subtypeRange;
                 if (dataType is Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL
                     && !customTypeDef.BaseTypeName.Equals("real", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1495,7 +1503,7 @@ public class VariableSyntetizer : ISControl
         var types = packageName is null ? null : PackageRegistry.Instance.GetPackage(packageName)?.Types;
         // A scan registers the bodies for cross-file calls without their package's objects in scope:
         // they are checked where they are compiled for a call, not here (v3.2.4 E).
-        var parser = new VariableSyntetizer(streamer, new HashSet<Variable>(), TypeRegistry: types) { _sourceFile = file, _checkBodies = false };
+        var parser = new VariableSyntetizer(streamer, new HashSet<Variable>(), TypeRegistry: types) { _sourceFile = file, _checkBodies = false, _packageMember = true };
         while (streamer.Current != null)
         {
             string word = streamer.Current.Value.ToLowerInvariant();
@@ -1531,9 +1539,13 @@ public class VariableSyntetizer : ISControl
     {
         var streamer = TokenStream.FromLines(declarativeText.Split('\n'), firstLine);
         var package = PackageRegistry.Instance.GetPackage(packageName);
+        // Only at the package's level: `constant left_index : integer` inside a subprogram's parameter list is a formal.
+        int depth = 0;
         while (streamer.Current != null)
         {
-            if (!streamer.Current.Value.Equals("constant", StringComparison.OrdinalIgnoreCase)) { streamer.MoveNext(); continue; }
+            if (streamer.Current.Value == "(") depth++;
+            else if (streamer.Current.Value == ")") depth--;
+            if (depth > 0 || !streamer.Current.Value.Equals("constant", StringComparison.OrdinalIgnoreCase)) { streamer.MoveNext(); continue; }
             string name = streamer.Peek()?.Value ?? string.Empty;
             if (package?.Constants.Any(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) == true) { streamer.MoveNext(); continue; }
             RegisterBodyConstant(streamer, packageName, types, file);
@@ -1917,6 +1929,10 @@ public class VariableSyntetizer : ISControl
                       || mark.Name is "signed" or "unsigned" or "bit_vector" or "std_ulogic_vector");
         if (!vector || _streamer.Peek()?.Value != "(") return null;
         var subtype = ParseSubtypeIndication(mark);
+        // In a subprogram, a range that reads the parameters (`subtype t is signed(arg'high - arg'low downto 0)`, fixed_pkg's
+        // to_s; C24b): a subtype whose objects are sized at each call.
+        if (subtype.CallRange is { } callRange)
+            return new TypeDefinition { Name = name, Kind = TypeKind.Subtype, BaseType = Constants.DATATYPES.STD_LOGIC_VECTOR, BaseTypeName = mark.Name, CallRange = callRange };
         if (subtype.Left is not int left || subtype.Right is not int right) return null;
         return new TypeDefinition
         {
@@ -2355,6 +2371,8 @@ public class VariableSyntetizer : ISControl
                 Body = bodyTokens,
                 SourceFile = _sourceFile,
                 LocalVariables = localVariables,
+                LocalTypes = _subprogramTypes,
+                IsPackageMember = _packageMember,
                 IsFunction = true,
             };
             FunctionRegistry.Instance.Register(def);
@@ -2623,6 +2641,8 @@ public class VariableSyntetizer : ISControl
                 Body = bodyTokens,
                 SourceFile = _sourceFile,
                 LocalVariables = localVariables,
+                LocalTypes = _subprogramTypes,
+                IsPackageMember = _packageMember,
                 IsFunction = false,   // procedures may have side effects
             };
             FunctionRegistry.Instance.Register(procedure);

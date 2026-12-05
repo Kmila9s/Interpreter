@@ -68,18 +68,21 @@ internal static class OverloadResolution
 
     /// <summary>
     /// The user-declared operator <c>"op"</c> (<paramref name="name"/>, quotes included) whose formals are of the
-    /// record types of <paramref name="operands"/> (C24b: <c>function "+" (l, r : complex)</c>), or null — then the
-    /// predefined operator applies. Only a record operand selects a user operator: the predefined operators of
-    /// the scalar and vector types stay the ones Kmila evaluates.
+    /// types of <paramref name="operands"/> (C24b: <c>function "+" (l, r : complex)</c>, <c>"abs" (arg : sfixed)</c>), or
+    /// null — then the predefined operator applies. Only an operand of a type of the design (a record, an array of
+    /// logic) selects a user operator: the predefined operators of the standard types stay the ones Kmila evaluates.
     /// </summary>
     public static FunctionDefinition? ResolveOperator(string name, IReadOnlyList<Ir.IrExpr> operands)
     {
         var candidates = PackageRegistry.Instance.Overloads(name);
         if (candidates.Count == 0) return null;
         var kinds = operands.Select(KindOf).ToList();
-        if (!kinds.Any(k => k.Kind == Kind.Record)) return null;
+        // A record, or a vector of an array type of the design (ufixed, sfixed: fixed_pkg's "abs", "+", C24b).
+        static bool OfDesign(Static k) => k.Kind == Kind.Record
+            || k.Kind == Kind.Vector && k.Record is { } family && family is not ("std_logic_vector" or "unsigned" or "signed" or "bit_vector");
+        if (!kinds.Any(OfDesign)) return null;
         var matches = candidates.Where(c => c.Parameters.Count == kinds.Count && Accepts(c, kinds)
-            && c.Parameters.Select((p, i) => OfParameter(p).Kind != Kind.Record || kinds[i].Kind == Kind.Record).All(ok => ok)).ToList();
+            && c.Parameters.Select((p, i) => !OfDesign(OfParameter(p)) || OfDesign(kinds[i])).All(ok => ok)).ToList();
         return matches.Count == 1 ? matches[0] : null;
     }
 
@@ -177,7 +180,8 @@ internal static class OverloadResolution
     {
         if (expr.Postfix.Length == 0) return Static.Unknown;
         if (expr.Postfix[^1] is Operator { OperatorType: OperatorType.COMPARATION }) return new(Kind.Boolean);
-        return KindOfItem(expr.Postfix[0]);
+        // A sign (`-to_s(x)`, WithUnarySigns' zero then the operand): the operand's type.
+        return KindOfItem(expr.Postfix is [SignZero, var operand, ..] ? operand : expr.Postfix[0]);
     }
 
     // The static type of one operand (an expression's first, or a call's argument).
@@ -203,6 +207,13 @@ internal static class OverloadResolution
             FieldRead r when r.Path.StaticFieldKind is FieldKind.Real => new(Kind.Real),   // `ztemp.re` of a complex (C24b)
             FieldRead r when r.Path.StaticShape is { } field => OfObject(field), // `a.re` (G135)
             TypeAttribute t => new(t.ScalarKind switch { "real" => Kind.Real, "integer" => Kind.Integer, _ => Kind.Unknown }), // `REAL'HIGH` (C24b)
+            // `x'high` of a local sized at the call: an integer; `'event`, `'stable`: a boolean.
+            DeferredAttribute a => new(a.AttributeName switch
+            {
+                "length" or "left" or "right" or "high" or "low" => Kind.Integer,
+                "event" or "stable" or "active" => Kind.Boolean,
+                _ => Kind.Unknown,
+            }),
             string s when HdlLiteral.TryBits(s, out string bits) => new(bits.Length == 1 && s.StartsWith('\'') ? Kind.Logic : Kind.Vector),
             _ => Static.Unknown,
         };

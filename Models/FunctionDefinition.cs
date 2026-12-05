@@ -46,6 +46,15 @@ public class FunctionDefinition
     /// </summary>
     public string? CustomReturnTypeName { get; set; }
 
+    /// <summary>The types its declarative part declares (a subtype sized at each call, C24b): its body's conversions see them.</summary>
+    public Services.TypeRegistry? LocalTypes { get; set; }
+
+    /// <summary>
+    /// Declared in a package body: its body sees the package's declarations (through the registry), never the objects of
+    /// the design that calls it (C24b: fixed_pkg's `for i in …` read a signal `i` of the caller).
+    /// </summary>
+    public bool IsPackageMember { get; set; }
+
     /// <summary>The declared return type mark (lower case), as <see cref="Variable.TypeMark"/>.</summary>
     public string? ReturnTypeMark { get; set; }
 

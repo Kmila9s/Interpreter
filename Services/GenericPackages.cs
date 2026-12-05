@@ -170,6 +170,9 @@ public static partial class GenericPackages
                     ? $"\"{formal}\" is not a generic of package \"{g.Name}\" (its generics: {string.Join(", ", g.Generics.Select(c => c.Name))})"
                     : $"the generic map of \"{instance.Name}\" has {actuals.Count} actuals; package \"{g.Name}\" has {g.Generics.Count} generics",
                     instance.Line, 0, instance.Name);
+            // A selected name (`IEEE.fixed_float_types.fixed_round`): its simple name, which the generic package's own
+            // use clause makes visible where the constant is declared (fixed_pkg's generic map).
+            if (SelectedNameRe().Match(actual) is { Success: true } selected) actual = selected.Groups["name"].Value;
             values[formal] = actual.Equals("open", StringComparison.OrdinalIgnoreCase) ? g.Generics.First(c => c.Name.Equals(formal, StringComparison.OrdinalIgnoreCase)).Default ?? actual : actual;
         }
         foreach (var c in g.Generics)
@@ -249,6 +252,9 @@ public static partial class GenericPackages
 
     [GeneratedRegex(@"\bpackage\s+(?<name>\w+)\s+is\s+new\s+(?:\w+\s*\.\s*)?(?<of>\w+)\s*", RegexOptions.IgnoreCase)]
     private static partial Regex InstanceRe();
+
+    [GeneratedRegex(@"^\s*\w+\s*\.\s*\w+\s*\.\s*(?<name>\w+)\s*$")]
+    private static partial Regex SelectedNameRe();
 
     [GeneratedRegex(@"generic\s+map\s*\(", RegexOptions.IgnoreCase)]
     private static partial Regex GenericMapRe();

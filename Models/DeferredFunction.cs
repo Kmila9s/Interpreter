@@ -222,7 +222,8 @@ public class DeferredFunction
     /// <returns>True if the function should be deferred.</returns>
     public static bool ShouldDefer(string functionName)
     {
-        return functionName.ToLower() switch
+        // Aliases defer as their function (std_ulogic_vector as std_logic_vector, C24b: a local converted in a body).
+        return Services.StandardFunctions.Canonical(functionName) switch
         {
             "rising_edge"   => true,
             "falling_edge"  => true,

@@ -146,9 +146,10 @@ public class ParameterDefinition
             variable.Size = Math.Max(Size, 1);
             if (Range is var (left, right, downto)) variable.SetDeclaredRange(left, right, downto);
         }
-        else if (actual is { Size: > 0 })
+        else if (actual is { Size: > 0 } or { HasDeclaredRange: true })
         {
-            variable.Size = actual.Size;
+            // A call's result has its range but no size of its own (C24b: to_X01(cleanvec(arg)) in fixed_pkg).
+            variable.Size = actual.Size > 0 ? actual.Size : Math.Abs(actual.LeftBound!.Value - actual.RightBound!.Value) + 1;
             if (actual.HasDeclaredRange)
                 variable.SetDeclaredRange(actual.LeftBound!.Value, actual.RightBound!.Value, actual.IsDownto);
         }

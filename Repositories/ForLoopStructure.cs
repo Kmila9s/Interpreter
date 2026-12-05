@@ -308,9 +308,14 @@ public class ForLoopStructure : ISControl
     /// Synthesizes the loop body.
     /// </summary>
     /// <param name="loopVariables">The variables in scope including the loop variable.</param>
-    private void SyntetizeLoopBody(HashSet<Variable> loopVariables) =>
+    private void SyntetizeLoopBody(HashSet<Variable> loopVariables)
+    {
+        // The loop parameter hides an object of the same name (a signal `i` of the design, C24b: fixed_pkg's
+        // `for i in arg_int'range` read it instead): the scope compares by name, so it replaces it.
+        if (_loopVar is { } parameter && loopVariables.Remove(parameter)) loopVariables.Add(parameter);
         (_reader ?? new SequentialStatementReader(_streamer, _variables))
             .WithScope(loopVariables).InLoop(LoopLabel).ReadUntil(Tasks, "end");
+    }
 
     /// <summary>
     /// The direction of a per-call range as written: <c>downto</c>, or — for a range copied from another object

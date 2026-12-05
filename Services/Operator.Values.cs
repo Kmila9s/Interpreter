@@ -69,9 +69,13 @@ public partial class Operator
     /// <summary>The unary operator (<c>not</c>, <c>abs</c>, <c>??</c>, reductions) on <paramref name="v"/>, and the form of the result.</summary>
     public IrValue Apply(IrValue v, OperandForm vf, out OperandForm form)
     {
-        object? value = ValueSetter.As(SolveUnary(v, vf), vf.Type);
-        int size = vf.Type == DATATYPES.STD_LOGIC_VECTOR && value is string bits ? bits.Length : 0;
-        form = new OperandForm(vf.Type, vf.TypeMark, size, false, "Temp", null, BoxedShapes.Of(value)) { Arith = _resultArith };
+        // A reduction (`or v`, VHDL-2008) gives one std_logic, not a vector of its operand's type (C24b: `or (v) = '1'`).
+        var type = !IsReduction ? vf.Type
+            : vf.Type == DATATYPES.BIT || string.Equals(vf.TypeMark, "bit_vector", StringComparison.OrdinalIgnoreCase) ? DATATYPES.BIT
+            : DATATYPES.STD_LOGIC;   // the element type: bit of a bit_vector
+        object? value = ValueSetter.As(SolveUnary(v, vf), type);
+        int size = type == DATATYPES.STD_LOGIC_VECTOR && value is string bits ? bits.Length : 0;
+        form = new OperandForm(type, IsReduction ? null : vf.TypeMark, size, false, "Temp", null, BoxedShapes.Of(value)) { Arith = _resultArith };
         return IrValues.Of(value ?? new object(), form.Kind);
     }
 

@@ -21,8 +21,14 @@ public static partial class StaticExpression
     /// package constant. Signals and variables are never static.
     /// </summary>
     public static Func<string, string?> ConstantsIn(params IEnumerable<Parser.Models.Variable>[] scopes) => name =>
-        scopes.SelectMany(s => s).FirstOrDefault(v => v is { IsConstant: true } && v.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value?.ToString()
-        ?? Services.PackageRegistry.Instance.GetConstant(name)?.Value?.ToString();
+    {
+        // The first object of that name decides (a parameter or a local hides a package constant). A subprogram's
+        // constant computed at each call (`constant right_index : integer := mine(arg'low, arg'low)`, C24b) is not static.
+        var declared = scopes.SelectMany(s => s).FirstOrDefault(v => v is not null && v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (declared is not null)
+            return declared is { IsConstant: true, CallInitial: null, CallRange: null } ? declared.Value?.ToString() : null;
+        return Services.PackageRegistry.Instance.GetConstant(name)?.Value?.ToString();
+    };
 
     /// <summary>
     /// Evaluates <paramref name="text"/>; names are resolved by

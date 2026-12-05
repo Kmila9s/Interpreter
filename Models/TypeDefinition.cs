@@ -181,6 +181,12 @@ public class TypeDefinition
     /// </summary>
     public string? RootName { get; set; }
 
+    /// <summary>
+    /// The range of a subtype declared in a subprogram with its parameters (<c>subtype t is signed(arg'high - arg'low downto 0)</c>,
+    /// fixed_pkg's to_s; C24b), as text: its objects take it at each call (<see cref="Parser.Models.Variable.CallRange"/>).
+    /// </summary>
+    public string? CallRange { get; set; }
+
     public TypeDefinition Constrain(int left, int right, bool isDownto)
     {
         var constrained = (TypeDefinition)MemberwiseClone();

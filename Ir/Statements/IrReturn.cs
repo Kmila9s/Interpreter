@@ -22,11 +22,13 @@ public sealed class IrReturn : IrStatement
     internal override Flow Execute(Executor x)
     {
         if (Value is null) return Flow.Return(null);
-        object value = Value.Evaluate();
         var postfix = Value.Postfix;
         bool concatenation = postfix.Length > 1 && postfix[^1] is Services.Operator { OperatorName: "&" };
-        (int, int, bool)? objectRange = postfix is [global::Parser.Models.Variable { HasDeclaredRange: true } v]
-            ? (v.LeftBound!.Value, v.RightBound!.Value, v.IsDownto)
+        // An object, or a call whose result has its range (`return to_fixed(…)`, C24b): that range.
+        var result = Value.EvaluateResult();
+        object value = result.Value!;
+        (int, int, bool)? objectRange = postfix is [global::Parser.Models.Variable or Models.DeferredUserFunction] && result.HasDeclaredRange
+            ? (result.LeftBound!.Value, result.RightBound!.Value, result.IsDownto)
             : null;
         return Flow.Return(concatenation || objectRange is not null ? new ReturnedValue(value, concatenation, objectRange) : value);
     }

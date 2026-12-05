@@ -54,6 +54,23 @@ internal sealed class ExpressionCompiler
         new ExpressionCompiler(text, scope, sourceLine, shape).Compile();
 
 
+    // The local types of the subprogram whose body is being compiled (SubprogramBody.Compile), for `t(x)` conversions.
+    [ThreadStatic] private static TypeRegistry? t_localTypes;
+    private static TypeRegistry? LocalTypes => t_localTypes;
+
+    /// <summary>While the returned scope lasts, <paramref name="types"/> are the local types conversions see.</summary>
+    internal static IDisposable WithLocalTypes(TypeRegistry? types)
+    {
+        var previous = t_localTypes;
+        t_localTypes = types ?? previous;
+        return new LocalTypesScope(previous);
+    }
+
+    private sealed class LocalTypesScope(TypeRegistry? previous) : IDisposable
+    {
+        public void Dispose() => t_localTypes = previous;
+    }
+
     /// <summary>The compiled expression.</summary>
     public IrExpr Compile()
     {
@@ -395,6 +412,17 @@ internal sealed class ExpressionCompiler
                             items.Add(IndexedResult(funcResult.result));
                             continue;
                         }
+                    }
+                    // A conversion to an array type of the design (`UNRESOLVED_ufixed(arg)`, `uf(x)`; C24b): the operand's
+                    // elements, in the type's shape; before, it was taken for an unknown function and read "0".
+                    else if (!Variables.Contains(currentItem) && PackageRegistry.Instance.GetFunction(currentItem) is null
+                             && (PackageRegistry.Instance.LookupType(currentItem) is { Kind: TypeKind.Array } || LocalTypes?.Get(currentItem) is { CallRange: not null })
+                             && MatchingClose(_currentSyntetizeIndex + 1) is var convertedClose and > 0)
+                    {
+                        string operand = string.Join(" ", _data[(_currentSyntetizeIndex + 2)..convertedClose]);
+                        _currentSyntetizeIndex = convertedClose + 1;
+                        items.Add(Compile(operand, Variables, SourceLine));
+                        continue;
                     }
                     // A package constant followed by `(` is an element of it (`eps(k)`, a ROM table: C24b), not a call.
                     else if (!Variables.Contains(currentItem) && PackageRegistry.Instance.GetConstant(currentItem) is null

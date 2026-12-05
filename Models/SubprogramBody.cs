@@ -117,12 +117,14 @@ public sealed class SubprogramBody
     {
         Parser.Services.ParseProfile.RecordCompile();
         using var inFile = Services.SkipDiagnosticLog.InFile(definition.SourceFile);   // its notices cite its own file
+        using var localTypes = Services.ExpressionCompiler.WithLocalTypes(definition.LocalTypes);   // `t(x)` of its own subtypes
         var locals = definition.LocalVariables.Select(Writable).ToArray();
         var body = new SubprogramBody(definition, formals, locals);
         register(body);
 
         HashSet<Variable> scope = [.. formals, .. locals];
-        scope.UnionWith(outer); // the formals and locals hide outer objects of the same name
+        // The formals and locals hide outer objects of the same name; a package's subprogram sees no caller's objects.
+        if (!definition.IsPackageMember) scope.UnionWith(outer);
         try
         {
             // The tokens as read, with their lines: the statements cite the lines the user wrote.
@@ -178,6 +180,9 @@ public sealed class SubprogramBody
         // A constrained array of reals, integers… (`return (x, 0.0, z)`, C24b): its element slots.
         if (definition.CustomReturnTypeName is { } array && Services.PackageRegistry.Instance.LookupType(array) is { Kind: TypeKind.Array, IsUnconstrained: false, ElementSize: > 1 } type)
             return type.ShapeArray(new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { Size = type.TotalSize });
+        // An array of logic of the design (ufixed): its type, for the overloads that differ in their result (`return saturate(…)`).
+        if (definition.CustomReturnTypeName is { } logic && Services.PackageRegistry.Instance.LookupType(logic) is { Kind: TypeKind.Array, ElementSize: <= 1 })
+            return new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { TypeMark = logic.ToLowerInvariant() };
         return definition.ReturnTypeSize > 0
             ? new Variable("return", string.Empty, definition.ReturnType == Constants.DATATYPES.UNKNOWN ? Constants.DATATYPES.STD_LOGIC_VECTOR : definition.ReturnType)
               { Size = definition.ReturnTypeSize }
