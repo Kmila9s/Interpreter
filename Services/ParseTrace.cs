@@ -68,7 +68,7 @@ public static class ParseTrace
             var tok = streamer?.Current;
             int line = tok != null ? tok.Line + 1 : 0;
             string ctx = tok != null
-                ? $"'{tok.Value}' ({tok.Type}) at Line {line}:{tok.Col + 1}"
+                ? $"{tok.Describe()} at Line {line}"
                 : "<end of stream>";
             throw new ParserSkipOverflowException(caller, cap, line, ctx);
         }
@@ -130,7 +130,8 @@ public static class ParseTrace
         {
             return caller switch
             {
-                "to_hstring" => BitsToHex(bits),
+                "to_hstring" => BitsToRadix(bits, 4),
+                "to_ostring" => BitsToRadix(bits, 3),
                 _            => bits,   // to_string / to_bstring — binary
             };
         }
@@ -143,14 +144,14 @@ public static class ParseTrace
         }
         if (val is int i)
         {
-            return caller == "to_hstring"
-                ? Convert.ToString(i, 16).ToUpperInvariant()
+            return caller is "to_hstring" or "to_ostring"
+                ? Convert.ToString(i, caller == "to_hstring" ? 16 : 8).ToUpperInvariant()
                 : i.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
         if (val is long l)
         {
-            return caller == "to_hstring"
-                ? Convert.ToString(l, 16).ToUpperInvariant()
+            return caller is "to_hstring" or "to_ostring"
+                ? Convert.ToString(l, caller == "to_hstring" ? 16 : 8).ToUpperInvariant()
                 : l.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
         // Fallback: string-ify whatever it is.
@@ -166,28 +167,30 @@ public static class ParseTrace
         return true;
     }
 
-    private static string BitsToHex(string bits)
+    /// <summary>
+    /// <paramref name="bits"/> as hex (<paramref name="bitsPerDigit"/> 4) or octal (3) digits,
+    /// padded on the left to a whole digit so the first digit carries every real bit
+    /// (<c>10101</c> → hex <c>15</c>, octal <c>25</c>).
+    /// </summary>
+    private static string BitsToRadix(string bits, int bitsPerDigit)
     {
-        // Pad-left to nibble boundary so the MSB nibble carries all
-        // meaningful bits (e.g. 5 bits `10101` → `10101` becomes `00010101`
-        // → hex `15`).
-        int padded = (bits.Length + 3) / 4 * 4;
+        int padded = (bits.Length + bitsPerDigit - 1) / bitsPerDigit * bitsPerDigit;
         string s = bits.PadLeft(padded, '0');
-        var hex = new System.Text.StringBuilder(s.Length / 4);
-        for (int i = 0; i < s.Length; i += 4)
+        var digits = new System.Text.StringBuilder(s.Length / bitsPerDigit);
+        for (int i = 0; i < s.Length; i += bitsPerDigit)
         {
-            int nibble = 0;
-            for (int j = 0; j < 4; j++)
+            int digit = 0;
+            for (int j = 0; j < bitsPerDigit; j++)
             {
                 char c = s[i + j];
-                nibble <<= 1;
-                // Treat any metavalue char as 0 for the hex render — an
+                digit <<= 1;
+                // Treat any metavalue char as 0 for the render — an
                 // arguable choice, but a printable one. Real VHDL would
                 // emit an `X` or `?` here; keep it simple for now.
-                if (c == '1' || c == 'H') nibble |= 1;
+                if (c == '1' || c == 'H') digit |= 1;
             }
-            hex.Append("0123456789ABCDEF"[nibble]);
+            digits.Append("0123456789ABCDEF"[digit]);
         }
-        return hex.ToString();
+        return digits.ToString();
     }
 }

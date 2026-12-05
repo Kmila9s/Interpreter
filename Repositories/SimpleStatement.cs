@@ -62,8 +62,10 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
     /// </summary>
     /// <param name="stream">Stream positioned on the statement's first token.</param>
     /// <param name="region">Concurrent (no <c>:=</c>) or sequential.</param>
+    /// <param name="scope">Objects visible to a sequential statement: <c>x = e;</c> takes the
+    /// assignment of its target (<c>:=</c> for a variable); null in the concurrent region.</param>
     /// <exception cref="ParserException">The statement is malformed.</exception>
-    public static SimpleStatement Read(TokenStream stream, StatementRegion region)
+    public static SimpleStatement Read(TokenStream stream, StatementRegion region, IEnumerable<Variable>? scope = null)
     {
         var first = stream.Current
             ?? throw new ParserException("Unexpected end of input where a statement was expected", stream.Previous);
@@ -96,12 +98,26 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
                 $"Statement starting with '{first.Value}' is missing its assignment operator or terminator", stream.Previous);
         bool isCall = sep.Type == OPERATORS && sep.Value == ";";
         bool isAssignment = sep.Type == OPERATORS && (sep.Value == "<=" || sep.Value == ":=");
-        if (!isCall && !isAssignment)
+        bool isEquals = sep.Type == OPERATORS && sep.Value == "=";
+        if (!isCall && !isAssignment && !isEquals)
             throw new ParserException(
                 $"Unexpected token '{sep.Value}' after '{first.Value}' — expected '<=', ':=', or ';'", sep);
-        if (region == StatementRegion.Concurrent && sep.Value == ":=")
-            throw new ParserException(
-                $"':=' cannot assign to signal '{first.Value}' in a concurrent statement; use '<='", sep);
+        string op = sep.Value;
+        if (isEquals)
+        {
+            // `y = a;`: GHDL rejects '=' as an assignment; Kmila assigns as the target takes it (rule 26).
+            op = region == StatementRegion.Sequential
+                 && scope?.FirstOrDefault(v => v.Name.Equals(first.Value, StringComparison.OrdinalIgnoreCase)) is { IsVariableObject: true }
+                ? ":=" : "<=";
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-EQUALS-ASSIGN", sep,
+                $"'{op}' is expected instead of '='", $"reads it as the assignment '{first.Value} {op} …'");
+        }
+        else if (region == StatementRegion.Concurrent && sep.Value == ":=")
+        {
+            op = "<=";
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-VARIABLE-ASSIGN", sep,
+                "':=' not allowed in concurrent statement, replaced by '<='", $"assigns signal '{first.Value}' with '<='");
+        }
         stream.MoveNext();
         string targetText = string.Join(' ', target.Select(t => t.Value));
         if (isCall) return new SimpleStatement(first, targetText, null, string.Empty, false, target);
@@ -112,9 +128,9 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
             guarded = true;
             stream.MoveNext();
         }
-        var (rhs, topLevelWhen) = ReadRhs(stream, first, sep.Value);
-        stream.MoveNext(); // ;
-        return new SimpleStatement(first, targetText, sep.Value, rhs, guarded, target) { HasTopLevelWhen = topLevelWhen };
+        var (rhs, topLevelWhen, terminated) = ReadRhs(stream, first, op);
+        if (terminated) stream.MoveNext(); // ;
+        return new SimpleStatement(first, targetText, op, rhs, guarded, target) { HasTopLevelWhen = topLevelWhen };
     }
 
     /// <summary>A name with its selectors: <c>bus(7 downto 0)</c>, <c>mem(i)(j)</c>, <c>m(i).lo</c>.</summary>
@@ -139,15 +155,17 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
         if (stream.Current is not { Type: IDENTIFIERS or QUALIFIED_IDENTIFIERS }) return null;
         stream.SetRollBack();
         try { ReadNameTarget(stream, []); return stream.Current; }
-        catch (ParserException) { return null; }
+        catch (ParserException) { /* not a name target: the caller tries the other statement forms */ return null; }
         finally { stream.RollBack(); }
     }
 
     /// <summary>
     /// Reads the right-hand side up to (not including) its <c>;</c>; also tells whether
-    /// it has a top-level <c>when</c> (a conditional assignment).
+    /// it has a top-level <c>when</c> (a conditional assignment) and whether the <c>;</c>
+    /// is there. When it is missing (the next statement already began) the stream is left
+    /// on that next statement and a conformance notice says so (rule 26).
     /// </summary>
-    private static (string Rhs, bool TopLevelWhen) ReadRhs(TokenStream stream, Token first, string op)
+    private static (string Rhs, bool TopLevelWhen, bool Terminated) ReadRhs(TokenStream stream, Token first, string op)
     {
         var rhs = new StringBuilder();
         int depth = 0;
@@ -159,12 +177,20 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
                 ?? throw new ParserException(
                     $"Unexpected end of input in the assignment to '{first.Value}' — missing ';'?", stream.Previous);
             // Stray UNKNOWN tokens (`$`, pasted mojibake) are never valid VHDL.
-            if (cur.Type == UNKNOWN && !Token.IsQualifierMarkText(cur.Value))
+            if (cur.Type == UNKNOWN && !Token.IsQualifierMarkText(cur.Value)
+                && !(history is [.., { Value: ")" }] && Token.IsAttributeMarkText(cur.Value)))
                 throw new ParserException(
                     $"Unexpected token '{cur.Value}' inside the statement — not a valid VHDL identifier, keyword, operator, or literal", cur);
             if (depth == 0 && cur.Type == KEYWORDS && StatementWords.Contains(cur.Value))
-                throw new ParserException(
-                    $"';' expected to terminate the assignment to '{first.Value}' (found '{cur.Value}')", cur);
+            {
+                // A label `lbl :` before the next statement belongs to it, not to this value.
+                int next = history.Count >= 2 && history[^1].Value == ":" && history[^2].Type == IDENTIFIERS
+                    ? history.Count - 2 : history.Count;
+                if (next == 0)
+                    throw new ParserException(
+                        $"';' expected to terminate the assignment to '{first.Value}' (found '{cur.Value}')", cur);
+                return EndBefore(stream, first, history, next, "missing \";\" at end of statement", topLevelWhen);
+            }
 
             if (cur.Value == "(") depth++;
             else if (cur.Value == ")") depth--;
@@ -173,15 +199,36 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
             // past a missing ';' into the next statement. In a variable assignment
             // a `<=` is always the relational operator, so only `:=` counts there.
             else if ((op == "<=" || cur.Value == ":=")
-                     && ConcurrentAssignmentTermination.IsStrayAssignmentOperator(cur, depth, history))
-                throw new ValidationException(
-                    $"';' expected to terminate the assignment to '{first.Value}' (found '{cur.Value}' — missing ';'?)", cur);
+                     && ConcurrentAssignmentTermination.StrayTargetStart(cur, depth, history) is var next
+                     && next != ConcurrentAssignmentTermination.NotStray)
+            {
+                if (next == 0)
+                    throw new ValidationException(
+                        $"';' expected to terminate the assignment to '{first.Value}' (found '{cur.Value}' — missing ';'?)", cur);
+                return EndBefore(stream, first, history, next,
+                    op == "<=" ? "';' expected at end of signal assignment" : "missing \";\" at end of statement", topLevelWhen);
+            }
 
             rhs.Append(cur.Value).Append(' ');
             history.Add(cur);
             stream.MoveNext();
         }
-        return (rhs.ToString().Trim(), topLevelWhen);
+        return (rhs.ToString().Trim(), topLevelWhen, true);
+    }
+
+    /// <summary>
+    /// Ends a right-hand side whose <c>;</c> is missing before <c>history[next]</c>, the
+    /// first token of the next statement: the stream goes back to that token, and the
+    /// notice is placed on the last token of this statement, where GHDL reports it.
+    /// </summary>
+    private static (string Rhs, bool TopLevelWhen, bool Terminated) EndBefore(
+        TokenStream stream, Token first, List<Token> history, int next, string ghdl, bool topLevelWhen)
+    {
+        stream.Seek(stream.Position - (history.Count - next));
+        var last = history[next - 1];
+        SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-SEMICOLON", last, ghdl,
+            $"ends the assignment to '{first.Value}' after '{last.Value}' and reads '{stream.Current?.Value}' as the next statement");
+        return (string.Join(' ', history.Take(next).Select(t => t.Value)), topLevelWhen, false);
     }
 
     /// <summary>Appends a balanced parenthesised group (stream on its <c>(</c>).</summary>

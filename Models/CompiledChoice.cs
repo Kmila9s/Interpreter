@@ -18,6 +18,9 @@ public abstract class CompiledChoice
     /// <param name="numeric">Compare as integers when both sides are numbers (expression selector).</param>
     public abstract bool Matches(string selector, bool matching, bool numeric);
 
+    /// <summary>True when whether it matches depends only on the selector's value (not on an object that changes).</summary>
+    internal virtual bool IsStatic => true;
+
     /// <summary>This choice in the IR (v3.2.4 D): a value, an object read while simulating, or a range.</summary>
     internal abstract Ir.Expressions.IrChoice View(Ir.IrScope scope);
 
@@ -89,6 +92,8 @@ public abstract class CompiledChoice
 
     private sealed class LiveChoice(Variable obj) : CompiledChoice
     {
+        internal override bool IsStatic => false;
+
         public override bool Matches(string selector, bool matching, bool numeric) =>
             CaseChoice.Matches(ValueText(obj), selector, matching, numeric);
 

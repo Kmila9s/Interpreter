@@ -87,6 +87,12 @@ public class ParameterDefinition
     /// </summary>
     /// <param name="value">The value to assign to the variable.</param>
     /// <returns>A new Variable instance.</returns>
+    /// <summary>
+    /// The type an untyped aggregate actual takes (<c>p((others => '0'))</c>): the formal's
+    /// constrained shape; null for an unconstrained formal, which gives an aggregate no width (v3.2.5 C6).
+    /// </summary>
+    public Variable? AggregateShape => IsUnconstrained ? null : CreateVariable();
+
     public Variable CreateVariable(object? value = null, Variable? actual = null)
     {
         var variable = new Variable(Name, value?.ToString() ?? "", Type)
@@ -101,6 +107,37 @@ public class ParameterDefinition
             variable.CopyShapeFrom(shaped);
             variable.Size = shaped.Size;
         }
+        // Without an actual (the body read once at analysis), a record formal takes its type's
+        // layout, so `a.re` in the body names its field (G135).
+        else if (CustomTypeName is { } named && Services.PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Record, Layout: { } layout })
+        {
+            variable.Layout = layout;
+            variable.Size = layout.Width;
+        }
+        // An enumeration of the design (`cordic_mode : cordic_mode_type`, C24b): its literals, as an object of it has.
+        else if (CustomTypeName is { } enumName && Services.PackageRegistry.Instance.LookupType(enumName) is { Kind: TypeKind.Enumeration } enumType)
+        {
+            variable.Type = Constants.DATATYPES.INTEGER;
+            variable.EnumTypeName = enumType.Name;
+            variable.EnumLiterals = enumType.EnumValues;
+        }
+        // An array of integers, reals… (`d : natural_vector`, C24b): its type's element slots, and — when the
+        // type is unconstrained — the range of the actual, or as many elements as the value holds.
+        else if (CustomTypeName is { } array && Services.PackageRegistry.Instance.LookupType(array) is { Kind: TypeKind.Array, ElementSize: > 1 } arrayType)
+        {
+            arrayType.ShapeArray(variable);
+            string bits = value?.ToString() ?? string.Empty;
+            if (arrayType.IsUnconstrained)
+            {
+                if (actual is { HasDeclaredRange: true })
+                    variable.SetDeclaredRange(actual.LeftBound!.Value, actual.RightBound!.Value, actual.IsDownto);
+                else if (bits.Length > 0 && bits.Length % arrayType.ElementSize == 0)
+                    variable.SetDeclaredRange(arrayType.UnconstrainedLow, arrayType.UnconstrainedLow + bits.Length / arrayType.ElementSize - 1, false);
+                if (variable.HasDeclaredRange)
+                    variable.ArrayLength = Math.Abs(variable.LeftBound!.Value - variable.RightBound!.Value) + 1;
+            }
+            variable.Size = bits.Length > 0 ? bits.Length : arrayType.TotalSize;
+        }
         if (Type != Constants.DATATYPES.STD_LOGIC_VECTOR) return variable;
 
         // Set once: the Size setter fits the value to it.
@@ -109,22 +146,35 @@ public class ParameterDefinition
             variable.Size = Math.Max(Size, 1);
             if (Range is var (left, right, downto)) variable.SetDeclaredRange(left, right, downto);
         }
-        else if (actual is { Size: > 0 })
+        else if (actual is { Size: > 0 } or { HasDeclaredRange: true })
         {
-            variable.Size = actual.Size;
+            // A call's result has its range but no size of its own (C24b: to_X01(cleanvec(arg)) in fixed_pkg).
+            variable.Size = actual.Size > 0 ? actual.Size : Math.Abs(actual.LeftBound!.Value - actual.RightBound!.Value) + 1;
             if (actual.HasDeclaredRange)
                 variable.SetDeclaredRange(actual.LeftBound!.Value, actual.RightBound!.Value, actual.IsDownto);
+            else
+                variable.SetDeclaredRange(0, variable.Size - 1, false);   // G141: a value without a range of its own ascends from the index type's left (LRM 9.3.2)
+        }
+        else if (value is string literal && literal.Length > 0 && StdLogic.IsVector(literal))
+        {
+            // A literal actual (`f("1010")`, G141): its subtype is the index type's, ascending from its left: (0 to n-1).
+            variable.Size = literal.Length;
+            variable.SetDeclaredRange(0, literal.Length - 1, false);
         }
         else
         {
-            // A value without its object (a literal actual): (length-1 downto 0).
-            variable.Size = value is string bits && bits.Length > 0 && StdLogic.IsVector(bits) ? bits.Length : 1;
+            // No actual (the body as declared): one element until a call gives the range.
+            variable.Size = 1;
         }
         return variable;
     }
 
-    /// <summary>The shape of the formal <see cref="CreateVariable"/> makes for this call: what a body synthesised for it depends on.</summary>
-    public static string ShapeKey(Variable formal) => $"{formal.Size}:{formal.LeftBound}:{formal.RightBound}:{formal.IsDownto}";
+    /// <summary>
+    /// True when each call gives the formal its range (an unconstrained array: its actual's), so the
+    /// body is compiled once with the formal as declared and the range applied per call (v3.2.5 D7).
+    /// </summary>
+    public bool RangePerCall => IsUnconstrained
+        || CustomTypeName is { } named && Services.PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Array, ElementSize: > 1, IsUnconstrained: true };
 
     /// <summary>
     /// Returns a string representation of the parameter.

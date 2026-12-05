@@ -1,49 +1,68 @@
-using Interpreter.Models;
 using Parser.Models;
 
 namespace Interpreter.Ir;
 
 /// <summary>
-/// The objects that hold a design's values during a run, by <see cref="IrSignal"/> (v3.2.3):
-/// until the packed storage of v3.2.5 they are the parsed objects. The engine and the run
-/// read and write through it — the App only sees <see cref="IrSignal"/>s and the engine's
+/// The values of one run of a design (v3.2.5 D1, D9): every run starts its own store
+/// (<see cref="Start"/>), so «Run again» starts from the declared values. Each object of the design
+/// has a cell here by its index (<see cref="IrSignal.Index"/>); while the run executes on a thread
+/// (<see cref="Values.EvalContext"/>), the design's objects read and write their cells (the parsed
+/// objects hold no run's values). The App only sees <see cref="IrSignal"/>s and the engine's
 /// <c>Read</c>/<c>Deposit</c>.
 /// </summary>
 internal sealed class SignalStore
 {
-    private readonly Dictionary<IrSignal, Variable> _cells;
-    private readonly Dictionary<Variable, IrSignal> _signals = new(ReferenceEqualityComparer.Instance);
-    // The port cells, as the scope a port path resolves in (VHDL: by name, case-insensitive).
-    private readonly HashSet<Variable> _portScope;
+    private readonly DesignCells _cells;
+    private readonly StoreCell?[] _values;
 
-    internal SignalStore(Dictionary<IrSignal, Variable> cells, IEnumerable<IrSignal> ports, IEnumerable<IrSignal> objects)
+    private SignalStore(DesignCells cells)
     {
         _cells = cells;
-        _portScope = [.. ports.Select(p => cells[p])];
-        Objects = [.. objects];
-    }
-
-    /// <summary>The ports and body objects (<see cref="IrDesign.Objects"/>), in order: what a run registers, settles and traces.</summary>
-    public IReadOnlyList<IrSignal> Objects { get; }
-
-    /// <summary>The object that holds <paramref name="signal"/>'s value.</summary>
-    public Variable Cell(IrSignal signal) => _cells[signal];
-
-    /// <summary>The signal whose value <paramref name="cell"/> holds (a subprogram slot: its actual's), or null.</summary>
-    public IrSignal? SignalOf(Variable cell)
-    {
-        if (_signals.Count == 0)
-            foreach (var (signal, held) in _cells) _signals.TryAdd(held, signal);
-        return _signals.GetValueOrDefault(cell.Cell);
+        _values = new StoreCell?[cells.Count];
     }
 
     /// <summary>
-    /// Writes <paramref name="value"/> to <paramref name="signal"/> (or to its <paramref name="part"/>)
+    /// Starts a run of <paramref name="cells"/>: each of <paramref name="objects"/> gets a cell holding
+    /// its declared value (the object's own).
+    /// </summary>
+    public static SignalStore Start(DesignCells cells, IEnumerable<IrSignal> objects)
+    {
+        var store = new SignalStore(cells);
+        foreach (var signal in objects)
+        {
+            var v = cells.Cell(signal);
+            store._values[signal.Index] ??= new StoreCell(v.OwnValue, Vhdl.VhdlTypes.KindOf(v), v.EnumLiterals);
+        }
+        return store;
+    }
+
+    /// <summary>The cell of object <paramref name="index"/> of <paramref name="owner"/>, when this store is that design's run; else null.</summary>
+    public StoreCell? CellOf(DesignCells owner, int index) =>
+        ReferenceEquals(owner, _cells) && (uint)index < (uint)_values.Length ? _values[index] : null;
+
+    /// <inheritdoc cref="DesignCells.Objects"/>
+    public IReadOnlyList<IrSignal> Objects => _cells.Objects;
+
+    /// <inheritdoc cref="DesignCells.Cell"/>
+    public Variable Cell(IrSignal signal) => _cells.Cell(signal);
+
+    /// <summary>The value <paramref name="signal"/> holds now (read by index: any thread).</summary>
+    public IrValue Read(IrSignal signal) =>
+        _values[signal.Index] is { } cell ? cell.Packed : StoreCell.PackedOf(Cell(signal));
+
+    /// <inheritdoc cref="DesignCells.SignalOf"/>
+    public IrSignal? SignalOf(Variable cell) => _cells.SignalOf(cell);
+
+    /// <summary>
+    /// Writes <paramref name="packed"/> to <paramref name="signal"/> (or to its <paramref name="part"/>)
     /// from outside the design: an <c>inout</c> port through <paramref name="scheduler"/>'s external
     /// driver (its value is the resolution with the design's own drivers), anything else at once.
+    /// Runs with the run's context (the objects write their cells).
     /// </summary>
-    public void Write(IrSignal signal, string value, IrPath? part, Services.SignalScheduler? scheduler)
+    public void Write(IrSignal signal, IrValue packed, IrPath? part, Services.SignalScheduler? scheduler)
     {
+        // The parsed objects take the value's text (what a stimulus always wrote).
+        string value = packed.ToString();
         if (scheduler is not null && signal.PortMode == IrPortMode.InOut)
         {
             if (part is not null) part.Target.DriveExternal(scheduler, value);
@@ -52,12 +71,4 @@ internal sealed class SignalStore
         else if (part is not null) part.Target.WriteNow(value);
         else Cell(signal).Value = value;
     }
-
-    /// <summary>
-    /// The part of a port that <paramref name="path"/> names (index, slice or field
-    /// selectors, VHDL syntax) and the port; null when no port has that name or the
-    /// selectors do not apply.
-    /// </summary>
-    internal (IrSignal Port, AssignmentTarget Target)? ResolvePort(string path) =>
-        AssignmentTarget.Resolve(path, _portScope) is { } target && SignalOf(target.Base) is { } port ? (port, target) : null;
 }

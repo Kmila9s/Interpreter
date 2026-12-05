@@ -48,8 +48,13 @@ public static class PackageSubtypeScanner
     // constant NAME : TYPE := VALUE; — extracts VALUE as int when possible.
     // Only integer-literal RHS handled; range/vector literals ignored.
     private static readonly Regex ConstantRe = new(
-        @"\bconstant\s+(?<name>\w+)\s*:\s*\w+(?:\s*\([^)]*\))?\s*:=\s*(?<val>[^;]+?)\s*;",
+        @"\bconstant\s+(?<name>\w+)\s*:\s*(?<type>\w+)(?:\s*\([^)]*\))?\s*:=\s*(?<val>[^;]+?)\s*;",
         RegexOptions.IgnoreCase | RegexOptions.Multiline);
+
+    /// <summary>The value text of a constant of <paramref name="package"/> declared so far, else of any package.</summary>
+    private static Func<string, string?> PackageConstant(PackageDefinition package) => name =>
+        package.Constants.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value?.ToString()
+        ?? PackageRegistry.Instance.GetConstant(name)?.Value?.ToString();
 
     /// <summary>
     /// Scans a VHDL file for package-declared subtypes and registers each
@@ -62,11 +67,27 @@ public static class PackageSubtypeScanner
     public static void ScanFile(string filePath)
     {
         if (!File.Exists(filePath)) return;
+        ScanText(GenericPackages.Read(filePath), filePath);
+    }
 
+    /// <summary>
+    /// The declarations of <c>STD.STANDARD</c> Kmila does not build in (C9): the kinds and
+    /// statuses of <c>file_open</c>, visible everywhere like the rest of the package.
+    /// </summary>
+    public const string StandardDeclarations = """
+        package standard is
+          type file_open_kind is (read_mode, write_mode, append_mode);
+          type file_open_status is (open_ok, status_error, name_error, mode_error);
+        end package standard;
+        """;
+
+    /// <summary><see cref="ScanFile"/> of the text <paramref name="text"/> of <paramref name="filePath"/>.</summary>
+    public static void ScanText(string source, string filePath)
+    {
         // Strip line-comments (string-aware) -- they can hide inside package
         // bodies and confuse the greedy match. Line breaks are kept, so an
         // offset in this text is on the same line as in the file.
-        string src = VhdlText.StripLineComments(File.ReadAllText(filePath));
+        string src = VhdlText.StripLineComments(source);
 
         var registry = PackageRegistry.Instance;
 
@@ -121,6 +142,22 @@ public static class PackageSubtypeScanner
                     // Single-bit literal — keep the bare character.
                     valObj = cVal.Substring(1, 1);
                 }
+                else if (cn.Groups["type"].Value.ToLowerInvariant() is "integer" or "natural" or "positive"
+                         && StaticExpression.TryEvaluate(cVal, PackageConstant(pkgDef), out long folded)
+                         && folded is >= int.MinValue and <= int.MaxValue)
+                {
+                    // An integer expression over literals and the constants before it
+                    // (`2 ** WIDTH - 1`, `WIDTH * 2`; C24b): before, only a literal had a value.
+                    valObj = (int)folded;
+                }
+
+                // A real literal (`MATH_PI : REAL := 3.14159_26535…`, C24b): a real object, as an architecture's.
+                if (valObj is null && cn.Groups["type"].Value.Equals("real", StringComparison.OrdinalIgnoreCase)
+                    && double.TryParse(cleaned, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double real))
+                {
+                    registry.RegisterConstant(new Variable { Name = cName, Value = real, Type = Constants.DATATYPES.INTEGER, TypeMark = "real" }, pkgName);
+                    continue;
+                }
 
                 if (valObj != null)
                 {
@@ -165,23 +202,26 @@ public static class PackageSubtypeScanner
             // architecture's own type parser (bounds see the constants from
             // pass 1). Enum literals become package constants so a design
             // that `use`s the package resolves them like any other constant.
-            foreach (var type in VariableSyntetizer.RegisterTypeDeclarations(body, pkgDef.Types))
+            int bodyLine = new DesignLibrary.LineIndex(src).LineOf(pkg.Groups["body"].Index);
+            foreach (var type in VariableSyntetizer.RegisterTypeDeclarations(body, pkgDef.Types, bodyLine))
             {
                 if (type.Kind != TypeKind.Enumeration) continue;
                 foreach (var literal in type.LiteralConstants())
                     if (pkgDef.Constants.All(c => !c.Name.Equals(literal.Name, StringComparison.OrdinalIgnoreCase)))
                         registry.RegisterConstant(literal, pkgName);
             }
+            // Pass 4: the constants pass 1 did not read (arrays, records), now that the types are known.
+            VariableSyntetizer.RegisterPackageConstants(body, filePath, bodyLine, pkgName, pkgDef.Types);
         }
 
-        // Package bodies: register their procedures (with bodies) for call sites, each
+        // Package bodies: register their subprograms (with bodies) for call sites, each
         // body with the file and line it starts on.
         DesignLibrary.LineIndex? lines = null;
         foreach (Match body in PackageBodyRe.Matches(src))
         {
             var text = body.Groups["body"];
             lines ??= new DesignLibrary.LineIndex(src);
-            VariableSyntetizer.RegisterPackageBodyProcedures(text.Value, filePath, lines.LineOf(text.Index));
+            VariableSyntetizer.RegisterPackageBodySubprograms(text.Value, filePath, lines.LineOf(text.Index), body.Groups["name"].Value);
         }
     }
 

@@ -67,18 +67,6 @@ public class ComponentInstance
     /// </summary>
     public string LibraryName { get; set; } = "work";
 
-    /// <summary>
-    /// Gets or sets the generic map associations.
-    /// Key is the generic parameter name, Value is the actual value/expression.
-    /// </summary>
-    public Dictionary<string, object> GenericMap { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// Gets or sets the port map associations.
-    /// Key is the port name, Value is the connected signal name or expression.
-    /// </summary>
-    public Dictionary<string, string> PortMap { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-
     /// <summary>The port map's associations as written (<c>formal =&gt; actual</c> or a positional actual), in order.</summary>
     public List<string> PortAssociations { get; } = [];
 
@@ -146,10 +134,18 @@ public class EntityRegistry
 
         _scannedFiles.Add(filePath);
 
-        var stream = TokenStream.FromLines(File.ReadAllLines(filePath));
-
+        // Only the file's entity declarations are tokenized (v3.2.5 D10: the whole file was, and the
+        // parse tokenizes it again; the extraction is DesignLibrary's).
         int entitiesFound = 0;
+        foreach (string entityText in DesignLibrary.EntityTexts(GenericPackages.Read(filePath)))
+            entitiesFound += ScanEntities(TokenStream.FromLines(entityText.Split('\n')), filePath);
+        return entitiesFound;
+    }
 
+    // The entity declarations in stream (registered), counted.
+    private int ScanEntities(TokenStream stream, string filePath)
+    {
+        int entitiesFound = 0;
         while (stream.Current != null)
         {
             if (stream.Current.Value.ToLower() == "entity")
@@ -233,7 +229,7 @@ public class EntityRegistry
             else if (currentVal == "end")
             {
                 // End of entity declaration
-                SkipToSemicolon(stream);
+                stream.SkipPastSemicolon();
                 break;
             }
             else
@@ -365,19 +361,6 @@ public class EntityRegistry
         }
 
         return result;
-    }
-
-    /// <summary>
-    /// Skips tokens until semicolon.
-    /// </summary>
-    private void SkipToSemicolon(TokenStream stream)
-    {
-        while (stream.Current != null && stream.Current.Value != ";")
-        {
-            stream.MoveNext();
-        }
-        if (stream.Current?.Value == ";")
-            stream.MoveNext();
     }
 
     /// <summary>

@@ -9,8 +9,7 @@ namespace Interpreter.Models;
 /// that expression (never frozen into a value when parsed). Its association list is bound
 /// once (<see cref="ParameterAssociation"/>: positional, named, defaults) and each actual
 /// compiled once; each evaluation reads the actuals' current values (copy-in) and runs the
-/// function's <see cref="SubprogramBody"/> — compiled once per shape of its unconstrained
-/// formals — in a fresh <see cref="Activation"/> (v3.2.2), so recursion and nested calls keep
+/// function's <see cref="SubprogramBody"/> — compiled once — in a fresh <see cref="Activation"/> (v3.2.2), so recursion and nested calls keep
 /// their own formals and locals.
 /// </summary>
 public class DeferredUserFunction
@@ -41,18 +40,21 @@ public class DeferredUserFunction
     /// <summary>The compiled actuals: in formal order (null = no actual) with a declaration, as written without one.</summary>
     internal IReadOnlyList<Ir.IrExpr?> Actuals => _args;
 
-    /// <summary>The body compiled for this call's formals, or null (compiled per shape when called).</summary>
-    internal SubprogramBody? Body => _body;
+    /// <summary>
+    /// The body the IR describes for this call (synthesis, flow): the subprogram's when no formal takes its
+    /// range from the call; null otherwise (its widths are known only while running; v3.2.5 D7).
+    /// </summary>
+    internal SubprogramBody? DescribedBody => _definition is { } d && !d.Parameters.Any(p => p.IsUnconstrained) ? _body : null;
 
     /// <summary>Return type declared by the function signature. Copied
     /// into the produced <see cref="Variable"/> so downstream operators
     /// see the correct <c>DATATYPES</c>.</summary>
-    public DATATYPES ReturnType { get; }
+    public DATATYPES ReturnType { get; private set; }
 
     /// <summary>Declared return-type size (bit-width) for vector return
     /// types. Zero when the function returns a scalar or the size is
     /// unspecified.</summary>
-    public int ReturnTypeSize { get; }
+    public int ReturnTypeSize { get; private set; }
 
     /// <summary>The objects visible at the call (what its actuals, and the body compiled for it, resolve against).</summary>
     public HashSet<Variable> Variables { get; }
@@ -66,13 +68,15 @@ public class DeferredUserFunction
     /// <param name="returnTypeSize">The return-type bit width for vector returns; zero for scalars.</param>
     /// <param name="variables">The live scope the argument expressions resolve against.</param>
     /// <param name="line">The 1-based source line of the expression with the call (0 = unknown).</param>
+    /// <param name="expected">The type the call's value goes to, for overloads that differ only in their result; null when unknown.</param>
     public DeferredUserFunction(
         string functionName,
         IReadOnlyList<string> argExpressions,
         DATATYPES returnType,
         int returnTypeSize,
         HashSet<Variable> variables,
-        int line = 0)
+        int line = 0,
+        Variable? expected = null)
     {
         FunctionName = functionName;
         _line = line;
@@ -81,25 +85,46 @@ public class DeferredUserFunction
         ReturnTypeSize = returnTypeSize;
         Variables = variables;
         _resultName = $"UserFunction-{functionName}";
-        _definition = PackageRegistry.Instance.GetFunction(functionName);
+        _resultArith = PackageRegistry.Instance.ArithmeticFor(_resultName);
+        _definition = Services.OverloadResolution.Resolve(functionName, argExpressions, variables, line, expected);
+        if (_definition is not null && !ReferenceEquals(_definition, PackageRegistry.Instance.GetFunction(functionName)))
+        {
+            // Another overload than the last declared (G110): its own return type and width.
+            ReturnType = _definition.ReturnType;
+            ReturnTypeSize = _definition.ReturnTypeSize;
+            _returnTypeMark = _definition.ReturnTypeMark ?? string.Empty;
+        }
         if (_definition is null)
         {
             _args = [.. argExpressions.Select(a => ExpressionCompiler.Compile(a, variables))];
             return;
         }
         _args = [.. ParameterAssociation.Bind(_definition.Parameters, argExpressions, functionName, line)
-            .Select(a => a is null ? null : ExpressionCompiler.Compile(a, variables))];
-        // Compiled now when the formals' shapes are fixed (else per call shape, and checked now with the
-        // declared formals): a body that does not compile, or a function that waits, is an analysis error (v3.2.4 E).
-        if (!_definition.Parameters.Any(p => p.IsUnconstrained))
-            _body = SubprogramBody.For(_definition, i => _definition.Parameters[i].CreateVariable(), variables);
-        else
-            SubprogramBody.ForAnalysis(_definition, variables);
+            .Select((a, i) => a is null ? null : ExpressionCompiler.Compile(a, variables, line, _definition.Parameters[i].AggregateShape))];
+        // Compiled now, once (v3.2.5 D7): a body that does not compile, or a function that waits, is an
+        // analysis error (v3.2.4 E).
+        _body = SubprogramBody.For(_definition, variables);
     }
 
-    /// <summary>The body for formals shaped by these actuals (unconstrained formals), compiled per shape.</summary>
-    private SubprogramBody BodyFor(object?[] values, Variable?[] actuals) =>
-        SubprogramBody.For(_definition!, i => _definition!.Parameters[i].CreateVariable(values[i], actuals[i]), Variables);
+    /// <summary>
+    /// A call of <paramref name="definition"/> — a user-declared operator (<c>function "+" (l, r : complex)</c>)
+    /// — with its operands, compiled already (<see cref="Services.UserOperators"/>, C24b).
+    /// </summary>
+    internal DeferredUserFunction(FunctionDefinition definition, IReadOnlyList<Ir.IrExpr> operands, HashSet<Variable> variables, int line)
+    {
+        FunctionName = definition.Name;
+        _line = line;
+        ArgExpressions = [.. operands.Select(o => o.Text)];
+        _definition = definition;
+        ReturnType = definition.ReturnType;
+        ReturnTypeSize = definition.ReturnTypeSize;
+        _returnTypeMark = definition.ReturnTypeMark ?? string.Empty;
+        Variables = variables;
+        _resultName = $"UserFunction-{definition.Name}";
+        _resultArith = PackageRegistry.Instance.ArithmeticFor(_resultName);
+        _args = [.. operands];
+        _body = SubprogramBody.For(definition, variables);
+    }
 
     /// <summary>
     /// Evaluates each actual now (copy-in), runs the function's compiled body in a fresh
@@ -107,6 +132,98 @@ public class DeferredUserFunction
     /// Runs on every evaluation of the enclosing expression.
     /// </summary>
     public Variable Evaluate()
+    {
+        var returned = Run();
+        var resultVar = new Variable(_resultName, Value(returned) ?? "0", ResultType);
+        if (ReturnTypeSize > 0) resultVar.Size = ReturnTypeSize;
+        resultVar.PortType = PortType.OUT;
+        resultVar.TypeMark = ResultTypeMark;
+        if (ResultRange(returned, resultVar.Value?.ToString()?.Length ?? 0) is { } range)
+            resultVar.SetDeclaredRange(range.Left, range.Right, range.Downto);
+        // An array of reals, integers… (`h(4.0)(0)`, C24b): its element slots, so an element of it decodes.
+        if (!_arrayTypeResolved)
+        {
+            _arrayType = _definition?.CustomReturnTypeName is { } named && PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Array, ElementSize: > 1 } t ? t : null;
+            _arrayTypeResolved = true;   // looked up once, also when it is not such an array (ufixed, sfixed)
+        }
+        _arrayType?.ShapeArray(resultVar);
+        return resultVar;
+    }
+
+    /// <summary>
+    /// The current result packed, and its form — what <see cref="Evaluate"/> returns, without the
+    /// result object (v3.2.5 C5; the actuals still go through objects until activations bind slots, D9).
+    /// </summary>
+    internal Ir.IrValue EvaluateValue(out Ir.Values.OperandForm form)
+    {
+        var (stored, size) = FitReturn(Value(Run()) ?? "0");
+        var boxed = Ir.Values.BoxedShapes.Of(stored);
+        form = _lastForm is { } l && l.Size == size && l.Boxed == boxed
+            ? l
+            : (_lastForm = new Ir.Values.OperandForm(ResultType, ResultTypeMark, size, false, _resultName, null, boxed) { Arith = _resultArith });
+        return Ir.IrValues.Of(stored, form.Kind);
+    }
+
+    // The result's arithmetic, fixed when the call is compiled (v3.2.5 C7).
+    private readonly Signedness _resultArith;
+    // The array type of the result, when it is one with element slots (looked up at the first call).
+    private TypeDefinition? _arrayType;
+    private bool _arrayTypeResolved;
+
+    private Ir.Values.OperandForm? _lastForm;
+
+    /// <summary>
+    /// The returned value as the result object stores it: the value setter of the return type,
+    /// then — for a declared return width — Variable's Size rule (a vector of another length is
+    /// truncated keeping the right or padded with 'U'; plan v325CD point 11, to «Pendientes»: GHDL
+    /// rejects a return of the wrong length instead).
+    /// </summary>
+    private (object Value, int Size) FitReturn(object rv)
+    {
+        object stored = Ir.Values.ValueSetter.As(rv, ResultType) ?? new object();
+        if (ReturnTypeSize <= 0) return (stored, 0);
+        return ResultType == DATATYPES.STD_LOGIC_VECTOR && stored is string bits
+            ? Ir.Values.ValueSetter.Sized(bits, ReturnTypeSize)
+            : (stored, ReturnTypeSize);
+    }
+
+    private DATATYPES ResultType => ReturnType == DATATYPES.UNKNOWN ? DATATYPES.STD_LOGIC_VECTOR : ReturnType;
+
+    // The returned value without what fixes its range (Ir.ReturnedValue).
+    private static object? Value(object? returned) => returned is Ir.ReturnedValue r ? r.Value : returned;
+
+    /// <summary>
+    /// The index range of the result when the return type is unconstrained (G125c): the returned
+    /// object's declared range, or — for a concatenation of a one-dimensional array of bits or
+    /// characters — the index subtype's left bound, ascending (0 for <c>natural</c>, 1 for
+    /// <c>string</c>'s <c>positive</c>; LRM 9.2.5). Null keeps <c>(length-1 downto 0)</c>.
+    /// </summary>
+    private (int Left, int Right, bool Downto)? ResultRange(object? returned, int length)
+    {
+        if (returned is not Ir.ReturnedValue r || ReturnTypeSize > 0) return null;
+        if (r.ObjectRange is { } range) return range;
+        if (!r.Concatenation || length == 0 || ResultTypeMark is not { } mark || !BitArrayIndexLeft.TryGetValue(mark, out int left)) return null;
+        return (left, left + length - 1, false);
+    }
+
+    // The one-dimensional arrays of one-character elements and the left bound of their index subtype.
+    private static readonly Dictionary<string, int> BitArrayIndexLeft = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["std_logic_vector"] = 0, ["std_ulogic_vector"] = 0, ["bit_vector"] = 0, ["unsigned"] = 0, ["signed"] = 0, ["string"] = 1,
+    };
+
+    private string? ResultTypeMark
+    {
+        get
+        {
+            _returnTypeMark ??= (Services.FunctionRegistry.Instance.Get(FunctionName)
+                ?? Services.PackageRegistry.Instance.GetFunction(FunctionName))?.ReturnTypeMark ?? string.Empty;
+            return _returnTypeMark.Length == 0 ? null : _returnTypeMark;
+        }
+    }
+
+    // Copy-in of the actuals, the body in a fresh activation, and its return value ("0" without a definition).
+    private object? Run()
     {
         object? rv = "0";
         if (_definition is not null)
@@ -116,29 +233,20 @@ public class DeferredUserFunction
             for (int i = 0; i < _args.Length; i++)
             {
                 if (_args[i] is not { } arg) continue;
-                // A fresh result per call, as a stand-alone expression yields it: an unconstrained
-                // formal takes its shape from it (G101).
-                actuals[i] = new Variable("ConditionResult", "false", DATATYPES.BOOLEAN) { PortType = PortType.OUT, Value = arg.Evaluate() };
+                // The result as a stand-alone expression yields it, with its range: an unconstrained formal takes
+                // its shape from it (G101; `arg'low` of a ufixed actual (3 downto -4) is -4, C24b). Only its shape
+                // and value are read: the formal is a fresh cell (Activation.CopyIn).
+                actuals[i] = arg.EvaluateResult();
                 values[i] = actuals[i]!.Value;
             }
-            var body = _body ?? BodyFor(values, actuals);
+            var body = _body!;
             var cells = new Variable[values.Length];
-            for (int i = 0; i < cells.Length; i++) cells[i] = Activation.CopyIn(body, i, values[i]);
+            // A formal whose range each call gives takes this actual's (v3.2.5 D7; G141: a literal ascends from 0).
+            for (int i = 0; i < cells.Length; i++)
+                cells[i] = Activation.CopyIn(body, i, values[i],
+                    body.Formals[i].FormalRangePerCall ? _definition.Parameters[i].CreateVariable(values[i], actuals[i]) : null);
             rv = Services.Execution.Executor.RunFunction(new Activation(body, cells, [], []), _line);
         }
-
-        var resultType = ReturnType == DATATYPES.UNKNOWN
-            ? DATATYPES.STD_LOGIC_VECTOR
-            : ReturnType;
-        var resultVar = new Variable(
-            _resultName,
-            rv ?? "0",
-            resultType);
-        if (ReturnTypeSize > 0) resultVar.Size = ReturnTypeSize;
-        resultVar.PortType = PortType.OUT;
-        resultVar.TypeMark = _returnTypeMark ??= (Services.FunctionRegistry.Instance.Get(FunctionName)
-            ?? Services.PackageRegistry.Instance.GetFunction(FunctionName))?.ReturnTypeMark ?? string.Empty;
-        if (resultVar.TypeMark.Length == 0) resultVar.TypeMark = null;
-        return resultVar;
+        return rv;
     }
 }

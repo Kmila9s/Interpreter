@@ -33,6 +33,9 @@ public sealed class Aggregate : IDeferredOperand
 
     private readonly Variable? _shape;
     private readonly IReadOnlyList<Element> _elements;
+
+    /// <summary>The element values evaluated while running (for the objects they read).</summary>
+    internal IEnumerable<Ir.IrExpr> ValueExpressions => _elements.Select(e => e.Value).OfType<Ir.IrExpr>();
     private readonly HashSet<Variable> _scope;
 
     /// <summary>Element templates of arrays of vectors without one (by width), for nested aggregates.</summary>
@@ -174,8 +177,7 @@ public sealed class Aggregate : IDeferredOperand
             {
                 if (choice is OthersChoice) { others = e; continue; }
                 if (choice is not IndexChoice ix) continue;
-                int left = ix.Left.Evaluate(), right = ix.Right?.Evaluate() ?? left;
-                if (left < 0 || right < 0) continue;
+                if (ix.Left.Evaluate() is not int left || (ix.Right is null ? left : ix.Right.Evaluate()) is not int right) continue;
                 string bits = UnitBits(e, unit, shape.ElementShape);
                 for (int index = Math.Min(left, right); index <= Math.Max(left, right); index++)
                     if (VectorIndexing.Element(shape, index, width) is { } slot)
@@ -197,6 +199,8 @@ public sealed class Aggregate : IDeferredOperand
 
     private string UnitBits(Element e, int width, Variable? elementShape)
     {
+        // An integer, enumeration or real element is encoded like a record field (G129).
+        if (e.NestedInner is null && FieldCodec.ElementSlot(elementShape, width) is { } slot) return FieldCodec.Encode(slot, ValueOf(e));
         if (e.NestedInner is null) return VectorBits(ValueOf(e), width);
         if (elementShape is null && !_unitShapes.TryGetValue(width, out elementShape))
             _unitShapes[width] = elementShape = new Variable { Type = Constants.DATATYPES.STD_LOGIC_VECTOR, Size = width };
@@ -243,6 +247,9 @@ public sealed class Aggregate : IDeferredOperand
     {
         if (text.Equals("others", StringComparison.OrdinalIgnoreCase)) return new OthersChoice();
         if (shape?.Layout is not null) return new NameChoice(text);
+        // `fr'range => '0'` (C24b): the object's range, its bounds read where the aggregate is evaluated.
+        if (RangeAttribute.Match(text) is { } range)
+            return new IndexChoice(IndexValue.Parse(range.Left, scope), IndexValue.Parse(range.Right, scope));
         var (left, right, _) = AssignmentTarget.SplitRange(text);
         return new IndexChoice(IndexValue.Parse(left, scope), right is null ? null : IndexValue.Parse(right, scope));
     }

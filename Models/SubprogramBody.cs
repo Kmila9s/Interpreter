@@ -8,11 +8,10 @@ using Constants = Parser.Models.Constants;
 namespace Interpreter.Models;
 
 /// <summary>
-/// A function's or procedure's body, compiled once per shape of its unconstrained formals
-/// (v3.2.2) against <i>slots</i>: one object per formal, per local and per <c>for</c>
-/// parameter of the body. The compiled statements read and write the slots; each call runs
-/// with its own <see cref="Activation"/>, whose cells the slots forward to
-/// (<see cref="Variable.BindCell"/>) — so a call never re-parses text, recursion has a frame
+/// A function's or procedure's body, compiled once (v3.2.5 D7) against <i>slots</i>: one object
+/// per formal, per local and per <c>for</c> parameter of the body. The compiled statements read and
+/// write the slots; each call runs with its own <see cref="Activation"/>, where each slot finds its
+/// cell (<see cref="Variable.SlotOwner"/>) — so a call never re-parses text, recursion has a frame
 /// per level, and two processes inside the same procedure keep their own values.
 /// </summary>
 public sealed class SubprogramBody
@@ -33,6 +32,24 @@ public sealed class SubprogramBody
     /// <summary>One slot per <c>for</c> loop parameter of the body.</summary>
     internal Variable[] Loops { get; private set; } = [];
 
+    /// <summary>
+    /// The locals whose index range is written with the parameters (<see cref="Variable.CallRange"/>):
+    /// the local's index and its bounds, compiled once against the body's slots and evaluated when
+    /// each call starts (<see cref="Activation.Enter"/>).
+    /// </summary>
+    /// <summary>
+    /// The locals whose range is written with the parameters (<see cref="Variable.CallRange"/>), compiled once: its
+    /// bounds, and its direction — fixed, or read at the call (<c>Ascending</c>) for a range copied from another
+    /// object (<c>variable r : t (arg'range)</c>, C24b).
+    /// </summary>
+    internal (int Local, Ir.IrExpr Left, Ir.IrExpr Right, bool Downto, Ir.IrExpr? Ascending)[] LocalRanges { get; private set; } = [];
+
+    /// <summary>The locals whose initial value reads objects (<see cref="Variable.CallInitial"/>), in declaration order, compiled once.</summary>
+    internal (int Local, Ir.IrExpr Value)[] LocalInitials { get; private set; } = [];
+
+    /// <summary>The formals whose range each call gives (their actual's, v3.2.5 D7): the activation applies it to their slots.</summary>
+    internal int[] PerCallFormals { get; private set; } = [];
+
     private SubprogramBody(FunctionDefinition definition, Variable[] formals, Variable[] locals)
     {
         Definition = definition;
@@ -41,72 +58,85 @@ public sealed class SubprogramBody
     }
 
     /// <summary>
-    /// The body of <paramref name="definition"/> for the formals <paramref name="formal"/> makes
-    /// (index → the formal shaped for this call), compiled on first use with the objects of
-    /// <paramref name="outer"/> visible to it.
+    /// The body of <paramref name="definition"/>, compiled once (v3.2.5 D7) with its formals as
+    /// declared and the objects of <paramref name="outer"/> visible to it: a formal whose range each
+    /// call gives (<see cref="ParameterDefinition.RangePerCall"/>) is read with the range the call's
+    /// activation applies. Its compile errors and its wait rules are the design's errors, as in GHDL,
+    /// whether the subprogram is called or not (v3.2.4 E).
     /// </summary>
-    internal static SubprogramBody For(FunctionDefinition definition, Func<int, Variable> formal, HashSet<Variable> outer)
+    internal static SubprogramBody For(FunctionDefinition definition, HashSet<Variable> outer)
+    {
+        if (definition.CompiledBody is { } compiled) return compiled;
+        var formals = definition.Parameters.Select(p =>
+        {
+            var formal = p.CreateVariable();
+            formal.FormalRangePerCall = p.RangePerCall;
+            return formal;
+        }).ToArray();
+        return Compile(definition, formals, outer, b => definition.CompiledBody = b, () => definition.CompiledBody = null);
+    }
+
+    /// <summary>The first wait this body reaches (searched once by <see cref="Ir.Vhdl.VhdlWaitRules"/>); null until searched.</summary>
+    internal FirstWaitResult? FirstWaitSearch { get; set; }
+
+    /// <summary>A finished wait search: <see cref="Site"/> is null when the body never waits.</summary>
+    internal sealed record FirstWaitResult(Ir.Vhdl.WaitSite? Site);
+
+    /// <summary>
+    /// A body of <paramref name="definition"/> for the IR to describe a call (synthesis, flow; never run):
+    /// compiled for the shapes <paramref name="formal"/> gives its unconstrained formals, once per shape,
+    /// outside the simulation. The simulation runs the single body (<see cref="For"/>).
+    /// </summary>
+    internal static SubprogramBody Shaped(FunctionDefinition definition, Func<int, Variable> formal, HashSet<Variable> outer)
     {
         var parameters = definition.Parameters;
-        var shaped = new Variable?[parameters.Count];
         var key = new System.Text.StringBuilder();
+        var formals = new Variable[parameters.Count];
         for (int i = 0; i < parameters.Count; i++)
         {
-            if (!parameters[i].IsUnconstrained) continue;
-            shaped[i] = formal(i);
-            key.Append(i).Append('=').Append(ParameterDefinition.ShapeKey(shaped[i]!)).Append(';');
+            formals[i] = formal(i);
+            if (parameters[i].IsUnconstrained)
+                key.Append(i).Append('=').Append($"{formals[i].Size}:{formals[i].LeftBound}:{formals[i].RightBound}:{formals[i].IsDownto}").Append(';');
         }
-        string shapeKey = key.ToString();
-        if (definition.Bodies.TryGetValue(shapeKey, out var body)) return body;
-
-        var formals = new Variable[parameters.Count];
-        for (int i = 0; i < formals.Length; i++) formals[i] = shaped[i] ?? formal(i);
-        return Compile(definition, formals, outer,
-            b => definition.Bodies[shapeKey] = b, () => definition.Bodies.Remove(shapeKey));
+        string shape = key.ToString();
+        if (definition.ShapedBodies.TryGetValue(shape, out var body)) return body;
+        return Compile(definition, formals, outer, b => definition.ShapedBodies[shape] = b, () => definition.ShapedBodies.Remove(shape));
     }
 
-    /// <summary>
-    /// A body of <paramref name="definition"/> to check at analysis (v3.2.4 E): one already
-    /// compiled for a call, else one compiled now with the declared formals and kept apart
-    /// (<see cref="FunctionDefinition.AnalysisBody"/>), never run. Its compile errors and its
-    /// wait rules are the design's errors, as in GHDL, whether the subprogram is called or not.
-    /// </summary>
-    internal static SubprogramBody ForAnalysis(FunctionDefinition definition, HashSet<Variable> outer)
-    {
-        if (definition.Bodies.Values.FirstOrDefault() is { } compiled) return compiled;
-        if (definition.AnalysisBody is { } checkedBody) return checkedBody;
-        var formals = definition.Parameters.Select(p => p.CreateVariable()).ToArray();
-        return Compile(definition, formals, outer, b => definition.AnalysisBody = b, () => definition.AnalysisBody = null);
-    }
-
-    /// <summary>
-    /// Reads and lowers the body for <paramref name="formals"/>, registered (through
-    /// <paramref name="register"/>) before its statements are read so a recursive call finds it,
-    /// and unregistered when it is not a body (a syntax error, or a function that waits: R2).
-    /// </summary>
     private static SubprogramBody Compile(FunctionDefinition definition, Variable[] formals, HashSet<Variable> outer,
         Action<SubprogramBody> register, Action unregister)
     {
         Parser.Services.ParseProfile.RecordCompile();
+        using var inFile = Services.SkipDiagnosticLog.InFile(definition.SourceFile);   // its notices cite its own file
+        using var localTypes = Services.ExpressionCompiler.WithLocalTypes(definition.LocalTypes);   // `t(x)` of its own subtypes
         var locals = definition.LocalVariables.Select(Writable).ToArray();
         var body = new SubprogramBody(definition, formals, locals);
         register(body);
 
         HashSet<Variable> scope = [.. formals, .. locals];
-        scope.UnionWith(outer); // the formals and locals hide outer objects of the same name
+        // The formals and locals hide outer objects of the same name; a package's subprogram sees no caller's objects.
+        if (!definition.IsPackageMember) scope.UnionWith(outer);
         try
         {
             // The tokens as read, with their lines: the statements cite the lines the user wrote.
-            body.Tasks = ParseStatements(new TokenStream([.. definition.Body]), scope);
+            body.Tasks = ParseStatements(new TokenStream([.. definition.Body]), scope, ReturnShapeOf(definition));
             body.Statements = Ir.Vhdl.VhdlStatementLowering.Lower(body.Tasks);
-            // R2 (LRM 4.2): a function must not wait, directly or through a procedure it calls.
+            // R2 (LRM 4.2): a function must not wait, directly or through a procedure it calls. Rule 26:
+            // it runs, the wait doing nothing (a function evaluates in one instant), and says so.
             if (definition.IsFunction && Ir.Vhdl.VhdlWaitRules.FirstWait(body.Statements) is { } site)
-                throw Ir.Vhdl.VhdlWaitRules.FunctionWaits(definition.Name, site);
+                SkipDiagnosticLog.Instance.AddConformance("GHDL-WAIT-IN-FUNCTION", "wait",
+                    Ir.Vhdl.VhdlWaitRules.FunctionWaits(definition.Name, site).Reason,
+                    "evaluates the function in one instant: the wait does nothing", site.At.SourceLine, file: definition.SourceFile);
         }
         catch (ParserException e) when (definition.SourceFile is { } file && e.File is null)
         {
             unregister(); // not a body: the next call reports the error again
             throw e.Relocated(file, e.Line); // a body of another file: its lines are that file's
+        }
+        catch (Parser.Repositories.TokenStream.StreamerException e) when (definition.SourceFile is { } file && e.File is null)
+        {
+            unregister(); // as above, for a token the grammar did not expect
+            throw e.Relocated(file, e.Line);
         }
         catch
         {
@@ -114,16 +144,43 @@ public sealed class SubprogramBody
             throw;
         }
         body.Loops = [.. Ir.IrWalk.Descendants(body.Statements).OfType<Ir.IrLoop>().Select(l => l.Range?.LoopVar).OfType<Variable>()];
+        body.LocalRanges = [.. locals.Select((local, i) => (local, i)).Where(l => l.local.CallRange is not null)
+            .Select(l => CompileRange(l.i, l.local.CallRange!, scope, definition))
+            .OfType<(int, Ir.IrExpr, Ir.IrExpr, bool, Ir.IrExpr?)>()];
+        body.LocalInitials = [.. locals.Select((local, i) => (local, i)).Where(l => l.local.CallInitial is not null)
+            .Select(l => (l.i, Services.ExpressionCompiler.Compile(l.local.CallInitial!, scope, definition.Body.FirstOrDefault()?.SourceLine ?? 0, l.local)))];
         body.SlotArray = [.. formals, .. locals, .. body.Loops];
+        // Each slot reads its value in the current activation of this body (v3.2.5 D7).
+        for (int i = 0; i < body.SlotArray.Length; i++) (body.SlotArray[i].SlotOwner, body.SlotArray[i].SlotIndex) = (body, i);
+        body.PerCallFormals = [.. formals.Select((f, i) => (f, i)).Where(x => x.f.FormalRangePerCall).Select(x => x.i)];
         return body;
     }
 
     /// <summary>The statements of a subprogram body read from <paramref name="streamer"/> against <paramref name="scope"/>.</summary>
-    public static List<object> ParseStatements(TokenStream streamer, HashSet<Variable> scope)
+    public static List<object> ParseStatements(TokenStream streamer, HashSet<Variable> scope, Variable? returnShape = null)
     {
         List<object> tasks = [];
-        new SequentialStatementReader(streamer, scope, SequentialBody.Subprogram).ReadToEnd(tasks);
+        new SequentialStatementReader(streamer, scope, SequentialBody.Subprogram) { ReturnShape = returnShape }.ReadToEnd(tasks);
         return tasks;
+    }
+
+    // A function's return type and width as an object (an untyped aggregate returned takes it); null for a procedure.
+    // A record return type gives its layout, so `return (a => x, b => '1')` packs by field (C11).
+    private static Variable? ReturnShapeOf(FunctionDefinition definition)
+    {
+        if (!definition.IsFunction) return null;
+        if (definition.CustomReturnTypeName is { } named && Services.PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Record, Layout: { } layout })
+            return new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { Size = layout.Width, Layout = layout, CustomTypeName = named };
+        // A constrained array of reals, integers… (`return (x, 0.0, z)`, C24b): its element slots.
+        if (definition.CustomReturnTypeName is { } array && Services.PackageRegistry.Instance.LookupType(array) is { Kind: TypeKind.Array, IsUnconstrained: false, ElementSize: > 1 } type)
+            return type.ShapeArray(new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { Size = type.TotalSize });
+        // An array of logic of the design (ufixed): its type, for the overloads that differ in their result (`return saturate(…)`).
+        if (definition.CustomReturnTypeName is { } logic && Services.PackageRegistry.Instance.LookupType(logic) is { Kind: TypeKind.Array, ElementSize: <= 1 })
+            return new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { TypeMark = logic.ToLowerInvariant() };
+        return definition.ReturnTypeSize > 0
+            ? new Variable("return", string.Empty, definition.ReturnType == Constants.DATATYPES.UNKNOWN ? Constants.DATATYPES.STD_LOGIC_VECTOR : definition.ReturnType)
+              { Size = definition.ReturnTypeSize }
+            : null;
     }
 
     /// <summary>The body in the IR, run by the executor (v3.2.3).</summary>
@@ -133,6 +190,28 @@ public sealed class SubprogramBody
     internal Variable[] SlotArray { get; private set; } = [];
 
     /// <summary>A writable per-call copy of a declared local (its shape and initial value).</summary>
+    // `0 to n - 1` → its bounds compiled against the body's slots; null when it has no direction (kept as declared).
+    private static (int, Ir.IrExpr, Ir.IrExpr, bool, Ir.IrExpr?)? CompileRange(int local, string range, HashSet<Variable> scope, FunctionDefinition definition)
+    {
+        int line = definition.Body.FirstOrDefault()?.SourceLine ?? 0;
+        // The range of another object (`arg'range`, `arg'reverse_range`): its bounds and direction at the call.
+        if (Models.RangeAttribute.Match(range) is { } copied)
+            return (local, ExpressionCompiler.Compile(copied.Left, scope, line), ExpressionCompiler.Compile(copied.Right, scope, line), true,
+                ExpressionCompiler.Compile(copied.Ascending, scope, line));
+        var tokens = range.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        int depth = 0, dir = -1;
+        for (int i = 0; i < tokens.Length && dir < 0; i++)
+        {
+            if (tokens[i] == "(") depth++;
+            else if (tokens[i] == ")") depth--;
+            else if (depth == 0 && tokens[i].ToLowerInvariant() is "to" or "downto") dir = i;
+        }
+        if (dir <= 0 || dir == tokens.Length - 1) return null;
+        return (local, ExpressionCompiler.Compile(string.Join(' ', tokens[..dir]), scope, line),
+            ExpressionCompiler.Compile(string.Join(' ', tokens[(dir + 1)..]), scope, line),
+            tokens[dir].Equals("downto", StringComparison.OrdinalIgnoreCase), null);
+    }
+
     internal static Variable Writable(Variable declared)
     {
         var copy = declared.CloneShaped();

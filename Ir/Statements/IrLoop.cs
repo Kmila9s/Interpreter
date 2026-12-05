@@ -79,7 +79,7 @@ public sealed class IrLoop : IrStatement
         if (Kind == IrLoopKind.For)
         {
             var (first, last) = Range!.Bounds(); // evaluated once, on entry (G113)
-            (frame.Current, frame.Last) = (first, last);
+            (frame.Current, frame.Last, frame.Ascending) = (first, last, Range.AscendingNow());
             if (!InRange(frame)) return Flow.Next;
             SetParameter(frame);
         }
@@ -93,7 +93,7 @@ public sealed class IrLoop : IrStatement
     {
         if (Kind == IrLoopKind.For)
         {
-            frame.Current += Range!.IsAscending ? 1 : -1;
+            frame.Current += frame.Ascending ? 1 : -1;
             if (!InRange(frame)) return false;
             SetParameter(frame);
             return true;
@@ -105,7 +105,7 @@ public sealed class IrLoop : IrStatement
 
     private bool Holds() => Condition is { } c && Truth.Of(c.Evaluate());
 
-    private bool InRange(LoopFrame f) => Range!.IsAscending ? f.Current <= f.Last : f.Current >= f.Last;
+    private static bool InRange(LoopFrame f) => f.Ascending ? f.Current <= f.Last : f.Current >= f.Last;
 
     // The loop parameter is the parsed loop's object (a subprogram's slot), read by the body's expressions.
     private void SetParameter(LoopFrame f)

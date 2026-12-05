@@ -1,0 +1,236 @@
+using Interpreter.Models;
+using Parser.Models;
+using static Parser.Models.Constants;
+
+namespace Interpreter.Services;
+
+/// <summary>
+/// G110 (v3.2.5): which of the functions declared with one name a call means — the one whose
+/// parameter types match the static types of the actuals, as GHDL resolves an overloaded name
+/// (LRM 12.5). A name declared once is that function. No match, or more than one, is what GHDL
+/// rejects; by rule 26 Kmila still runs the call with the last declared candidate of the call's
+/// arity and says so (an error for the strict validator).
+/// </summary>
+internal static class OverloadResolution
+{
+    /// <summary>The function <paramref name="name"/> called with <paramref name="actuals"/> means; null when it is not declared.</summary>
+    /// <param name="expected">The type the call's value goes to (an assignment's target), which picks among overloads that
+    /// differ only in their result (<c>saturate</c> of ufixed and of sfixed, C24b); null when unknown.</param>
+    public static FunctionDefinition? Resolve(string name, IReadOnlyList<string> actuals, HashSet<Variable> scope, int line, Variable? expected = null) =>
+        Resolve(name, PackageRegistry.Instance.Overloads(name), PackageRegistry.Instance.GetFunction(name), actuals, scope, line, expected);
+
+    /// <summary>The procedure <paramref name="name"/> called with <paramref name="actuals"/> means, among its overloads (float_pkg's break_number, C24b).</summary>
+    public static FunctionDefinition? ResolveProcedure(string name, IReadOnlyList<string> actuals, HashSet<Variable> scope, int line)
+    {
+        var candidates = FunctionRegistry.Instance.Overloads(name).Where(f => !f.IsFunction).ToList();
+        return Resolve(name, candidates, FunctionRegistry.Instance.Get(name), actuals, scope, line, null);
+    }
+
+    private static FunctionDefinition? Resolve(string name, IReadOnlyList<FunctionDefinition> candidates, FunctionDefinition? declared,
+        IReadOnlyList<string> actuals, HashSet<Variable> scope, int line, Variable? expected)
+    {
+        if (candidates.Count <= 1) return declared;
+        // Named association (`resize(x, left_index => 3, right_index => -4)`, C24b): the overloads with those formals.
+        if (actuals.Any(a => a.Contains("=>", StringComparison.Ordinal)))
+        {
+            var formals = actuals.Where(a => a.Contains("=>", StringComparison.Ordinal)).Select(a => a[..a.IndexOf("=>", StringComparison.Ordinal)].Trim()).ToList();
+            var named = candidates.Where(c => c.Parameters.Count >= actuals.Count
+                && formals.All(f => c.Parameters.Any(p => p.Name.Equals(f, StringComparison.OrdinalIgnoreCase)))).ToList();
+            if (named.Count == 1) return named[0];
+            if (named.Count > 1)
+            {
+                var positional = actuals.TakeWhile(a => !a.Contains("=>", StringComparison.Ordinal))
+                    .Select(a => KindOf(ExpressionCompiler.Compile(a, scope, line))).ToList();
+                var typed = named.Where(c => positional.Select((k, i) => !OfParameter(c.Parameters[i]).Excludes(k)).All(ok => ok)).ToList();
+                if (typed.Count >= 1) return typed[0];
+            }
+            return declared;
+        }
+        var kinds = actuals.Select(a => KindOf(ExpressionCompiler.Compile(a, scope, line))).ToList();
+        var matches = candidates.Where(c => Accepts(c, kinds)).ToList();
+        if (matches.Count == 1) return matches[0];
+        if (matches.Count > 1 && expected is not null && Family(expected.CustomTypeName ?? expected.TypeMark) is { } wanted
+            && matches.Where(c => Family(c.CustomReturnTypeName ?? c.ReturnTypeMark) == wanted).ToList() is [var byResult])
+            return byResult;
+        string call = $"{name}({string.Join(", ", kinds.Select(k => k.Show))})";
+        var pool = matches.Count > 1 ? matches : candidates.Where(c => c.Parameters.Count == kinds.Count).ToList();
+        var chosen = (pool.Count > 0 ? pool : candidates)[^1];
+        string list = string.Join("; ", (matches.Count > 1 ? matches : candidates).Select(c => c.GetSignature()));
+        SkipDiagnosticLog.Instance.AddConformance("GHDL-OVERLOAD", name,
+            matches.Count == 0 ? $"no overloaded function found matching \"{name}\" for {call}" : $"can't resolve overload for {call}",
+            $"runs {chosen.GetSignature()} (declared: {list})", line);
+        return chosen;
+    }
+
+    /// <summary>
+    /// True when a function <paramref name="name"/> with a body accepts the static types of <paramref name="actuals"/>
+    /// (positional): false when only a predefined one can (<c>Is_X(v)</c> on a std_ulogic_vector inside fixed_pkg, whose
+    /// own Is_X take ufixed and sfixed; C24b).
+    /// </summary>
+    public static bool AnyAccepts(string name, IReadOnlyList<string> actuals, HashSet<Variable> scope, int line)
+    {
+        var candidates = PackageRegistry.Instance.Overloads(name).Where(f => f.HasBody).ToList();
+        if (candidates.Count == 0) return false;
+        if (actuals.Any(a => a.Contains("=>", StringComparison.Ordinal))) return true;
+        var kinds = actuals.Select(a => KindOf(ExpressionCompiler.Compile(a, scope, line))).ToList();
+        return candidates.Any(c => Accepts(c, kinds));
+    }
+
+    /// <summary>
+    /// The user-declared operator <c>"op"</c> (<paramref name="name"/>, quotes included) whose formals are of the
+    /// types of <paramref name="operands"/> (C24b: <c>function "+" (l, r : complex)</c>, <c>"abs" (arg : sfixed)</c>), or
+    /// null — then the predefined operator applies. Only an operand of a type of the design (a record, an array of
+    /// logic) selects a user operator: the predefined operators of the standard types stay the ones Kmila evaluates.
+    /// </summary>
+    public static FunctionDefinition? ResolveOperator(string name, IReadOnlyList<Ir.IrExpr> operands)
+    {
+        var candidates = PackageRegistry.Instance.Overloads(name);
+        if (candidates.Count == 0) return null;
+        var kinds = operands.Select(KindOf).ToList();
+        // A record, or a vector of an array type of the design (ufixed, sfixed: fixed_pkg's "abs", "+", C24b).
+        static bool OfDesign(Static k) => k.Kind == Kind.Record
+            || k.Kind == Kind.Vector && k.Record is { } family && family is not ("std_logic_vector" or "unsigned" or "signed" or "bit_vector");
+        if (!kinds.Any(OfDesign)) return null;
+        var matches = candidates.Where(c => c.Parameters.Count == kinds.Count && Accepts(c, kinds)
+            && c.Parameters.Select((p, i) => !OfDesign(OfParameter(p)) || OfDesign(kinds[i])).All(ok => ok)).ToList();
+        return matches.Count == 1 ? matches[0] : null;
+    }
+
+    private enum Kind { Unknown, Integer, Real, Vector, Logic, Boolean, Text, Record }
+
+    /// <summary>A static type as far as overloads tell them apart; a record carries its type name.</summary>
+    /// <summary>A static type: its kind and, for a record or a vector, its type's name (a vector's family: <see cref="Family"/>).</summary>
+    private readonly record struct Static(Kind Kind, string? Record = null)
+    {
+        public static readonly Static Unknown = new(Kind.Unknown);
+
+        public string Show => Kind switch
+        {
+            Kind.Vector => "a vector",
+            Kind.Logic => "a std_logic",
+            Kind.Integer => "an integer",
+            Kind.Real => "a real",
+            Kind.Boolean => "a boolean",
+            Kind.Text => "a string",
+            Kind.Record => $"a record {Record}",
+            _ => "an expression of unknown type",
+        };
+
+        // Two records of different types, or two vectors of different families (ufixed, sfixed, unsigned…; C24b),
+        // never match; a vector of no known family (a literal) matches any.
+        public bool Excludes(Static other) =>
+            Kind != Kind.Unknown && other.Kind != Kind.Unknown
+            && (Kind != other.Kind
+                || Kind == Kind.Record && !string.Equals(Record, other.Record, StringComparison.OrdinalIgnoreCase)
+                || Kind == Kind.Vector && Record is not null && other.Record is not null && !string.Equals(Record, other.Record, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool Accepts(FunctionDefinition f, IReadOnlyList<Static> kinds)
+    {
+        if (kinds.Count > f.Parameters.Count || f.Parameters.Skip(kinds.Count).Any(p => p.DefaultValue is null)) return false;
+        for (int i = 0; i < kinds.Count; i++)
+            if (OfParameter(f.Parameters[i]).Excludes(kinds[i])) return false;
+        return true;
+    }
+
+    // A parameter of a record type (G135): its record name; otherwise its scalar or vector kind.
+    private static Static OfParameter(ParameterDefinition p) =>
+        p.CustomTypeName is { } named && PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Record }
+            ? new Static(Kind.Record, named)
+            : OfMarked(p.Type, p.CustomTypeName ?? p.TypeMark);
+
+    // An object's static type: a record (it has a field layout) by its type name.
+    private static Static OfObject(Variable v) =>
+        v.Layout is not null && v.CustomTypeName is { } named ? new Static(Kind.Record, named) : OfMarked(v.Type, v.CustomTypeName ?? v.TypeMark);
+
+    // A type by its storage and mark: a vector with its family; an array of logic of the design (ufixed) is a vector too.
+    private static Static OfMarked(DATATYPES type, string? mark)
+    {
+        // An array of logic of the design (sfixed: stored with its element's type) is a vector whatever its storage.
+        var kind = mark is not null && PackageRegistry.Instance.LookupType(mark) is { Kind: TypeKind.Array, ElementSize: <= 1 }
+            ? Kind.Vector : OfType(type, mark);
+        if (kind == Kind.Unknown && Family(mark) is "signed" or "unsigned" or "std_logic_vector" or "bit_vector")
+            kind = Kind.Vector;   // numeric_std's UNRESOLVED_SIGNED
+        return kind == Kind.Vector ? new Static(Kind.Vector, Family(mark)) : new Static(kind);
+    }
+
+    /// <summary>
+    /// The family of a vector type: the type a subtype comes from (<c>ufixed</c> → <c>ufixed</c> of <c>UNRESOLVED_ufixed</c>,
+    /// <c>u_unsigned</c> → <c>unsigned</c>), std_ulogic_vector and std_logic_vector being one (VHDL-2008); null when unknown.
+    /// </summary>
+    private static string? Family(string? mark)
+    {
+        if (string.IsNullOrEmpty(mark)) return null;
+        string m = mark.ToLowerInvariant();
+        for (int guard = 0; guard < 8 && PackageRegistry.Instance.LookupType(m) is { } t; guard++)
+        {
+            string next = (t.Kind == TypeKind.Subtype ? t.BaseTypeName : t.RootName ?? t.Name).ToLowerInvariant();
+            if (next == m) break;
+            m = next;
+        }
+        if (m.StartsWith("unresolved_", StringComparison.Ordinal)) m = m["unresolved_".Length..];
+        if (m.StartsWith("u_", StringComparison.Ordinal)) m = m[2..];
+        return m is "std_ulogic_vector" ? "std_logic_vector" : m;
+    }
+
+    private static Kind OfType(DATATYPES type, string? mark) => type switch
+    {
+        DATATYPES.INTEGER or DATATYPES.NATURAL => PhysicalTime.IsTimeMark(mark) ? Kind.Unknown
+            : string.Equals(mark, "real", StringComparison.OrdinalIgnoreCase) ? Kind.Real : Kind.Integer,
+        DATATYPES.STD_LOGIC_VECTOR => Kind.Vector,
+        DATATYPES.STD_LOGIC or DATATYPES.BIT => Kind.Logic,
+        DATATYPES.BOOLEAN => Kind.Boolean,
+        DATATYPES.STRING => Kind.Text,
+        _ => Kind.Unknown,
+    };
+
+    // The static type of a compiled actual: an operand's own type; a comparison is a boolean;
+    // another operator gives its first operand's type.
+    private static Static KindOf(Ir.IrExpr expr)
+    {
+        if (expr.Postfix.Length == 0) return Static.Unknown;
+        if (expr.Postfix[^1] is Operator { OperatorType: OperatorType.COMPARATION }) return new(Kind.Boolean);
+        // A concatenation (`"0" & SIGNED(x)`, short_divide of float_pkg, C24b): the type of an operand that has one;
+        // its first operand may be a literal of no family, which would match any vector overload.
+        if (expr.Postfix[^1] is Operator { OperatorName: "&" })
+            return expr.Postfix.Where(p => p is not Operator).Select(KindOfItem)
+                .FirstOrDefault(k => k.Kind == Kind.Vector && k.Record is not null, new Static(Kind.Vector));
+        // A sign (`-to_s(x)`, WithUnarySigns' zero then the operand): the operand's type.
+        return KindOfItem(expr.Postfix is [SignZero, var operand, ..] ? operand : expr.Postfix[0]);
+    }
+
+    // The static type of one operand (an expression's first, or a call's argument).
+    private static Static KindOfItem(object item)
+    {
+        return item switch
+        {
+            Variable v => v.Name.StartsWith("Literal", StringComparison.Ordinal) && v.Type is DATATYPES.INTEGER or DATATYPES.NATURAL
+                && (v.Value is double || v.Value is string t && Operator.IsRealText(t)) ? new(Kind.Real) : OfObject(v),
+            int or long => new(Kind.Integer),
+            double => new(Kind.Real),
+            // A function returning a record (`twice(b) + a`, C24b): that record type.
+            DeferredUserFunction u => u.Definition?.CustomReturnTypeName is { } returned
+                && PackageRegistry.Instance.LookupType(returned) is { Kind: TypeKind.Record }
+                ? new(Kind.Record, returned) : OfMarked(u.ReturnType, u.Definition?.CustomReturnTypeName ?? u.Definition?.ReturnTypeMark),   // `log(x)` returns real
+            // A conversion that keeps its argument's type (`To_X01(to_sulv(arg))` in fixed_pkg, C24b): that type.
+            DeferredFunction f when f.FunctionName.ToLowerInvariant() is "to_x01" or "to_ux01" or "to_x01z" or "to_01"
+                                    && f.Arguments.FirstOrDefault() is { } argument => KindOfItem(argument),
+            DeferredFunction f => OfMarked(f.ResultType, StandardFunctions.ResultTypeMark(f.FunctionName, f.Arguments)),
+            Ir.IrExpr nested => KindOf(nested),
+            DeferredIndex d => d.IsSlice || d.Source.ElementSize > 1 ? new(Kind.Vector, Family(d.Source.CustomTypeName ?? d.Source.TypeMark)) : new(Kind.Logic),
+            DynamicIndex => new(Kind.Logic),
+            FieldRead r when r.Path.StaticFieldKind is FieldKind.Real => new(Kind.Real),   // `ztemp.re` of a complex (C24b)
+            FieldRead r when r.Path.StaticShape is { } field => OfObject(field), // `a.re` (G135)
+            TypeAttribute t => new(t.ScalarKind switch { "real" => Kind.Real, "integer" => Kind.Integer, _ => Kind.Unknown }), // `REAL'HIGH` (C24b)
+            // `x'high` of a local sized at the call: an integer; `'event`, `'stable`: a boolean.
+            DeferredAttribute a => new(a.AttributeName switch
+            {
+                "length" or "left" or "right" or "high" or "low" => Kind.Integer,
+                "event" or "stable" or "active" => Kind.Boolean,
+                _ => Kind.Unknown,
+            }),
+            string s when HdlLiteral.TryBits(s, out string bits) => new(bits.Length == 1 && s.StartsWith('\'') ? Kind.Logic : Kind.Vector),
+            _ => Static.Unknown,
+        };
+    }
+}

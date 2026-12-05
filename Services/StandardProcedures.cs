@@ -27,8 +27,6 @@ public static class StandardProcedures
         string name = Predefined(call.CallName);
         if (name is "stop" or "finish") return new EndSimulationStatement(name) { SourceLine = call.First.SourceLine };
         if (TextioCall.Handles(name)) return TextioCall.Create(name, call, scope);
-        if (TextioCall.IsUnsupported(name))
-            throw new ParserException($"'{name}' (std.textio) is not supported yet", call.First);
         if (scope.Any(v => v.Name.Equals(call.CallName, StringComparison.OrdinalIgnoreCase)) || PackageRegistry.IsKnownName(call.CallName))
             throw new ParserException($"\"{call.CallName}\" is not a procedure", call.First);
         throw new ParserException($"no declaration for \"{call.CallName}\"", call.First);

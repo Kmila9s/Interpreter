@@ -37,6 +37,14 @@ public class SimulationConfig
     public InitialValuePolicy InitialValues { get; init; } = InitialValuePolicy.Lrm;
 
     /// <summary>
+    /// Run with GHDL's run-time checks for forms the standard rejects (rule 26): the bench and the
+    /// GHDL oracles set it to compare with GHDL; the App and <c>kmila sim</c> run permissive
+    /// (e.g. a vector of another width is aligned to the right, with a notice, instead of
+    /// «bound check failure»).
+    /// </summary>
+    public bool Strict { get; set; }
+
+    /// <summary>
     /// The file the design was read from, as its messages name it (<c>tb.vhdl:20:@5ns:(report note): …</c>);
     /// when null, <c>&lt;design&gt;.vhdl</c>.
     /// </summary>
@@ -86,10 +94,8 @@ public class StimulusEvent
     /// <summary>The port to change.</summary>
     public required Ir.IrSignal Signal { get; init; }
 
-    /// <summary>
-    /// The value to set (as string, matching VHDL signal assignment format).
-    /// </summary>
-    public required string Value { get; init; }
+    /// <summary>The value to set, read from its text by the design's front-end (<c>IHdlFrontend.ParseValue</c>, v3.2.5 D3).</summary>
+    public required Ir.IrValue Value { get; init; }
 
     /// <summary>The part of <see cref="Signal"/> driven (<c>p.lo</c>, <c>v(3)</c>; see <see cref="Ir.IrDesign.ResolvePort"/>), or null for the whole port.</summary>
     public Ir.IrPath? Part { get; init; }

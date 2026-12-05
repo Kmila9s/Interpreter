@@ -16,6 +16,8 @@ El motor ejecuta un diseño neutral respecto al lenguaje (`Interpreter.Ir`: `IrD
 
 Cada proceso, sentencia concurrente y cuerpo de subprograma es una lista de sentencias del IR (`IrStatement`) que ejecuta un solo ejecutor (`Services.Execution.Executor`) sobre una pila de marcos: un `wait` lo suspende y el proceso sigue donde estaba, y el control de flujo (`exit`, `next`, `return`) son valores, no excepciones. El tiempo es exacto en femtosegundos, con la clave `SimTime` (instante, delta); no hay tick de simulación. Las tablas del motor (drivers, historia, atributos, despertares) van por `IrSignal`, y las escrituras desde fuera del diseño (relojes, estímulos, entradas interactivas) pasan por `DeltaCycleEngine.Deposit`.
 
+La síntesis, la estimación de recursos y los diagramas de flujo leen una descripción pública y de solo lectura del mismo IR —el árbol de expresión `IrNode`, las vistas de sentencias e `IrWalk`— sin reflexión ni texto; los recursos se cuentan sobre el netlist sintetizado (`ResourceEstimator`). Los errores de ejecución y los mensajes de `report`/`assert` usan el formato de GHDL (`archivo:línea:@instante:(severidad): texto`).
+
 <p align="center"><img src="docs/assets/screenshot.png" alt="" width="90%"></p>
 
 ## Inicio rápido

@@ -50,7 +50,7 @@ public class SelectionChoice
 /// The 'others' clause provides a default value.
 /// </para>
 /// </remarks>
-public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
+public class SelectedAssignment : ISControl, IAssignment
 {
     /// <summary>The variables in scope during selector and value evaluation.</summary>
     private readonly HashSet<Variable> _variables;
@@ -96,10 +96,6 @@ public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
     /// </summary>
     public List<SelectionChoice> Choices { get; private set; } = new();
 
-    /// <inheritdoc/>
-    public IEnumerable<string> ReadTexts =>
-        [Operation.TargetSelectors(_target.Text), SelectorExpression, .. Choices.Select(c => c.ValueExpression)];
-
     /// <summary>
     /// Initializes a new instance of the <see cref="SelectedAssignment"/> class.
     /// </summary>
@@ -128,40 +124,11 @@ public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
         CompileSelector();
     }
 
-    /// <summary>
-    /// Assigns the value of the choice the selector's value picks, through
-    /// <paramref name="scheduler"/> like a plain assignment (immediate without one).
-    /// </summary>
-    public void Assign(Services.SignalScheduler? scheduler)
-    {
-        if (!_target.IsDeclared || string.IsNullOrEmpty(SelectorExpression) || Choices.Count == 0)
-            return;
+    /// <summary>True when the target names a declared object (or an aggregate of them): an assignment to anything else does nothing.</summary>
+    internal bool TargetDeclared => _target.IsDeclared;
 
-        string selectorValue = ExtractValue(_selector!.Evaluate());
-
-        // 2026-07-05 (STATUS §1): compare via numeric-value normalisation
-        // when both sides parse as integers. Previously a vector selector
-        // ("0001") never matched a decimal alternative ("1") because the
-        // clean-value string compare hit "0001" != "1". Now the check
-        // first normalises both sides to integers via BinaryOrDecimalToInt
-        // and falls back to string equality only when either side isn't
-        // numeric. Also handles bit-string chars ('0', '1').
-        if (!_choicesCompiled) CompileChoices(); // choices added after construction (tests)
-        int picked = CompiledChoice.Select(Choices, c => c.IsOthers, c => c.Compiled, selectorValue, matching: false, numeric: true);
-        if (picked >= 0) _target.Assign(Choices[picked], Choices[picked].ValueExpression, scheduler);
-    }
-
-    /// <summary>
-    /// Extracts value from result.
-    /// </summary>
-    /// <param name="result">The result object, which may be a Variable or a raw value.</param>
-    /// <returns>The string representation of the extracted value.</returns>
-    private static string ExtractValue(object? result)
-    {
-        if (result is Variable varResult)
-            return varResult.Value?.ToString() ?? "";
-        return result?.ToString() ?? "";
-    }
+    /// <summary>The assignment of <paramref name="choice"/>, compiled now if the analysis could not check it (see <see cref="BranchTarget{TBranch}.Prepared"/>).</summary>
+    internal Operation Prepared(SelectionChoice choice) => _target.Prepared(choice, choice.ValueExpression);
 
     /// <summary>
     /// Synthesizes the selected assignment from the token stream.
@@ -287,6 +254,7 @@ public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
             // Parse choices until ',' or ';' — one choice per `|` (a range `1 to 3` is one choice).
             bool sawOthers = false;
             var choiceTokens = new List<string>();
+            var listTokens = new List<Token>(); // the choice list read so far, to find a next statement in it
             void EndChoice()
             {
                 if (choiceTokens.Count > 0) choice.Choices.Add(string.Join(" ", choiceTokens));
@@ -300,9 +268,20 @@ public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
                 // an assignment operator. A '<=' / ':=' here means the previous
                 // choices ran past a missing ';' into the next statement.
                 if (val == "<=" || val == ":=")
-                    throw new ValidationException(
-                        $"';' expected to terminate the selected assignment to '{TargetName}' (found '{val}' — missing ';'?)",
-                        _streamer.Current);
+                {
+                    int next = ConcurrentAssignmentTermination.StrayTargetStart(_streamer.Current, 0, listTokens);
+                    int back = listTokens.Count - next;
+                    if (next <= 0 || back > choiceTokens.Count)
+                        throw new ValidationException(
+                            $"';' expected to terminate the selected assignment to '{TargetName}' (found '{val}' — missing ';'?)",
+                            _streamer.Current);
+                    choiceTokens.RemoveRange(choiceTokens.Count - back, back);
+                    _streamer.Seek(_streamer.Position - back);
+                    EndChoice();
+                    Choices.Add(choice);
+                    MissingSemicolon(listTokens[next - 1], listTokens[next]);
+                    return;
+                }
 
                 if (val.ToLower() == "others")
                 {
@@ -314,15 +293,19 @@ public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
                     // C11 (v1.23.0): nothing may follow an `others` choice except ';';
                     // more content here means a missing ';'.
                     if (sawOthers)
-                        throw new ValidationException(
-                            $"';' expected to terminate the selected assignment to '{TargetName}' (found '{val}' — missing ';'?)",
-                            _streamer.Current);
+                    {
+                        EndChoice();
+                        Choices.Add(choice);
+                        MissingSemicolon(_streamer.Previous!, _streamer.Current);
+                        return;
+                    }
 
                     // Add as a choice value
                     choiceTokens.Add(val);
                 }
                 else EndChoice();
 
+                listTokens.Add(_streamer.Current);
                 _streamer.MoveNext();
             }
             EndChoice();
@@ -342,5 +325,14 @@ public class SelectedAssignment : ISControl, IConcurrentStatement, IAssignment
             _streamer.MoveNext();
         }
     }
+
+    /// <summary>
+    /// The selected assignment ends after <paramref name="last"/> without its ';' and the
+    /// stream is on <paramref name="next"/>, the first token of the next statement (rule 26).
+    /// </summary>
+    private void MissingSemicolon(Token last, Token next) =>
+        SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-SEMICOLON", last,
+            "';' expected at end of signal assignment",
+            $"ends the selected assignment to '{TargetName}' after '{last.Value}' and reads '{next.Value}' as the next statement");
 
 }

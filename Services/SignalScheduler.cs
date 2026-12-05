@@ -1,3 +1,4 @@
+using Interpreter.Ir;
 using Interpreter.Models;
 using Parser.Models;
 
@@ -38,7 +39,10 @@ public class SignalScheduler
         /// <summary>True when due in the next delta (zero delay, or matured).</summary>
         public bool Now;
         public (int Start, int Width)? Span;
-        public object Value = string.Empty;
+        /// <summary>The value (for a part, its characters), packed (v3.2.5 D2).</summary>
+        public IrValue Value;
+        /// <summary>The same value as the object the assignment produced: what the parsed readers see.</summary>
+        public object Boxed = string.Empty;
         public int Line;
         public long Seq;
     }
@@ -47,7 +51,10 @@ public class SignalScheduler
     private sealed class Driver
     {
         public required object Owner;
-        public object? Value;
+        /// <summary>The driving value, packed (v3.2.5 D2).</summary>
+        public IrValue Value;
+        /// <summary>The same driving value as an object: the one the last whole write produced, or the text of a part write.</summary>
+        public object? Boxed;
         /// <summary>The positions (characters of the value) this driver drives; null = the whole signal.</summary>
         public bool[]? Covers;
         /// <summary>Pending transactions in time order (the ones due now first, in statement order).</summary>
@@ -59,8 +66,16 @@ public class SignalScheduler
     {
         public required Variable Signal;
         public readonly List<Driver> Drivers = [];
+        /// <summary>True for a resolved type (std_logic…): looked up once, at the first driver.</summary>
+        public bool? Resolved;
         /// <summary>The signal's value before any driver existed: a new driver's initial driving value.</summary>
-        public object? Initial;
+        public IrValue Initial;
+        public object? InitialBoxed;
+        /// <summary>The signal's type: how a driving value packs.</summary>
+        public IrTypeKind Kind;
+
+        /// <summary><paramref name="value"/> packed as a value of this signal.</summary>
+        public IrValue Pack(object? value) => IrValues.Of(value, Kind, Signal.EnumLiterals);
     }
 
     /// <summary>Owner of writes made outside any process (tests, legacy callers).</summary>
@@ -149,7 +164,8 @@ public class SignalScheduler
                     Now = e.AfterFs <= 0,
                     AtFs = e.AfterFs <= 0 ? _nowFs : _nowFs + (ulong)e.AfterFs,
                     Span = span,
-                    Value = e.Value,
+                    Value = signal.Pack(e.Value),
+                    Boxed = e.Value,
                     Line = CallSiteLine ?? sourceLine,
                     Seq = ++_seq,
                 };
@@ -181,18 +197,56 @@ public class SignalScheduler
         {
             var signal = SignalOf(target);
             var driver = DriverOf(signal, ExternalOwner, span, wholeDriver: false, line: 0);
-            driver.Value = span is { } part
-                ? VectorIndexing.Write(target, driver.Value?.ToString() ?? string.Empty, part, value?.ToString() ?? string.Empty)
-                : HdlLiteral.ExpandOthers(value!, target.Size);
-            target.Value = Resolved(signal);
+            Drive(signal, driver, span, value);
+            var (packed, boxed) = Resolved(signal);
+            Write(signal, packed, boxed);
         }
     }
 
     private SignalDrivers SignalOf(Variable target)
     {
         if (!_signals.TryGetValue(target, out var signal))
-            _signals[target] = signal = new SignalDrivers { Signal = target, Initial = target.Value };
+            _signals[target] = signal = new SignalDrivers
+            {
+                Signal = target,
+                InitialBoxed = target.Value,
+                Initial = StoreCell.PackedOf(target),
+                Kind = Ir.Vhdl.VhdlTypes.KindOf(target),
+            };
         return signal;
+    }
+
+    /// <summary>
+    /// Sets <paramref name="driver"/>'s driving value from a write of <paramref name="value"/> to
+    /// <paramref name="span"/> (null: the whole signal, the object kept as the assignment produced it).
+    /// </summary>
+    private static void Drive(SignalDrivers signal, Driver driver, (int Start, int Width)? span, object? value, IrValue? packed = null)
+    {
+        if (span is { } part)
+        {
+            string text = VectorIndexing.Write(signal.Signal, driver.Boxed?.ToString() ?? string.Empty, part, value?.ToString() ?? string.Empty);
+            driver.Boxed = text;
+            driver.Value = signal.Pack(text);
+            return;
+        }
+        object whole = HdlLiteral.ExpandOthers(value!, signal.Signal.Size);
+        driver.Boxed = whole;
+        driver.Value = packed is { } p && ReferenceEquals(whole, value) ? p : signal.Pack(whole);
+    }
+
+    /// <summary>
+    /// Writes the resolved value to the signal's object and returns its packed value as held
+    /// (the object's setter may fit it to the declared shape).
+    /// </summary>
+    private static IrValue Write(SignalDrivers signal, IrValue packed, object? boxed)
+    {
+        signal.Signal.Value = boxed!;
+        if (StoreCell.Of(signal.Signal) is { } cell)
+        {
+            cell.Packs(boxed!, packed);
+            return cell.Packed;
+        }
+        return StoreCell.PackedOf(signal.Signal);
     }
 
     /// <summary>
@@ -201,27 +255,52 @@ public class SignalScheduler
     /// to cover the part written. A second driver of an unresolved type is the
     /// «several sources for unresolved signal» error of GHDL's elaboration.
     /// </summary>
+    private static SimulationRuntimeException SeveralSources(SignalDrivers signal, int line) =>
+        new($"several sources for unresolved signal \"{signal.Signal.Name}\"", line);
+
+    // True when another driver of the signal already drives an element of span.
+    private static bool OverlapsAnother(SignalDrivers signal, Driver driver, (int Start, int Width) span)
+    {
+        foreach (var d in signal.Drivers)
+        {
+            if (ReferenceEquals(d, driver)) continue;
+            if (d.Covers is not { } c) return true;
+            for (int i = span.Start; i < span.Start + span.Width && i < c.Length; i++)
+                if (c[i]) return true;
+        }
+        return false;
+    }
+
     private static Driver DriverOf(SignalDrivers signal, object owner, (int Start, int Width)? span, bool wholeDriver, int line)
     {
         Driver? driver = null;
         foreach (var d in signal.Drivers)
             if (ReferenceEquals(d.Owner, owner)) { driver = d; break; }
+        // Drivers are per scalar subelement (LRM 14.7.2): processes may drive disjoint elements of an
+        // unresolved signal (`y(i)` in each copy of a for-generate, G130); two drivers of one element are the error.
+        bool resolved = signal.Resolved ??= TypeMarks.IsResolved(signal.Signal);
         if (driver is null)
         {
-            if (signal.Drivers.Count > 0 && !TypeMarks.IsResolved(signal.Signal))
-                throw new SimulationRuntimeException($"several sources for unresolved signal \"{signal.Signal.Name}\"", line);
-            driver = new Driver { Owner = owner, Value = signal.Initial };
-            if (span is { } s && !wholeDriver) driver.Covers = new bool[Width(signal.Signal)];
+            bool partial = span is not null && !wholeDriver;
+            if (!resolved && signal.Drivers.Count > 0 && (!partial || signal.Drivers.Exists(d => d.Covers is null)))
+                throw SeveralSources(signal, line);
+            driver = new Driver { Owner = owner, Value = signal.Initial, Boxed = signal.InitialBoxed };
+            if (partial) driver.Covers = new bool[Width(signal.Signal)];
             signal.Drivers.Add(driver);
         }
         if (driver.Covers is { } covers)
         {
             if (span is { } s && !wholeDriver)
             {
+                if (!resolved && signal.Drivers.Count > 1 && OverlapsAnother(signal, driver, s)) throw SeveralSources(signal, line);
                 for (int i = s.Start; i < s.Start + s.Width && i < covers.Length; i++) covers[i] = true;
                 if (Array.TrueForAll(covers, c => c)) driver.Covers = null;   // every element: the fast path
             }
-            else driver.Covers = null;
+            else
+            {
+                if (!resolved && signal.Drivers.Count > 1) throw SeveralSources(signal, line);
+                driver.Covers = null;
+            }
         }
         return driver;
     }
@@ -253,7 +332,7 @@ public class SignalScheduler
         {
             var o = w[i];
             if (o.Now || o.AtFs < windowStart || !Within(o.Span, t.Span)) continue;
-            if (keep && Equals(o.Value, t.Value)) continue;
+            if (keep && o.Value == t.Value) continue;
             keep = false;
             w.RemoveAt(i);
         }
@@ -317,24 +396,18 @@ public class SignalScheduler
                     while (n < w.Count && w[n].Now)
                     {
                         var t = w[n++];
-                        driver.Value = t.Span is { } part
-                            ? VectorIndexing.Write(signal.Signal, driver.Value?.ToString() ?? string.Empty,
-                                                   part, t.Value?.ToString() ?? string.Empty)
-                            : HdlLiteral.ExpandOthers(t.Value, signal.Signal.Size);
+                        Drive(signal, driver, t.Span, t.Boxed, t.Value);
                         if (t.Line > 0) line = t.Line;
                     }
                     if (n > 0) w.RemoveRange(0, n);
                 }
-                object? before = signal.Signal.Value;
-                object? after = Resolved(signal);
-                if (!Equals(before, after))
+                object? beforeBoxed = signal.Signal.Value;
+                var before = StoreCell.PackedOf(signal.Signal);
+                var (after, afterBoxed) = Resolved(signal);
+                if (before != after && before != Write(signal, after, afterBoxed))
                 {
-                    signal.Signal.Value = after;
-                    if (!Equals(before, signal.Signal.Value))
-                    {
-                        changed[signal.Signal] = line;
-                        oldValues[signal.Signal] = before;
-                    }
+                    changed[signal.Signal] = line;
+                    oldValues[signal.Signal] = beforeBoxed;
                 }
             }
             _active.Clear();
@@ -349,16 +422,16 @@ public class SignalScheduler
     /// when that driver covers it whole, else per position the resolution of the
     /// drivers covering it (positions no driver covers keep their value).
     /// </summary>
-    private static object? Resolved(SignalDrivers signal)
+    private static (IrValue Packed, object? Boxed) Resolved(SignalDrivers signal)
     {
         var drivers = signal.Drivers;
-        if (drivers.Count == 1 && drivers[0].Covers is null) return drivers[0].Value;
+        if (drivers.Count == 1 && drivers[0].Covers is null) return (drivers[0].Value, drivers[0].Boxed);
         string current = signal.Signal.Value?.ToString() ?? string.Empty;
         var result = current.ToCharArray();
         var driven = new bool[result.Length];
         foreach (var d in drivers)
         {
-            string value = d.Value?.ToString() ?? string.Empty;
+            string value = d.Boxed?.ToString() ?? string.Empty;
             int n = Math.Min(value.Length, result.Length);
             for (int i = 0; i < n; i++)
             {
@@ -367,7 +440,8 @@ public class SignalScheduler
                 driven[i] = true;
             }
         }
-        return new string(result);
+        string resolved = new(result);
+        return (signal.Pack(resolved), resolved);
     }
 
     /// <summary>

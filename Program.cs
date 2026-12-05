@@ -20,12 +20,14 @@ namespace Interpreter;
 /// </remarks>
 class Program
 {
-    // Corpus files GHDL 6 rejects at analysis: they must be rejected with GHDL's cause (v3.2.4 E,
-    // errors at analysis as GHDL). test14.vhdl names a record field `buffer`, a reserved word
+    // Corpus files that IEEE 1076 (and GHDL 6) reject, with the code of the diagnostic Kmila must
+    // report for them. Execution is permissive (rule 26: the file runs), validation is strict: the
+    // run must still report the rejection as a GHDL-REJECTS diagnostic with this code (`kmila check`
+    // turns it into an error). test14.vhdl names a record field `buffer`, a word IEEE 1076 reserves
     // (GHDL: test14.vhdl:264:19: identifier or "all" is expected after '.').
     private static readonly Dictionary<string, string> GhdlRejects = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["test14.vhdl"] = "no field \"buffer\"",
+        ["test14.vhdl"] = "GHDL-RESERVED-NAME",
     };
 
     /// <summary>
@@ -212,25 +214,32 @@ class Program
                     }
 
                     Console.WriteLine($"  [PASS] {fileName} - Synthesized successfully!");
+                }
 
-                    // Surface silent-skip diagnostics so the user sees what was
-                    // dropped or stubbed during this fixture's parse.
-                    var diags = SkipDiagnosticLog.Instance.Drain();
-                    if (diags.Count > 0)
+                // Surface silent-skip diagnostics so the user sees what was
+                // dropped or stubbed during this fixture's parse.
+                var diags = SkipDiagnosticLog.Instance.Drain();
+                if (!showProgressBar)
+                {
+                    foreach (var d in diags)
                     {
-                        foreach (var d in diags)
-                        {
-                            string sev = d.Severity == SkipSeverity.Warning ? "WARN" : "INFO";
-                            string subj = string.IsNullOrEmpty(d.Subject) ? "" : $" [{d.Subject}]";
-                            Console.WriteLine($"    [{sev} {d.Code}]{subj} {d.Message}");
-                        }
+                        string sev = d.Severity switch { SkipSeverity.Warning => "WARN", SkipSeverity.NonConforming => "GHDL-REJECTS", SkipSeverity.Broken => "BROKEN", _ => "INFO" };
+                        string subj = string.IsNullOrEmpty(d.Subject) ? "" : $" [{d.Subject}]";
+                        string at = d.Line > 0 ? $" line {d.Line}:" : "";
+                        Console.WriteLine($"    [{sev} {d.Code}]{subj}{at} {d.Message}");
                     }
                 }
-                if (GhdlRejects.TryGetValue(fileName, out var expectedCause))
+                if (GhdlRejects.TryGetValue(fileName, out var expectedCode))
                 {
-                    Console.WriteLine($"  [FAIL] {fileName}: GHDL 6 rejects it (\"{expectedCause}\"), Kmila accepted it");
-                    failedTests++;
-                    continue;
+                    var rejection = diags.FirstOrDefault(d => d.Severity == SkipSeverity.NonConforming && d.Code == expectedCode);
+                    if (rejection is null)
+                    {
+                        string seen = diags.Count == 0 ? "none" : string.Join(", ", diags.Select(d => $"{d.Severity} {d.Code} line {d.Line}"));
+                        Console.WriteLine($"  [FAIL] {fileName}: IEEE 1076 and GHDL 6 reject it; expected a GHDL-REJECTS diagnostic {expectedCode}, got: {seen}");
+                        failedTests++;
+                        continue;
+                    }
+                    Console.WriteLine($"  [OK] {fileName}: runs (rule 26) and reports the rejection: {expectedCode} line {rejection.Line}");
                 }
                 passedTests++;
                 // Release the per-fixture entity graph + its tokenizer/streamer
@@ -250,11 +259,6 @@ class Program
                 Console.WriteLine($"\n  [CANCELLED] {fileName}");
                 Console.WriteLine("Processing was cancelled by user request.");
                 break;
-            }
-            catch (Exception ex) when (GhdlRejects.TryGetValue(fileName, out var cause) && ex.Message.Contains(cause, StringComparison.Ordinal))
-            {
-                Console.WriteLine($"  [OK] {fileName}: rejected as GHDL 6 rejects it ({ex.Message})");
-                passedTests++;
             }
             catch (Exception ex)
             {
@@ -342,16 +346,13 @@ class Program
             // The design in its neutral form; its objects are what the run settles and traces.
             var design = Interpreter.Ir.Vhdl.VhdlDesignAdapter.From(entity);
 
-            // This developer runner has no stimulus: inputs start at 0 (didactic policy).
-            InitialValueSeeder.Seed(design, InitialValuePolicy.Didactic, [], []);
+            // Create delta cycle engine. This developer runner has no stimulus: inputs start at 0 (didactic policy).
+            var engine = new DeltaCycleEngine();
+            engine.Initialize(design, new RunSeed(InitialValuePolicy.Didactic));
             Console.WriteLine("Setting up input signals:");
             foreach (var input in design.Ports.Where(p => p.PortMode == Interpreter.Ir.IrPortMode.In))
-                Console.WriteLine($"  {input.Name} = {design.Store.Cell(input).Value}");
+                Console.WriteLine($"  {input.Name} = {engine.Read(input)}");
             Console.WriteLine();
-
-            // Create delta cycle engine
-            var engine = new DeltaCycleEngine();
-            engine.Initialize(design);
 
             Console.WriteLine("Running simulation...");
 
@@ -368,12 +369,12 @@ class Program
                 {
                     // Rising edge
                     engine.AdvanceTime((ulong)(cycle * 2) * StepFs);
-                    engine.Deposit(clk, "1");
+                    engine.Deposit(clk, Interpreter.Ir.IrValue.Logic('1'));
                     await engine.RunTimeStepAsync();
 
                     // Falling edge
                     engine.AdvanceTime((ulong)(cycle * 2 + 1) * StepFs);
-                    engine.Deposit(clk, "0");
+                    engine.Deposit(clk, Interpreter.Ir.IrValue.Logic('0'));
                     await engine.RunTimeStepAsync();
                 }
                 else
@@ -592,8 +593,7 @@ class Program
                 //   • Control-flow ends (`end if`, `end loop`, `end case`,
                 //     `end for`, `end while`, `end generate`, `end record`) are
                 //     ignored at this layer.
-                if ((comparer.Contains("function ") && comparer.Contains(" is")) ||
-                    (comparer.Contains("procedure ") && comparer.Contains(" is")))
+                if (global::Parser.Models.VhdlText.OpensSubprogramBody(comparer))
                 {
                     funcProcDepth++;
                 }

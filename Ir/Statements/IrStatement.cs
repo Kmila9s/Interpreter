@@ -38,6 +38,12 @@ public abstract class IrStatement
     /// <summary>The public compiled expressions of the statement (bound to its scope when it is described).</summary>
     internal virtual IEnumerable<IrExpr> OwnExpressions => [];
 
+    /// <summary>
+    /// What the statement itself reads (not its nested statements): objects and compiled expressions,
+    /// walked by <see cref="IrReads"/> for an implicit sensitivity (v3.2.5 D6). Its own expressions by default.
+    /// </summary>
+    internal virtual IEnumerable<object> ReadItems => OwnExpressions;
+
     /// <summary>The statement's own expression trees (not those of nested statements), in source order.</summary>
     internal abstract IEnumerable<IrNode> Nodes();
 

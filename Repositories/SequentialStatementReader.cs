@@ -51,13 +51,20 @@ public sealed class SequentialStatementReader
         _loops = loops;
     }
 
+    /// <summary>
+    /// The type a function's return value has (its declared return type and width), so an
+    /// untyped aggregate in <c>return (others => '0')</c> takes it (v3.2.5 C6); null in a
+    /// process or a procedure.
+    /// </summary>
+    public Variable? ReturnShape { get; init; }
+
     /// <summary>The same reader over another scope (a loop body sees its loop parameter).</summary>
     public SequentialStatementReader WithScope(HashSet<Variable> scope) =>
-        new(Stream, scope, _body, _cancellation, _loops);
+        new(Stream, scope, _body, _cancellation, _loops) { ReturnShape = ReturnShape };
 
     /// <summary>The same reader inside a loop with the given label (null when unlabeled).</summary>
     public SequentialStatementReader InLoop(string? label) =>
-        new(Stream, Scope, _body, _cancellation, [label, .. _loops]);
+        new(Stream, Scope, _body, _cancellation, [label, .. _loops]) { ReturnShape = ReturnShape };
 
     /// <summary>
     /// Reads statements into <paramref name="sink"/> until a statement starts with one
@@ -81,9 +88,25 @@ public sealed class SequentialStatementReader
             var cur = Stream.Current
                 ?? throw new ParserException($"Unexpected end of input — '{stopWords[^1]}' expected", Stream.Previous);
             if (cur.Type == KEYWORDS && IsStopWord(cur.Value, stopWords)) return;
+            if (cur.Type == IDENTIFIERS && cur.Value.Equals("elseif", StringComparison.OrdinalIgnoreCase) && IsStopWord("elsif", stopWords))
+            {
+                // `elseif`: GHDL reads it as a name; Kmila reads it as `elsif` (rule 26).
+                SkipDiagnosticLog.Instance.AddConformance("GHDL-ELSEIF", cur,
+                    "\"<=\" or \":=\" expected instead of an identifier", "reads 'elseif' as 'elsif'");
+                cur.Value = "elsif";
+                cur.Type = KEYWORDS;
+                return;
+            }
             if (ParseTrace.Enabled)
                 ParseTrace.Log($"Sequential tok='{cur.Value}' @{cur.Line + 1}");
-            sink.Add(ReadStatement());
+            int start = Stream.Position;
+            try { sink.Add(ReadStatement()); }
+            catch (Exception e) when (_body == SequentialBody.Process && e is ParserException or TokenStream.StreamerException)
+            {
+                // Rule 26 (I5): a statement of a process with no possible meaning does nothing and
+                // the rest runs; a subprogram body is reported whole instead (BrokenCall).
+                sink.Add(new NullStatement { SourceLine = BrokenStatement.Skip(Stream, start, e) });
+            }
         }
     }
 
@@ -138,21 +161,25 @@ public sealed class SequentialStatementReader
             case "exit":
                 var exit = new ExitStatement(Scope, Stream) { SourceLine = cur.SourceLine };
                 exit.Syntetize();
-                CheckLoopTarget(cur, exit.Label);
+                CheckLoopTarget(cur, exit);
                 return exit;
             case "next":
                 var next = new NextStatement(Scope, Stream) { SourceLine = cur.SourceLine };
                 next.Syntetize();
-                CheckLoopTarget(cur, next.Label);
+                CheckLoopTarget(cur, next);
                 return next;
+            case "variable" or "constant":
+                return DeclareAmongStatements(cur);
             case "null":
                 var nul = new NullStatement(Stream) { SourceLine = cur.SourceLine };
                 nul.Syntetize();
                 return nul;
             case "return":
                 if (_body != SequentialBody.Subprogram)
-                    throw new ParserException("return statement not allowed in a process", cur);
-                var ret = new ReturnStatement(Scope, Stream) { SourceLine = cur.SourceLine };
+                    // GHDL rejects it; the process activation ends there and it waits again (rule 26).
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-RETURN-IN-PROCESS", cur,
+                        "return statement not allowed in a process", "ends this activation of the process there");
+                var ret = new ReturnStatement(Scope, Stream, ReturnShape) { SourceLine = cur.SourceLine };
                 ret.Syntetize();
                 return ret;
             case "wait":
@@ -177,6 +204,24 @@ public sealed class SequentialStatementReader
         }
     }
 
+    /// <summary>
+    /// <c>variable v : t := e;</c> after the <c>begin</c> of a process or subprogram: GHDL rejects a
+    /// declaration among statements; Kmila declares it for the whole body, as if it were written
+    /// before <c>begin</c> (rule 26). Leaves a statement that does nothing in its place.
+    /// </summary>
+    private NullStatement DeclareAmongStatements(Token word)
+    {
+        int from = Stream.Position;
+        Stream.SkipPastSemicolon();
+        var declaration = new VariableSyntetizer(new TokenStream([.. Stream.Slice(from, Stream.Position)]), Scope);
+        declaration.Syntetize(_cancellation);
+        foreach (var declared in declaration.Variables) { Scope.Remove(declared); Scope.Add(declared); }
+        SkipDiagnosticLog.Instance.AddConformance("GHDL-LATE-DECLARATION", word,
+            "declaration not allowed within statements",
+            $"declares {string.Join(", ", declaration.Variables.Select(v => $"\"{v.Name}\""))} for the whole body, as if before 'begin'");
+        return new NullStatement { SourceLine = word.SourceLine };
+    }
+
     /// <summary>Reads an assignment or a procedure call.</summary>
     private object ReadSimple(Token first)
     {
@@ -188,7 +233,7 @@ public sealed class SequentialStatementReader
         }
 
         int line = first.SourceLine;
-        var st = SimpleStatement.Read(Stream, StatementRegion.Sequential);
+        var st = SimpleStatement.Read(Stream, StatementRegion.Sequential, Scope);
         if (st.IsCall) return StandardProcedures.Resolve(st, Scope);
 
         if (st.Operator is "<=" or ":=" && st.HasTopLevelWhen)
@@ -197,18 +242,23 @@ public sealed class SequentialStatementReader
             return ConditionalAssignment.TryParse(st.Text, Scope, line)
                 ?? throw new ParserException("malformed conditional assignment", first);
         }
-        return new Operation(st.Text, Scope, sourceLine: line, isAssignmentStatement: true);
+        return new Operation(st.Text, Scope, sourceLine: line, validate: true);
     }
 
     /// <summary>
-    /// <c>exit</c>/<c>next</c> must sit inside a loop, and a label must name an
-    /// enclosing loop (GHDL: <c>exit/next must be inside a loop</c>).
+    /// <c>exit</c>/<c>next</c> must sit inside a loop (GHDL: <c>exit/next must be inside a
+    /// loop</c>). A label that names no enclosing loop is rejected by GHDL; Kmila targets the
+    /// innermost loop with a notice (rule 26).
     /// </summary>
-    private void CheckLoopTarget(Token keyword, string? label)
+    private void CheckLoopTarget(Token keyword, LoopControlStatement statement)
     {
         if (_loops.Count == 0)
             throw new ParserException($"{keyword.Value.ToLowerInvariant()} must be inside a loop", keyword);
-        if (label is not null && !_loops.Any(l => label.Equals(l, StringComparison.OrdinalIgnoreCase)))
-            throw new ParserException($"\"{label}\" is not the label of an enclosing loop", keyword);
+        if (statement.Label is { } label && !_loops.Any(l => label.Equals(l, StringComparison.OrdinalIgnoreCase)))
+        {
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-LOOP-LABEL", label, $"no declaration for \"{label}\"",
+                $"applies '{keyword.Value.ToLowerInvariant()}' to the innermost loop", keyword.SourceLine);
+            statement.TargetInnermostLoop();
+        }
     }
 }

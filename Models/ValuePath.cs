@@ -57,6 +57,8 @@ public sealed class ValuePath
     /// </summary>
     public static ValuePath? Parse(string text, HashSet<Variable> scope)
     {
+        text = ObjectAliases.Rewrite(text, scope); // an alias of an object is its target (G138)
+        text = MultiIndex.Rewrite(text, scope);   // m(i, j) of a matrix → m(i)(j) (G127)
         int pos = 0;
         string? name = Identifier(text, ref pos);
         if (name is null) return null;
@@ -73,7 +75,10 @@ public sealed class ValuePath
             {
                 int close = VhdlText.MatchingParen(text, pos);
                 if (close < 0) return null;
-                var (left, right, _) = AssignmentTarget.SplitRange(text[(pos + 1)..close]);
+                // `x(y'range)`: the slice between y's bounds (C24b); a reversed range is the same elements.
+                var (left, right, _) = RangeAttribute.Match(text[(pos + 1)..close]) is { } copied
+                    ? (copied.Left, (string?)copied.Right, false)
+                    : AssignmentTarget.SplitRange(text[(pos + 1)..close]);
                 steps.Add(new IndexStep(IndexValue.Parse(left, scope),
                     right == null ? null : IndexValue.Parse(right, scope)));
                 pos = close + 1;
@@ -108,9 +113,7 @@ public sealed class ValuePath
             switch (step)
             {
                 case IndexStep ix:
-                    int l = ix.Left.Evaluate();
-                    int r = ix.Right?.Evaluate() ?? l;
-                    if (l < 0 || r < 0) return null;
+                    if (ix.Left.Evaluate() is not int l || (ix.Right is null ? l : ix.Right.Evaluate()) is not int r) return null;
                     var part = ix.Right is null
                         ? (_isStatic ? VectorIndexing.Element(shape, l, width) : VectorIndexing.ElementAtRunTime(shape, l, width))
                         : VectorIndexing.Range(shape, l, r, width);
@@ -118,9 +121,10 @@ public sealed class ValuePath
                     start += p.Start;
                     width = p.Width;
                     // An element continues with the element template; a bit or a
-                    // slice ends the path.
+                    // slice ends the path. An integer, enum or real element reads and writes
+                    // through its slot (G129).
+                    field = ix.Right is null ? FieldCodec.ElementSlot(shape) : null;
                     shape = ix.Right is null ? shape.ElementShape : null;
-                    field = null;
                     break;
                 case FieldStep f:
                     if (shape.Layout?.Field(f.Name) is not { } slot) return null;
@@ -201,6 +205,22 @@ public sealed class ValuePath
         }
     }
 
+    /// <summary>The kind of the field the path ends on (<c>z.re</c> → <see cref="FieldKind.Real"/>), without evaluating indices; null when it does not end on a field.</summary>
+    public FieldKind? StaticFieldKind
+    {
+        get
+        {
+            Variable? shape = Base;
+            FieldKind? kind = null;
+            foreach (var step in Steps)
+            {
+                kind = step is FieldStep f && shape?.Layout?.Field(f.Name) is { } slot ? slot.Kind : null;
+                if ((shape = NextShape(shape, step)) is null) break;
+            }
+            return kind;
+        }
+    }
+
     /// <summary>
     /// Why a field selection is invalid (prefix is not a record, or has no such
     /// field) — GHDL rejects these at analysis — or null when every field exists.
@@ -244,10 +264,6 @@ public sealed class ValuePath
         FieldStep f => shape?.Layout?.Field(f.Name)?.Shape,
         _ => null,
     };
-
-    /// <summary>Every index expression of the path (for dependency tracking).</summary>
-    public IEnumerable<IndexValue> Indices =>
-        Steps.OfType<IndexStep>().SelectMany(s => s.Right is null ? new[] { s.Left } : new[] { s.Left, s.Right });
 
     private static string? Identifier(string text, ref int pos)
     {

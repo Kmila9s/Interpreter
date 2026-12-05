@@ -2,7 +2,7 @@ namespace Interpreter.Interfaces;
 
 /// <summary>
 /// A statement the parser reads from the token stream (<see cref="Syntetize"/>). It runs
-/// through its IR form (v3.2.3); the parse tree stays for synthesis until v3.2.4.
+/// through its IR form (v3.2.3); synthesis, resources and flow read the IR's descriptive views (v3.2.4).
 /// </summary>
 public interface ISControl {
     /// <summary>

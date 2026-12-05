@@ -43,6 +43,13 @@ public class PackageRegistry
     private readonly Dictionary<string, PackageDefinition> _packages = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Variable> _globalConstants = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FunctionDefinition> _globalFunctions = new(StringComparer.OrdinalIgnoreCase);
+
+    // Every declaration of each name (G110: overloads by parameter types), in declaration order.
+    private readonly Dictionary<string, List<FunctionDefinition>> _overloads = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The functions declared with <paramref name="name"/> (more than one when it is overloaded, G110).</summary>
+    public IReadOnlyList<FunctionDefinition> Overloads(string name) =>
+        _overloads.TryGetValue(name, out var list) ? list : [];
     /// <summary>
     /// v1.17.0 (P3): every identifier that appears in a declaration position in
     /// the source under analysis (signals, constants, variables, ports, generics,
@@ -86,7 +93,7 @@ public class PackageRegistry
     public static Signedness? ArithmeticOf(string context)
     {
         var matches = System.Text.RegularExpressions.Regex.Matches(VhdlText.StripLineComments(context ?? string.Empty),
-            @"\buse\s+ieee\s*\.\s*(std_logic_signed|std_logic_unsigned|numeric_std_unsigned)\b",
+            @"\buse\s+ieee\s*\.\s*(std_logic_signed|std_logic_unsigned|numeric_std_unsigned|numeric_bit_unsigned)\b",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         if (matches.Count == 0) return null;
         return matches[^1].Groups[1].Value.Equals("std_logic_signed", StringComparison.OrdinalIgnoreCase)
@@ -97,7 +104,16 @@ public class PackageRegistry
     public void RegisterContextClauses(string source)
     {
         if (ArithmeticOf(source) is { } s) VectorArithmetic = s;
+        if (System.Text.RegularExpressions.Regex.IsMatch(VhdlText.StripLineComments(source ?? string.Empty),
+                @"\buse\s+ieee\s*\.\s*numeric_bit\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            NumericIsBit = true;
     }
+
+    /// <summary>
+    /// True when the design uses <c>ieee.numeric_bit</c> (C24a): its <c>unsigned</c> and <c>signed</c> are
+    /// arrays of <c>bit</c>, so an object of those types without an initial value starts at <c>'0'</c>.
+    /// </summary>
+    public bool NumericIsBit { get; private set; }
 
     /// <summary>Records the vector arithmetic of the unit inlined under <paramref name="prefix"/> (its context clause <paramref name="context"/>).</summary>
     public void RegisterUnitArithmetic(string prefix, string context)
@@ -207,6 +223,10 @@ public class PackageRegistry
     {
         _globalFunctions[function.Name] = function;
         function.PackageName = packageName;
+        // A later declaration of the same signature (a body after its declaration) replaces it.
+        var overloads = _overloads.TryGetValue(function.Name, out var list) ? list : _overloads[function.Name] = [];
+        int same = overloads.FindIndex(f => f.GetSignature().Equals(function.GetSignature(), StringComparison.OrdinalIgnoreCase));
+        if (same >= 0) overloads[same] = function; else overloads.Add(function);
 
         if (!_packages.ContainsKey(packageName))
         {
@@ -318,8 +338,10 @@ public class PackageRegistry
         _packages.Clear();
         _globalConstants.Clear();
         _globalFunctions.Clear();
+        _overloads.Clear();
         _declaredNames.Clear();
         VectorArithmetic = Signedness.Unsigned;
+        NumericIsBit = false;
         _unitArithmetic.Clear();
         _uniformArithmetic = null;
         _designTypes.Clear();

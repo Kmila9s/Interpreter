@@ -28,6 +28,10 @@ public static class FieldCodec
         FieldKind.Vector when field.Shape.ElementShape?.Layout is { } element =>
             string.Concat(Enumerable.Repeat(DefaultBits(element), field.Width / Math.Max(element.Width, 1))),
         FieldKind.Logic or FieldKind.Vector => new string('U', field.Width),
+        // An element of an array of integers or reals (G129) starts at its type's 'left, as GHDL;
+        // a record's integer field keeps 0 (the value Kmila gives it since v3.1.2).
+        FieldKind.Integer when field.Name.Length == 0 => IntegerBits(field.Shape.ScalarRange?.Low ?? int.MinValue, field.Width),
+        FieldKind.Real => RealBits(double.MinValue),
         _ => new string('0', field.Width),
     };
 
@@ -37,8 +41,39 @@ public static class FieldCodec
         FieldKind.Integer => IntegerBits(IntegerOf(value), field.Width),
         FieldKind.Boolean => Truth.Of(value) ? "1" : "0",
         FieldKind.Enum => IntegerBits(EnumIndex(field.Shape.EnumLiterals, value), field.Width),
+        FieldKind.Real => RealBits(value switch
+        {
+            double d => d,
+            null => 0.0,
+            _ => double.TryParse(Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
+                     System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed) ? parsed : 0.0,
+        }),
         _ => VectorIndexing.Fit(LogicBits(value, field.Width), field.Width),
     };
+
+    // The 64 bits of a double, most significant first.
+    private static string RealBits(double d) => Convert.ToString(BitConverter.DoubleToInt64Bits(d), 2).PadLeft(64, '0');
+
+    /// <summary>
+    /// The slot of one element of <paramref name="array"/> when its elements are integers, enumeration
+    /// literals, booleans or reals (G129): read and written through this codec, like a record field;
+    /// null for arrays of bits, vectors and records (their elements are stored as they are).
+    /// </summary>
+    public static FieldSlot? ElementSlot(Variable array) => ElementSlot(array.ElementShape, array.ElementSize);
+
+    /// <summary><see cref="ElementSlot(Variable)"/> of an element of shape <paramref name="element"/> and <paramref name="width"/> characters.</summary>
+    public static FieldSlot? ElementSlot(Variable? element, int width)
+    {
+        if (element is not { Layout: null, ElementSize: <= 1, Dimensions: 0 } e || width <= 1) return null;
+        if (e.EnumLiterals is not null || e.EnumTypeName is not null) return new FieldSlot(string.Empty, 0, width, FieldKind.Enum, e);
+        if (string.Equals(e.TypeMark, "real", StringComparison.OrdinalIgnoreCase)) return new FieldSlot(string.Empty, 0, width, FieldKind.Real, e);
+        return e.Type switch
+        {
+            Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL =>
+                new FieldSlot(string.Empty, 0, width, FieldKind.Integer, e, Signed: (e.ScalarRange?.Low ?? -1) < 0),
+            _ => null,
+        };
+    }
 
     /// <summary>
     /// Reads the field's characters back as a typed value: <c>INTEGER</c>
@@ -61,6 +96,7 @@ public static class FieldCodec
                           && field.Shape.EnumLiterals is { } literals && index >= 0 && index < literals.Count
             ? literals[(int)index]
             : bits,
+        FieldKind.Real => bits.Length == 64 && bits.All(c => c is '0' or '1') ? BitConverter.Int64BitsToDouble(Convert.ToInt64(bits, 2)) : 0.0,
         _ => bits,
     };
 
@@ -74,6 +110,7 @@ public static class FieldCodec
         var v = field.Kind switch
         {
             FieldKind.Integer => new Variable(name, 0L, Constants.DATATYPES.INTEGER),
+            FieldKind.Real => new Variable(name, 0.0, Constants.DATATYPES.INTEGER) { TypeMark = "real" },
             FieldKind.Boolean => new Variable(name, false, Constants.DATATYPES.BOOLEAN),
             FieldKind.Enum => new Variable(name, string.Empty, Constants.DATATYPES.INTEGER),
             FieldKind.Logic => new Variable(name, "U", Constants.DATATYPES.STD_LOGIC),

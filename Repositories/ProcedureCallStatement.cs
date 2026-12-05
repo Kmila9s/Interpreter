@@ -18,7 +18,7 @@ namespace Interpreter.Repositories;
 /// </code>
 /// Its association list is bound once, when it is read (<see cref="ParameterAssociation"/>,
 /// defaults included), and its actuals compiled. Each execution runs the procedure's
-/// <see cref="SubprogramBody"/> — compiled once per shape — with a fresh
+/// <see cref="SubprogramBody"/> — compiled once — with a fresh
 /// <see cref="Activation"/> (v3.2.2): no text is substituted or re-parsed, a signal formal is
 /// its actual signal, a variable formal a copy (copied back for <c>out</c>/<c>inout</c>).
 /// <see cref="Activate"/> binds a call; the executor runs the body (<see cref="Ir.IrCall"/>),
@@ -36,6 +36,8 @@ public class ProcedureCallStatement : ISControl
     // The procedure and, per formal, what a call binds to it (null when the procedure has no body).
     private FunctionDefinition? _definition;
     private Variable?[] _signalActuals = [];
+    // The part of a signal an out/inout signal formal drives (C3), by formal; null for the others.
+    private AssignmentTarget?[] _partTargets = [];
     private IrExpr?[] _valueActuals = [];
     private Variable?[] _actualObjects = [];
     // The out/inout variable formals and the actual each is copied to; the `in` signal formals
@@ -53,14 +55,47 @@ public class ProcedureCallStatement : ISControl
     /// <summary>The procedure's parameters bound to this call's actuals (formal order; null = none).</summary>
     internal string?[] BoundActuals { get; private set; } = [];
 
+    /// <summary>
+    /// The objects the actuals of the <c>in</c>/<c>inout</c> formals read, from their compiled form
+    /// (v3.2.5 E): a signal actual itself, a value actual's reads (<see cref="Ir.IrReads"/>); null
+    /// when the procedure has no body here (the actuals are then only text).
+    /// </summary>
+    internal IEnumerable<Variable>? InputReads =>
+        _definition is { } definition && _valueActuals.Length > 0
+            ? definition.Parameters.Select((formal, i) => (formal, i))
+                .Where(f => f.formal.Mode != Models.ParameterMode.Out && f.i < _valueActuals.Length)
+                .SelectMany(f => _signalActuals[f.i] is { } signal ? [signal]
+                    : _valueActuals[f.i] is { } value ? Ir.IrReads.Objects(value.Postfix) : [])
+            : null;
+
     /// <summary>The objects visible to the call.</summary>
     internal HashSet<Variable> Scope => _variables;
 
     /// <summary>The called procedure, when it has a body.</summary>
     internal FunctionDefinition? Definition => _definition;
 
-    /// <summary>The body compiled for this call's formals, or null (compiled per shape when called, or no body).</summary>
-    internal SubprogramBody? Body => _body;
+    /// <summary>
+    /// The body the IR describes for this call (synthesis, flow): compiled for the shapes of its actuals
+    /// when they are known before running, as the simulation's single body has none (v3.2.5 D7); null
+    /// when an actual's shape is known only while running.
+    /// </summary>
+    internal SubprogramBody? DescribedBody =>
+        _definition is null || NeedsRuntimeShape() ? null : _described ??= SubprogramBody.Shaped(_definition, i => FormalFor(i, null), _variables);
+
+    private SubprogramBody? _described;
+
+    /// <summary>
+    /// True when an unconstrained formal's shape is known only while running: from an actual that is not an object
+    /// (only its value), or from a local whose range each call computes (<c>lresize</c> of float_pkg's add, C24b).
+    /// </summary>
+    private bool NeedsRuntimeShape()
+    {
+        for (int i = 0; i < _definition!.Parameters.Count; i++)
+            if (_definition.Parameters[i].IsUnconstrained && _signalActuals[i] is null
+                && (_actualObjects[i] is null ? _valueActuals[i] is not null : _actualObjects[i]!.CallRange is not null))
+                return true;
+        return false;
+    }
 
     /// <summary>The actual object of formal <paramref name="i"/> (a whole signal for a signal formal, else an object actual), or null.</summary>
     internal Variable? ActualObject(int i) => i < _signalActuals.Length ? _signalActuals[i] ?? _actualObjects[i] : null;
@@ -89,16 +124,17 @@ public class ProcedureCallStatement : ISControl
         if (_definition is null) return null;
         var values = new object?[_valueActuals.Length];
         for (int i = 0; i < values.Length; i++) values[i] = _valueActuals[i]?.EvaluateResult().Value;
-        var body = _body ?? BodyFor(values);
+        var body = _body!;
         var cells = new Variable[values.Length];
         for (int i = 0; i < cells.Length; i++)
-            cells[i] = _signalActuals[i] is { } signal ? signal.Cell : Activation.CopyIn(body, i, values[i]);
+        {
+            // A formal whose range each call gives takes this actual's (v3.2.5 D7).
+            cells[i] = _signalActuals[i] is { } signal ? signal.Cell
+                : Activation.CopyIn(body, i, values[i], body.Formals[i].FormalRangePerCall ? FormalFor(i, values[i]) : null);
+            if (_partTargets[i] is { } part) AssignmentTarget.DrivesPart(cells[i], part);
+        }
         return new Activation(body, cells, _copyOut, _refreshed);
     }
-
-    /// <summary>The body for a formal shaped by its actual's value (not an object), compiled per shape.</summary>
-    private SubprogramBody BodyFor(object?[] values) =>
-        SubprogramBody.For(_definition!, i => FormalFor(i, values[i]), _variables);
 
     /// <summary>The formal <paramref name="index"/> shaped for this call (an unconstrained formal takes its actual's shape).</summary>
     private Variable FormalFor(int index, object? value)
@@ -106,15 +142,6 @@ public class ProcedureCallStatement : ISControl
         var parameter = _definition!.Parameters[index];
         var actual = _signalActuals[index] ?? _actualObjects[index];
         return parameter.CreateVariable(actual?.Value ?? value, actual);
-    }
-
-    /// <summary>True when an unconstrained formal's shape comes from an actual that is not an object (known only from its value).</summary>
-    private bool NeedsRuntimeShape()
-    {
-        for (int i = 0; i < _definition!.Parameters.Count; i++)
-            if (_definition.Parameters[i].IsUnconstrained && _signalActuals[i] is null && _actualObjects[i] is null && _valueActuals[i] is not null)
-                return true;
-        return false;
     }
 
     /// <summary>Reads <c>name [( association_list )] ;</c> and binds it to the procedure.</summary>
@@ -162,11 +189,11 @@ public class ProcedureCallStatement : ISControl
         if (_streamer.Current?.Value == ";") _streamer.MoveNext();
 
         Arguments = [.. ParameterAssociation.ActualTexts(_associations)];
-        var definition = FunctionRegistry.Instance.Get(ProcedureName);
+        // Among its overloads, by its actuals (float_pkg's break_number, C24b).
+        var definition = Services.OverloadResolution.ResolveProcedure(ProcedureName, _associations, _variables, _line);
         // An association that does not compile is an analysis error, as in GHDL (v3.2.4 E).
         if (definition is { IsFunction: false, HasBody: true }) Bind(definition);
     }
-
 
     private void AddAssociation(StringBuilder text)
     {
@@ -187,6 +214,7 @@ public class ProcedureCallStatement : ISControl
         BoundActuals = ParameterAssociation.Bind(formals, _associations, ProcedureName, _line);
         _signalActuals = new Variable?[formals.Count];
         _valueActuals = new IrExpr?[formals.Count];
+        _partTargets = new AssignmentTarget?[formals.Count];
         _actualObjects = new Variable?[formals.Count];
         var copyOut = new List<(int, AssignmentTarget)>();
         var refreshed = new List<(int, IrExpr)>();
@@ -201,26 +229,26 @@ public class ProcedureCallStatement : ISControl
             }
             if (formals[i].IsSignal)
             {
-                // A part of a signal (`n(1)`) for an `in` signal formal: a copy read when the call
-                // starts and again each time it resumes (signals change only while it waits).
+                // A part of a signal (`n(1)`, `s(3 downto 2)`, `r.f`): a copy read when the call starts and
+                // again each time it resumes (signals change only while it waits); for an out/inout formal
+                // an assignment to it drives that part of the actual (C3).
                 if (formals[i].Mode != ParameterMode.In)
-                    throw new ParserException(
-                        $"the actual of {formals[i].Mode.ToString().ToLowerInvariant()} signal formal \"{formals[i].Name}\" of \"{ProcedureName}\" must be a whole signal (\"{actual}\")", _line, 0, actual);
-                _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line);
+                    _partTargets[i] = AssignmentTarget.Resolve(actual, _variables)
+                        ?? throw new ParserException(
+                            $"the actual of {formals[i].Mode.ToString().ToLowerInvariant()} signal formal \"{formals[i].Name}\" of \"{ProcedureName}\" must be a signal or a part of one (\"{actual}\" is neither)", _line, 0, actual);
+                _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShape);
                 refreshed.Add((i, _valueActuals[i]!));
                 continue;
             }
             _actualObjects[i] = obj;
-            _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line);
+            _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShape);
             if (formals[i].Mode is ParameterMode.Out or ParameterMode.InOut && AssignmentTarget.Resolve(actual, _variables) is { } target)
                 copyOut.Add((i, target));
         }
         _copyOut = [.. copyOut];
         _refreshed = [.. refreshed];
-        // Compiled now when the shapes are known (else per call shape, and checked now with the declared
-        // formals): a body that does not compile is an analysis error (v3.2.4 E).
-        if (!NeedsRuntimeShape()) _body = SubprogramBody.For(definition, i => FormalFor(i, null), _variables);
-        else SubprogramBody.ForAnalysis(definition, _variables);
+        // Compiled now, once (v3.2.5 D7): a body that does not compile is an analysis error (v3.2.4 E).
+        _body = SubprogramBody.For(definition, _variables);
     }
 
     /// <summary>True when the statement at <paramref name="streamer"/> calls a declared procedure.</summary>

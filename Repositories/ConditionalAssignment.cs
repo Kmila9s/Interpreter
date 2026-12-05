@@ -48,7 +48,7 @@ public class ConditionalBranch
 /// determines the assigned value. If no condition is true, the default value is used.
 /// </para>
 /// </remarks>
-public class ConditionalAssignment : ISControl, IConcurrentStatement, IAssignment
+public class ConditionalAssignment : ISControl, IAssignment
 {
     /// <summary>The variables in scope during condition and value evaluation.</summary>
     private readonly HashSet<Variable> _variables;
@@ -89,10 +89,6 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement, IAssignmen
     /// </summary>
     public List<ConditionalBranch> Branches { get; private set; } = new();
 
-    /// <inheritdoc/>
-    public IEnumerable<string> ReadTexts =>
-        [Operation.TargetSelectors(_target.Text), .. Branches.Select(b => b.ValueExpression), .. Branches.Select(b => b.ConditionExpression ?? string.Empty)];
-
     /// <summary>
     /// Initializes a new instance with an explicit target, whole (<c>y</c>) or
     /// part (<c>y(0)</c>, <c>v(3 downto 2)</c>).
@@ -106,23 +102,11 @@ public class ConditionalAssignment : ISControl, IConcurrentStatement, IAssignmen
         _target.Set(target);
     }
 
-    /// <summary>
-    /// Assigns the value of the first branch whose condition holds (or the default one),
-    /// through <paramref name="scheduler"/> like a plain assignment (immediate without one).
-    /// </summary>
-    public void Assign(Services.SignalScheduler? scheduler)
-    {
-        if (!_target.IsDeclared || Branches.Count == 0) return;
-        foreach (var branch in Branches)
-        {
-            if (branch.IsDefault || branch.Condition is { } condition && Truth.Of(condition.Evaluate()))
-            {
-                _target.Assign(branch, branch.ValueExpression, scheduler);
-                return;
-            }
-        }
-    }
+    /// <summary>True when the target names a declared object (or an aggregate of them): an assignment to anything else does nothing.</summary>
+    internal bool TargetDeclared => _target.IsDeclared;
 
+    /// <summary>The assignment of <paramref name="branch"/>, compiled now if the analysis could not check it (see <see cref="BranchTarget{TBranch}.Prepared"/>).</summary>
+    internal Operation Prepared(ConditionalBranch branch) => _target.Prepared(branch, branch.ValueExpression);
 
     /// <summary>Nothing to read: <see cref="TryParse"/> builds the statement from its text.</summary>
     public void Syntetize() { }

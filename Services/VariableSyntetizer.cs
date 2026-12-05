@@ -24,12 +24,17 @@ public class VariableSyntetizer : ISControl
     private readonly List<FunctionDefinition> _regionBodies = [];
 
     /// <summary>
-    /// Checks the subprogram bodies of the region just read (v3.2.4 E): their compile errors and R2
-    /// are analysis errors, as in GHDL, whether they are called or not.
+    /// Checks the subprogram bodies of the region just read (v3.2.4 E), called or not. A body that
+    /// cannot be read no longer stops the design (rule 26, v3.2.5 I): it is reported once at its
+    /// own line and every call of it reads its unknown value (<see cref="BrokenCall"/>).
     /// </summary>
     private void CheckRegionBodies()
     {
-        foreach (var definition in _regionBodies) SubprogramBody.ForAnalysis(definition, [.. _comparator, .. Variables]);
+        foreach (var definition in _regionBodies)
+        {
+            try { SubprogramBody.For(definition, [.. _comparator, .. Variables]); }
+            catch (ParserException e) { BrokenCall.Report(definition, e); }
+        }
         _regionBodies.Clear();
     }
 
@@ -41,12 +46,20 @@ public class VariableSyntetizer : ISControl
     private HashSet<Variable> _comparator;
     private readonly string _breaker = "begin";
     private bool _isPort, _isGeneric, _isSignal;
+
+    // A subprogram's declarative region: a range that cannot be computed here depends on the
+    // parameters and is elaborated at each call, so its width is not a fallback to report.
+    private bool _subprogramRegion;
+    // The subprograms read here belong to a package body (RegisterPackageBodySubprograms): they see the package, not their callers.
+    private bool _packageMember;
+    // The types of the subprogram whose declarative part was read last (its local subtypes), for its definition.
+    private TypeRegistry? _subprogramTypes;
     private TokenStream _streamer;
     private TypeRegistry? _typeRegistry;
 
     /// <summary>
     /// The file this reader's tokens come from when it is not the parsed text (a package
-    /// body read by <see cref="RegisterPackageBodyProcedures"/>); null for the parsed text.
+    /// body read by <see cref="RegisterPackageBodySubprograms"/>); null for the parsed text.
     /// Stamped on the subprograms it registers, so an error in their bodies cites this file.
     /// </summary>
     private string? _sourceFile;
@@ -132,12 +145,21 @@ public class VariableSyntetizer : ISControl
             else
             {
                 // For signals/variables, use the string breaker (typically "begin")
-                if (_breaker == _streamer.Current?.Value.ToLower())
+                // A region also ends at `end` (an entity's declarations with no statement part, C16).
+                if (_streamer.Current?.Value.ToLower() is { } word && (word == _breaker || word == "end"))
                     break;
             }
 
             // Check for cancellation at each iteration
             cancellationToken.ThrowIfCancellationRequested();
+
+            // A statement where a declaration should be: the `begin` of this region is missing
+            // (GHDL rejects it). The region ends here; the caller reads the statements (rule 26).
+            if (!_isPort && !_isGeneric && _breaker == "begin" && StartsStatement(_streamer.Current!))
+            {
+                StatementStartedAt = _streamer.Current;
+                break;
+            }
 
             // F-G-08 pass 4 diag: one trace per declaration so we can see
             // exactly which decl the outer loop is about to dispatch.
@@ -156,13 +178,13 @@ public class VariableSyntetizer : ISControl
             // binds instances (the elaborator applies it) and declares no object.
             if (_streamer.Current?.Value?.ToLower() == "for")
             {
-                SkipToSemicolon();
+                _streamer.SkipPastSemicolon();
                 continue;
             }
             // Skip type declarations
             if (_streamer.Current?.Value?.ToLower() == "type")
             {
-                SkipTypeDeclaration();
+                ParseTypeDeclaration();
                 continue;
             }
             // Skip subtype declarations
@@ -177,6 +199,10 @@ public class VariableSyntetizer : ISControl
                 SkipAliasDeclaration();
                 continue;
             }
+            // `pure function` / `impure function` (G119): the purity keyword only qualifies the
+            // function that follows; impure functions read objects outside their parameters.
+            if (_streamer.Current?.Value?.ToLower() is "pure" or "impure" && _streamer.Peek()?.Value?.ToLower() == "function")
+                _streamer.MoveNext();
             // Skip function declarations
             if (_streamer.Current?.Value?.ToLower() == "function")
             {
@@ -223,30 +249,59 @@ public class VariableSyntetizer : ISControl
                 if (_streamer.Current?.Type != KEYWORDS)
                 {
                     // Skip this entire declaration until ';'
-                    SkipToSemicolon();
+                    _streamer.SkipPastSemicolon();
                     continue;
                 }
                 _streamer.Expect(KEYWORDS);
             }
+            bool colonMissing = false;
             while (_streamer.Current?.Value != ":")
             {
+                ReservedNames.Instance.TryDeclare(_streamer); // `signal range : …` (I4i, C17)
+                if (variables.Count > 0 && _streamer.Current is { Type: KEYWORDS } typeWord
+                    && _streamer.Peek()?.Value is not (":" or ","))
+                {
+                    // `signal p, q std_logic;`: the ':' is missing; GHDL rejects it (rule 26).
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-COLON", typeWord,
+                        $"':' is expected instead of \"{typeWord.Value}\"", "reads the declaration as if the ':' were there");
+                    colonMissing = true;
+                    break;
+                }
                 string varName = _streamer.Current?.Value ?? string.Empty;
+                var nameToken = _streamer.Current;
+                int namePosition = _streamer.Position;
                 _streamer.Expect(IDENTIFIERS);
                 if (_streamer.Current?.Value == ",")
                     _streamer.MoveNext();
-                if (Variables.Contains(varName))
+                if (Variables.FirstOrDefault(v => v.Name.Equals(varName, StringComparison.OrdinalIgnoreCase)) is { } earlier)
                 {
-                    throw new ParserException(
-                        Constants.ParseExceptions.DUPLICATE_DECLARATION,
-                        (int)(_streamer.Current?.Line ?? 0) + 1,
-                        (int)(_streamer.Current?.Col ?? 0) + 1,
-                        varName);
+                    // A homograph spelled with other letter case (constant H_ACTIVE and signal h_active,
+                    // literal RX_PARITY and signal rx_parity) is two objects to its author: GHDL rejects
+                    // it; Kmila keeps them apart by their exact spelling (I7) — this declaration and the
+                    // later uses spelled like it get a name of their own.
+                    if (!string.Equals(earlier.Name, varName, StringComparison.Ordinal))
+                    {
+                        string own = $"{varName}__";
+                        while (Variables.Concat(_comparator).Any(v => v.Name.Equals(own, StringComparison.OrdinalIgnoreCase))) own += "_";
+                        SkipDiagnosticLog.Instance.AddConformance("GHDL-HOMOGRAPH", nameToken!,
+                            $"identifier \"{varName.ToLowerInvariant()}\" already used for a declaration",
+                            $"keeps \"{earlier.Name}\" and \"{varName}\" apart by their spelling (this one is shown as \"{own}\")");
+                        foreach (var token in _streamer.Slice(namePosition, int.MaxValue))
+                            if (token.Value == varName) token.Value = own;
+                        variables.Add(new() { Name = own });
+                        continue;
+                    }
+                    // GHDL rejects the second declaration; Kmila lets it replace the first (rule 26).
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-DUPLICATE-DECLARATION", nameToken!,
+                        $"identifier \"{varName.ToLowerInvariant()}\" already used for a declaration",
+                        $"uses this declaration of \"{varName}\" in place of the earlier one");
+                    Variables.Remove(earlier);
                 }
                 // Note: Don't check if varName is in _comparator here - we're DECLARING the variable,
                 // not using it. Forward reference checks belong in initializer parsing.
                 variables.Add(new() { Name = varName });
             }
-            _streamer.Expect(OPERATORS); // :
+            if (!colonMissing) _streamer.Expect(OPERATORS); // :
 
             // v0.16.1: Handle port direction - VHDL allows omitting direction (defaults to 'in')
             Constants.PortType portType = Constants.PortType.IN; // Default per VHDL spec
@@ -273,6 +328,7 @@ public class VariableSyntetizer : ISControl
                 portType = Constants.PortType.IN;
             }
 
+        retypePort:
             var mark = PeekTypeMark();
             var dataType = mark.Type;
             TypeDefinition? customTypeDef = mark.Custom;
@@ -305,7 +361,7 @@ public class VariableSyntetizer : ISControl
                         CustomTypeName = fallbackSignalType,
                     });
                 }
-                SkipToSemicolon();
+                _streamer.SkipPastSemicolon();
                 continue;
             }
             // For ports with unknown type, try to skip gracefully
@@ -319,13 +375,15 @@ public class VariableSyntetizer : ISControl
                 // path isn't reachable from the App's pipeline, this one is.
                 var typoTok = _streamer.Current;
                 var suggestion = Constants.FindTypoSuggestion(typoTok?.Value ?? string.Empty);
-                if (suggestion != null)
+                if (suggestion != null && typoTok is not null)
                 {
-                    throw new ParserException(
-                        $"Unknown port type '{typoTok?.Value}'. Did you mean '{suggestion}'?",
-                        (int)(typoTok?.Line ?? 0) + 1,
-                        (int)(typoTok?.Col ?? 0) + 1,
-                        typoTok?.Value);
+                    // GHDL rejects the unknown type; Kmila uses the type it was surely meant to be (rule 26).
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-UNKNOWN-TYPE", typoTok,
+                        $"no declaration for \"{typoTok.Value.ToLowerInvariant()}\"",
+                        $"reads the port type '{typoTok.Value}' as '{suggestion}' (did you mean '{suggestion}'?)");
+                    typoTok.Value = suggestion;
+                    typoTok.Type = KEYWORDS;
+                    goto retypePort; // read the declaration's type again, now with the suggested name
                 }
                 // F-G-04 (Phase G audit 2026-07-09): package-declared subtypes
                 // (e.g. `subtype q16_t is signed(31 downto 0);` in `types_pkg`)
@@ -386,6 +444,7 @@ public class VariableSyntetizer : ISControl
 
             object value = new();
             bool hasInitializer = false;
+            string? callInitial = null;
             // Handle initialization with :=
             if (_streamer.Current?.Value == ":=")
             {
@@ -397,7 +456,11 @@ public class VariableSyntetizer : ISControl
                 var prevShape = _currentShape;
                 _currentShape = ShapeOf(subtype);
 
-                value = subtype.TypeName == PhysicalTime.TypeMark ? ParseTimeInitializer() : ParseInitializationValue();
+                // A subprogram local whose value reads names is computed at each call, never when it is read
+                // (it may call a function whose locals do the same: math_real, fixed_pkg; C24b).
+                callInitial = CallInitialOf(_streamer.Position, _currentShape);
+                value = callInitial is not null ? new object()
+                    : subtype.TypeName == PhysicalTime.TypeMark ? ParseTimeInitializer() : ParseInitializationValue();
 
                 _currentShape = prevShape;
             }
@@ -434,6 +497,7 @@ public class VariableSyntetizer : ISControl
                     // can distinguish them from signals. Audit F-G-03 (2026-07-09).
                     // Generics are constants too (fixed at elaboration).
                     IsConstant = _isGeneric || varType.Equals("constant", StringComparison.OrdinalIgnoreCase),
+                    IsVariableObject = varType.ToLowerInvariant() is "variable" or "shared",
                     Size = VectorSize,  // Set Size BEFORE Value to avoid Size setter issues
                     Value = initValue,
                     HasInitializer = hasInitializer,
@@ -441,6 +505,8 @@ public class VariableSyntetizer : ISControl
                 };
 
                 ApplyShape(newVar, subtype);
+                newVar.CallRange = subtype.CallRange;
+                newVar.CallInitial = callInitial;
                 ConstrainByInitializer(newVar, subtype);
 #if DEBUG
                 if (_isPort && dataType == Constants.DATATYPES.STD_LOGIC_VECTOR)
@@ -452,21 +518,27 @@ public class VariableSyntetizer : ISControl
             {
                 // We just finished a port/generic declaration but the next
                 // token isn't `;` — and it isn't `)` either (the outer port
-                // loop would already have broken on `)`). That means the
-                // user forgot the trailing `;` between two consecutive
-                // declarations. Throw a precise diagnostic that points at
-                // the offending token's source line/col instead of letting
-                // the caller fail later with a generic "expected `(` or
-                // `)`" message that landed on the wrong line for years.
-                if (_streamer.Current?.Type == IDENTIFIERS)
+                // loop would already have broken on `)`). An identifier means the
+                // user forgot the `;` between two consecutive declarations: GHDL
+                // rejects it, Kmila reads the next declaration (rule 26).
+                if (_streamer.Current is { Type: IDENTIFIERS } nextName && _streamer.Previous is { } last)
                 {
-                    string nextName = _streamer.Current.Value ?? string.Empty;
-                    throw new Parser.Repositories.TokenStream.StreamerException(
-                        $"Missing ';' before '{nextName}' at Line {_streamer.Current.Line + 1}:{_streamer.Current.Col + 1}. " +
-                        "Each port / generic declaration must end with a semicolon (except the last one before ')').",
-                        _streamer.Current);
+                    // Placed on the next declaration, where GHDL reports it.
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-SEMICOLON", nextName,
+                        "';' or ')' expected after interface",
+                        $"ends the declaration after '{last.Value}' and reads '{nextName.Value}' as the next one");
+                    continue;
                 }
                 break;
+            }
+            if (_streamer.Current is { Type: KEYWORDS } following && _streamer.Previous is { } end
+                && (following.Value.Equals("begin", StringComparison.OrdinalIgnoreCase) || IsDeclarationWord(following.Value)))
+            {
+                // The `;` of this declaration is missing and the next one (or the body) begins.
+                SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-SEMICOLON", end,
+                    "missing \";\" at end of object declaration",
+                    $"ends the declaration after '{end.Value}' and reads '{following.Value}' as what follows it");
+                continue;
             }
             _streamer.Expect(OPERATORS); // ;
             if (ParseTrace.Enabled)
@@ -643,6 +715,11 @@ public class VariableSyntetizer : ISControl
     {
         object value = new();
 
+        // An initial value that is an expression (`2**N-1`, C22): evaluated whole at elaboration
+        // (each branch below reads a single literal, name or call).
+        if (_streamer.Current?.Value != "(" && ExpressionUpTo([";", ")"]) is { } expression)
+            return ComputedInitialValue(expression.Text, expression.Line);
+
         // Check for aggregate expression like (others => '0')
         if (_streamer.Current?.Value == "(")
         {
@@ -680,33 +757,34 @@ public class VariableSyntetizer : ISControl
         // now when it can be; otherwise the object keeps its default value.
         else if (_streamer.Current?.Type == IDENTIFIERS && _streamer.Peek()?.Value == "(")
         {
+            int line = _streamer.Current.SourceLine;
             string call = _streamer.Current.Value;
             _streamer.MoveNext();
-            string args = string.Join(" ", ReadParenthesized());
-            try
-            {
-                var scope = new HashSet<Variable>(_comparator);
-                scope.UnionWith(Variables);
-                value = ElaborationValue.Of($"{call} ( {args} )", scope, _streamer.Current?.SourceLine ?? 0,
-                    $"the initial value {call}({args})", requireStatic: false).Value ?? new object();
-            }
-            catch (Exception e) when (e is not ParserException)
-            {
-                // G54: never the default value in silence.
-                throw new ParserException($"cannot evaluate the initial value {call}({args}): {e.Message}",
-                    _streamer.Current ?? _streamer.Previous);
-            }
+            value = ComputedInitialValue($"{call} ( {string.Join(" ", ReadParenthesized())} )", line);
+        }
+        // A field of a record object (`R.a`, one selector token): computed now (C11).
+        else if (_streamer.Current is { Type: FIELD_SELECTOR or QUALIFIED_IDENTIFIERS } selected && NamesComputedValue(selected.Value))
+        {
+            value = ComputedInitialValue(selected.Value, selected.SourceLine);
+            _streamer.MoveNext();
         }
         // Check for identifier reference
         else if (_streamer.Current?.Type == IDENTIFIERS)
         {
-            // First check comparator (ports/generics), then check Variables (constants/signals being declared)
+            // First check comparator (ports/generics), then Variables (constants/signals being declared),
+            // then the package constants in scope (G137: a generic whose default is `SYS_CLK_FREQ`).
             var refVar = _comparator.FirstOrDefault(p => p.Name.Equals(_streamer.Current?.Value, StringComparison.OrdinalIgnoreCase));
             if (ReferenceEquals(refVar, null))
             {
                 refVar = Variables.FirstOrDefault(p => p.Name.Equals(_streamer.Current?.Value, StringComparison.OrdinalIgnoreCase));
             }
-            value = refVar?.Value ?? _streamer.Current?.Value ?? string.Empty;
+            string name = _streamer.Current?.Value ?? string.Empty;
+            refVar ??= PackageRegistry.Instance.GetConstant(name);
+            // C11: a function called without parentheses (`:= f`) or a field of a record object
+            // (`:= R.a`) is computed now; any other name (an enumeration literal) stays as written.
+            value = ReferenceEquals(refVar, null) && NamesComputedValue(name)
+                ? ComputedInitialValue(name, _streamer.Current!.SourceLine)
+                : refVar?.Value ?? name;
             _streamer.MoveNext();
         }
         else
@@ -967,7 +1045,7 @@ public class VariableSyntetizer : ISControl
     private readonly record struct SubtypeIndication(
         Constants.DATATYPES Type, TypeDefinition? Custom, int Width,
         int? Left, int? Right, bool IsDownto, bool Signed,
-        string TypeName = "", long? ScalarLeft = null, (long Low, long High)? ScalarRange = null);
+        string TypeName = "", long? ScalarLeft = null, (long Low, long High)? ScalarRange = null, string? CallRange = null);
 
     /// <summary>
     /// The LRM initial value of an object of <paramref name="subtype"/> declared without
@@ -982,12 +1060,13 @@ public class VariableSyntetizer : ISControl
         return subtype.Type switch
         {
             Constants.DATATYPES.STD_LOGIC => "U",
-            Constants.DATATYPES.STD_LOGIC_VECTOR => new string(subtype.TypeName is "bit_vector" or "boolean_vector" ? '0' : 'U', subtype.Width),
+            Constants.DATATYPES.STD_LOGIC_VECTOR => new string(subtype.TypeName is "bit_vector" or "boolean_vector"
+                || subtype.TypeName is "unsigned" or "signed" && PackageRegistry.Instance.NumericIsBit ? '0' : 'U', subtype.Width),
             Constants.DATATYPES.BIT => "0",
             Constants.DATATYPES.BOOLEAN => false,
             Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL =>
                 subtype.TypeName == PhysicalTime.TypeMark ? long.MinValue          // time'left
-                : subtype.TypeName == "real" ? 0 : (int)(subtype.ScalarLeft ?? int.MinValue),
+                : BaseTypeMark(subtype) == "real" ? 0 : (int)(subtype.ScalarLeft ?? int.MinValue),
             Constants.DATATYPES.STRING => new string('\0', subtype.Width),
             Constants.DATATYPES.CHARACTER => "\0",
             _ => new object(),
@@ -1015,7 +1094,7 @@ public class VariableSyntetizer : ISControl
 
     /// <summary>A template object of <paramref name="subtype"/> (record fields, array elements, initializer shape).</summary>
     private static Variable ShapeOf(SubtypeIndication subtype) =>
-        ApplyShape(new Variable { Type = subtype.Type, Size = subtype.Width }, subtype);
+        ApplyShape(new Variable { Type = subtype.Type, Size = subtype.Width, ScalarRange = subtype.ScalarRange }, subtype);
 
     /// <summary>
     /// Gives <paramref name="v"/> the shape declared by <paramref name="subtype"/>:
@@ -1033,19 +1112,7 @@ public class VariableSyntetizer : ISControl
         switch (t?.Kind)
         {
             case TypeKind.Array:
-                if (!t.IsUnconstrained)
-                {
-                    var (l, r) = t.DeclaredRange;
-                    v.SetDeclaredRange(l, r, t.IsDownto);
-                }
-                if (t.ElementSize > 1)
-                {
-                    v.ElementSize = t.ElementSize;
-                    v.ArrayLength = t.ArrayLength;
-                    v.ElementShape = t.ElementShape;
-                    if (string.IsNullOrEmpty(v.CustomTypeName))
-                        v.CustomTypeName = t.Name;
-                }
+                t.ShapeArray(v);
                 break;
             case TypeKind.Record:
                 v.Layout = t.Layout;
@@ -1073,6 +1140,7 @@ public class VariableSyntetizer : ISControl
         foreach (var p in parameters) scope.Add(p.CreateVariable());
         var types = new TypeRegistry();
         foreach (var t in (_typeRegistry?.Types.Values ?? []).Concat(ParsedTypes.Types.Values)) types.TryRegister(t);
+        _subprogramTypes = types;
         return ParseSubprogramLocals(scope, types);
     }
 
@@ -1099,7 +1167,10 @@ public class VariableSyntetizer : ISControl
         }
         if (nestedSubprogram)
         {
-            var whole = new VariableSyntetizer(_streamer, scope, TypeRegistry: types);
+            // A nested subprogram of a package's subprogram (float_pkg's Nextafter declares its own "=" and ">",
+            // C24b) is the package's too: its file, and no caller's objects in sight.
+            var whole = new VariableSyntetizer(_streamer, scope, TypeRegistry: types)
+                { _subprogramRegion = true, _packageMember = _packageMember, _sourceFile = _sourceFile };
             whole.Syntetize(_currentCt);
             return [.. whole.Variables];
         }
@@ -1116,7 +1187,7 @@ public class VariableSyntetizer : ISControl
             var stream = new TokenStream([.. decl, new Token("begin", KEYWORDS)]);
             try
             {
-                var parser = new VariableSyntetizer(stream, [.. scope, .. locals], TypeRegistry: types);
+                var parser = new VariableSyntetizer(stream, [.. scope, .. locals], TypeRegistry: types) { _subprogramRegion = true };
                 parser.Syntetize(_currentCt);
                 locals.AddRange(parser.Variables);
                 foreach (var t in parser.ParsedTypes.Types.Values) types.TryRegister(t);
@@ -1138,8 +1209,8 @@ public class VariableSyntetizer : ISControl
 
     /// <summary>
     /// A file declaration: <c>file f : text open read_mode is "name";</c> (or the
-    /// VHDL-87 <c>is in "name"</c>). Read mode opens the file for <c>readline</c>;
-    /// writing to a file is not supported yet (an error, never a silent no-op).
+    /// VHDL-87 <c>is in "name"</c>): read mode opens the file for <c>readline</c>, write and
+    /// append modes for <c>writeline</c> (<see cref="TextioFiles"/>).
     /// </summary>
     private void ParseFileDeclaration()
     {
@@ -1156,14 +1227,14 @@ public class VariableSyntetizer : ISControl
         while (_streamer.Current is { } t && t.Value != ";") { words.Add(t); _streamer.MoveNext(); }
         if (_streamer.Current?.Value == ";") _streamer.MoveNext();
         string? path = words.FirstOrDefault(w => w.IsStringLiteral)?.Value.Trim('"');
-        bool writes = words.Any(w => w.Value.Equals("write_mode", StringComparison.OrdinalIgnoreCase) || w.Value.Equals("append_mode", StringComparison.OrdinalIgnoreCase)
-            || w.Value.Equals("out", StringComparison.OrdinalIgnoreCase));
-        if (writes)
-            throw new ParserException("files opened for writing are not supported yet (use writeline(output, …))", start);
+        // VHDL-93 modes, and the VHDL-87 `is in|out "name"` (C10: written files go outside the project).
+        var mode = words.Any(w => w.Value.Equals("append_mode", StringComparison.OrdinalIgnoreCase)) ? TextioFiles.Mode.Append
+            : words.Any(w => w.Value.Equals("write_mode", StringComparison.OrdinalIgnoreCase) || w.Value.Equals("out", StringComparison.OrdinalIgnoreCase)) ? TextioFiles.Mode.Write
+            : TextioFiles.Mode.Read;
         foreach (var name in names)
         {
             var file = new Variable(name, string.Empty, Constants.DATATYPES.UNKNOWN) { TypeMark = "text" };
-            if (path is not null) TextioFiles.OpenRead(file, path);
+            if (path is not null) TextioFiles.Declare(file, path, mode);
             Variables.Add(file);
         }
     }
@@ -1213,7 +1284,7 @@ public class VariableSyntetizer : ISControl
     /// </summary>
     private (Constants.DATATYPES Type, string Name, TypeDefinition? Custom) PeekTypeMark()
     {
-        string name = _streamer.Current?.Value?.ToLower() ?? string.Empty;
+        string name = Variable.CanonicalMark(_streamer.Current?.Value ?? string.Empty);
         var type = Variable.GetDatatype(name);
         TypeDefinition? custom = type != Constants.DATATYPES.UNKNOWN ? null
             : _typeRegistry?.Get(name) ?? ParsedTypes.Get(name) ?? PackageSubtypeScanner.LookupGlobally(name);
@@ -1236,7 +1307,8 @@ public class VariableSyntetizer : ISControl
         (long Low, long High)? scalarRange = scalarLeft is long l0 ? (l0, int.MaxValue) : null;
         // v0.13.0: Handle custom types - they are IDENTIFIERS not KEYWORDS
         // For custom types found in the registry, consume the type identifier directly
-        if (customTypeDef != null)
+        // A custom type name, or another name of a predefined one (numeric_std's UNRESOLVED_UNSIGNED: C24b).
+        if (customTypeDef != null || _streamer.Current?.Type == IDENTIFIERS)
         {
             _streamer.Expect(IDENTIFIERS); // consume custom type name (e.g., 'reg_array_t')
         }
@@ -1245,6 +1317,7 @@ public class VariableSyntetizer : ISControl
             _streamer.Expect(KEYWORDS); // consume standard type keyword (e.g., 'std_logic')
         }
         int VectorSize = 0;
+        string? callRange = null;
 
         // Declared vector range (VHDL 'left/'right/direction), captured here
         // and applied to the created Variable below so index/slice/attribute
@@ -1270,7 +1343,9 @@ public class VariableSyntetizer : ISControl
                 // `(7 downto 0)`, `(0 to 7)`, `(W-1 downto 0)`: bounds folded from
                 // literals, constants and generics; unresolvable bounds keep the
                 // historical width of 8.
-                if (FoldRange(ReadParenthesized()) is { } range)
+                int line = _streamer.Current.SourceLine;
+                var rangeTokens = ReadParenthesized();
+                if (FoldRange(rangeTokens) is { } range)
                 {
                     int width = range.IsDownto ? range.Left - range.Right + 1 : range.Right - range.Left + 1;
                     VectorSize = width > 0 ? width : 8;
@@ -1280,7 +1355,14 @@ public class VariableSyntetizer : ISControl
                 }
                 else
                 {
+                    // Never the historical width in silence (rule 25): the warning says which range —
+                    // outside subprograms, where it is not elaborated again at each call.
                     VectorSize = 8;
+                    string text = string.Join(" ", rangeTokens);
+                    if (_subprogramRegion) callRange = text;
+                    if (!_subprogramRegion)
+                        SkipDiagnosticLog.Instance.AddWarning("VHD-WIDTH-UNKNOWN", text,
+                            $"the range ({text}) of {dataTypeStr} could not be computed when the design was read; Kmila gives the object 8 bits until it is known", line);
                 }
             }
         }
@@ -1335,14 +1417,18 @@ public class VariableSyntetizer : ISControl
                 var bounds = ReadParenthesized();
                 if (customTypeDef is { Kind: TypeKind.Array, IsUnconstrained: true } && FoldRange(bounds) is { } range)
                     customTypeDef = customTypeDef.Constrain(range.Left, range.Right, range.IsDownto);
+                else if (customTypeDef is { Kind: TypeKind.Array, IsUnconstrained: true } && _subprogramRegion)
+                    callRange = string.Join(" ", bounds);   // `tbl_t(0 to n - 1)`: elaborated at each call
             }
             VectorSize = customTypeDef.TotalSize;
             // For custom types, use base type if available (for arrays/subtypes)
             if (customTypeDef.Kind == TypeKind.Array)
             {
-                dataType = customTypeDef.BaseType != Constants.DATATYPES.UNKNOWN
-                    ? customTypeDef.BaseType
-                    : Constants.DATATYPES.STD_LOGIC_VECTOR;
+                // An array of std_logic/bit elements of the design (ufixed, sfixed: C24b) is a vector, not its element.
+                dataType = customTypeDef.BaseType is Constants.DATATYPES.UNKNOWN
+                    || customTypeDef is { ElementSize: <= 1, BaseType: Constants.DATATYPES.STD_LOGIC or Constants.DATATYPES.BIT }
+                    ? Constants.DATATYPES.STD_LOGIC_VECTOR
+                    : customTypeDef.BaseType;
             }
             else if (customTypeDef.Kind == TypeKind.Enumeration)
             {
@@ -1352,7 +1438,10 @@ public class VariableSyntetizer : ISControl
             else if (customTypeDef.Kind == TypeKind.Subtype)
             {
                 dataType = customTypeDef.BaseType;
-                if (dataType is Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL)
+                // A subtype sized at each call (TryVectorSubtype in a subprogram): its objects too.
+                if (customTypeDef.CallRange is { } subtypeRange) callRange = subtypeRange;
+                if (dataType is Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL
+                    && !customTypeDef.BaseTypeName.Equals("real", StringComparison.OrdinalIgnoreCase))
                 {
                     scalarLeft = customTypeDef.IsDownto ? customTypeDef.SubtypeRange.High : customTypeDef.SubtypeRange.Low;
                     scalarRange = (customTypeDef.SubtypeRange.Low, customTypeDef.SubtypeRange.High);
@@ -1374,7 +1463,7 @@ public class VariableSyntetizer : ISControl
             }
         }
         return new SubtypeIndication(dataType, customTypeDef, VectorSize, declLeft, declRight, declIsDownto, signedInt,
-            dataTypeStr, scalarLeft, scalarRange);
+            dataTypeStr, scalarLeft, scalarRange, callRange);
     }
 
     /// <summary>
@@ -1383,14 +1472,18 @@ public class VariableSyntetizer : ISControl
     /// architecture and registers them into <paramref name="into"/>. Returns the
     /// parsed types so the caller can publish enum literals.
     /// </summary>
-    public static IReadOnlyList<TypeDefinition> RegisterTypeDeclarations(string declarativeText, TypeRegistry into)
+    public static IReadOnlyList<TypeDefinition> RegisterTypeDeclarations(string declarativeText, TypeRegistry into, int firstLine)
     {
-        var streamer = TokenStream.FromLines(declarativeText.Split('\n'));
+        // Lines from firstLine, the text's own line in its file, so a notice cites the user's line.
+        var streamer = TokenStream.FromLines(declarativeText.Split('\n'), firstLine);
         var parser = new VariableSyntetizer(streamer, new HashSet<Variable>(), TypeRegistry: into);
         while (streamer.Current != null)
         {
             if (streamer.Current.Value.Equals("type", StringComparison.OrdinalIgnoreCase))
                 parser.ParseTypeDeclaration();
+            // A subtype of an array type of the package (C24b); the vector subtypes are the scanner's own.
+            else if (streamer.Current.Value.Equals("subtype", StringComparison.OrdinalIgnoreCase) && parser.PeekRegisteredSubtypeBase())
+                parser.SkipSubtypeDeclaration();
             else
                 streamer.MoveNext();
         }
@@ -1398,24 +1491,96 @@ public class VariableSyntetizer : ISControl
     }
 
     /// <summary>
-    /// Registers the procedures of a package body (text after <c>package body X is</c>)
-    /// with their bodies, the same way an architecture-local procedure is registered,
-    /// so a call to a package procedure runs its body instead of being dropped. The text
-    /// starts at 1-based line <paramref name="firstLine"/> of <paramref name="file"/>: the
-    /// bodies keep those lines, and an error in them cites that file.
+    /// Registers the subprograms of a package body (text after <c>package body X is</c>) —
+    /// functions (also <c>pure</c>/<c>impure</c>) and procedures — with their bodies, the same way
+    /// an architecture-local one is registered, so a call runs its body (G121: package functions
+    /// were never registered and every call read as a stub 0). The text starts at 1-based line
+    /// <paramref name="firstLine"/> of <paramref name="file"/>: the bodies keep those lines, and an
+    /// error in them cites that file.
     /// </summary>
-    public static void RegisterPackageBodyProcedures(string packageBodyText, string file, int firstLine)
+    public static void RegisterPackageBodySubprograms(string packageBodyText, string file, int firstLine, string? packageName = null)
     {
         var streamer = TokenStream.FromLines(packageBodyText.Split('\n'), firstLine);
+        // The body's own types and constants (math_real's `EPSILON`, C24b) go to its package, where its
+        // subprograms read them; without a package name (a body read alone) they are left to the parse.
+        var types = packageName is null ? null : PackageRegistry.Instance.GetPackage(packageName)?.Types;
         // A scan registers the bodies for cross-file calls without their package's objects in scope:
         // they are checked where they are compiled for a call, not here (v3.2.4 E).
-        var parser = new VariableSyntetizer(streamer, new HashSet<Variable>()) { _sourceFile = file, _checkBodies = false };
+        var parser = new VariableSyntetizer(streamer, new HashSet<Variable>(), TypeRegistry: types) { _sourceFile = file, _checkBodies = false, _packageMember = true };
         while (streamer.Current != null)
         {
-            bool isDeclaration = streamer.Current.Value.Equals("procedure", StringComparison.OrdinalIgnoreCase)
-                && !Interpreter.Repositories.EndClause.Is(streamer.Previous, "end");
-            if (isDeclaration) parser.SkipProcedureDeclaration();
+            string word = streamer.Current.Value.ToLowerInvariant();
+            bool afterEnd = Interpreter.Repositories.EndClause.Is(streamer.Previous, "end");
+            if (word is "pure" or "impure" && streamer.Peek()?.Value.ToLowerInvariant() == "function") streamer.MoveNext();
+            else if (word == "function" && !afterEnd) parser.SkipFunctionDeclaration();
+            else if (word == "procedure" && !afterEnd) parser.SkipProcedureDeclaration();
+            else if (word is "type" or "subtype" && !afterEnd && types is not null)
+            {
+                if (word == "type") parser.ParseTypeDeclaration();
+                else parser.SkipSubtypeDeclaration();
+                foreach (var t in parser.ParsedTypes.Types.Values)
+                {
+                    types.TryRegister(t);   // visible to the constants after it
+                    // An enumeration's literals are constants of the package, as for its declaration (math_real's VECTORING).
+                    if (t.Kind == TypeKind.Enumeration)
+                        foreach (var literal in t.LiteralConstants())
+                            if (PackageRegistry.Instance.GetConstant(packageName!, literal.Name) is null)
+                                PackageRegistry.Instance.RegisterConstant(literal, packageName!);
+                }
+            }
+            else if (word == "constant" && types is not null) RegisterBodyConstant(streamer, packageName!, types, file);
             else streamer.MoveNext();
+        }
+    }
+
+    /// <summary>
+    /// The constants of a package declaration that the scanner's literal pass did not read (an array
+    /// or a record: <c>constant eps : real_arr := (1.0, 0.5)</c>, a ROM table), read with the object
+    /// declaration parser and registered in <paramref name="packageName"/>.
+    /// </summary>
+    public static void RegisterPackageConstants(string declarativeText, string file, int firstLine, string packageName, TypeRegistry types)
+    {
+        var streamer = TokenStream.FromLines(declarativeText.Split('\n'), firstLine);
+        var package = PackageRegistry.Instance.GetPackage(packageName);
+        // Only at the package's level: `constant left_index : integer` inside a subprogram's parameter list is a formal.
+        int depth = 0;
+        while (streamer.Current != null)
+        {
+            if (streamer.Current.Value == "(") depth++;
+            else if (streamer.Current.Value == ")") depth--;
+            if (depth > 0 || !streamer.Current.Value.Equals("constant", StringComparison.OrdinalIgnoreCase)) { streamer.MoveNext(); continue; }
+            string name = streamer.Peek()?.Value ?? string.Empty;
+            if (package?.Constants.Any(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) == true) { streamer.MoveNext(); continue; }
+            RegisterBodyConstant(streamer, packageName, types, file);
+        }
+    }
+
+    /// <summary>
+    /// The constant declaration at <paramref name="streamer"/> (up to its <c>;</c>), read with the object
+    /// declaration parser and registered as a constant of <paramref name="packageName"/>.
+    /// </summary>
+    private static void RegisterBodyConstant(TokenStream streamer, string packageName, TypeRegistry types, string file)
+    {
+        var declaration = new List<Token>();
+        for (int depth = 0; streamer.Current is { } t; streamer.MoveNext())
+        {
+            declaration.Add(t);
+            if (t.Value == "(") depth++;
+            else if (t.Value == ")") depth--;
+            else if (t.Value == ";" && depth == 0) { streamer.MoveNext(); break; }
+        }
+        try
+        {
+            var parser = new VariableSyntetizer(new TokenStream([.. declaration, new Token("begin", KEYWORDS)]), [], TypeRegistry: types) { _sourceFile = file };
+            parser.Syntetize(CancellationToken.None);
+            foreach (var constant in parser.Variables) PackageRegistry.Instance.RegisterConstant(constant, packageName);
+        }
+        catch (Exception e) when (e is ParserException or TokenStream.StreamerException)
+        {
+            // Not read here: its subprograms report the name when they use it; the log says why.
+            SkipDiagnosticLog.Instance.AddInfo("VHD-BODY-CONSTANT", declaration.ElementAtOrDefault(1)?.Value ?? "constant",
+                $"a constant of the body of package \"{packageName}\" could not be read when the package was scanned ({e.Message})",
+                declaration[0].SourceLine, file: file);
         }
     }
 
@@ -1430,13 +1595,9 @@ public class VariableSyntetizer : ISControl
     /// type mem_t is array (0 to 255) of std_logic;                 -- Array
     /// type packet_t is record valid: std_logic; end record;        -- Record
     /// </code>
-    /// <para>v0.13.0: Added safety limit to prevent infinite loops.</para>
     /// </remarks>
     private void ParseTypeDeclaration()
     {
-        int iterations = 0;
-        const int MAX_ITERATIONS = 10000;
-
         // Skip 'type' keyword
         if (_streamer.Current?.Value.ToLower() == "type")
         {
@@ -1476,7 +1637,7 @@ public class VariableSyntetizer : ISControl
         else
         {
             // Unknown or subtype - skip to semicolon
-            SkipToSemicolonSafe(ref iterations, MAX_ITERATIONS);
+            _streamer.SkipPastSemicolon(EndsDeclarativeRegion);
         }
 
         // Register the parsed type
@@ -1493,8 +1654,25 @@ public class VariableSyntetizer : ISControl
             if (typeDef.Kind == TypeKind.Enumeration)
             {
                 foreach (var literal in typeDef.LiteralConstants())
-                    if (!Variables.Any(v => v.Name.Equals(literal.Name, StringComparison.OrdinalIgnoreCase)))
-                        Variables.Add(literal);
+                {
+                    var earlier = Variables.FirstOrDefault(v => v.Name.Equals(literal.Name, StringComparison.OrdinalIgnoreCase))
+                                  ?? _comparator.FirstOrDefault(v => v.Name.Equals(literal.Name, StringComparison.OrdinalIgnoreCase));   // a port
+                    if (earlier is null) { Variables.Add(literal); continue; }
+                    if (string.Equals(earlier.Name, literal.Name, StringComparison.Ordinal)) continue;
+                    // A homograph spelled with other letter case (signal rx_data, then literal RX_DATA):
+                    // GHDL rejects it; Kmila keeps them apart by spelling (I7) — the literal and its later
+                    // uses spelled like it get a name of their own; its value stays the literal.
+                    string own = $"{literal.Name}__";
+                    while (Variables.Concat(_comparator).Any(v => v.Name.Equals(own, StringComparison.OrdinalIgnoreCase))) own += "_";
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-HOMOGRAPH", literal.Name,
+                        $"identifier \"{literal.Name.ToLowerInvariant()}\" already used for a declaration",
+                        $"keeps \"{earlier.Name}\" and the literal \"{literal.Name}\" of {typeName} apart by their spelling",
+                        _streamer.Previous?.SourceLine ?? 0);
+                    foreach (var token in _streamer.Slice(_streamer.Position, int.MaxValue))
+                        if (token.Value == literal.Name) token.Value = own;
+                    literal.Name = own;
+                    Variables.Add(literal);
+                }
             }
         }
     }
@@ -1555,9 +1733,16 @@ public class VariableSyntetizer : ISControl
         var typeDef = new TypeDefinition { Name = typeName, Kind = TypeKind.Array };
         _streamer.MoveNext(); // 'array'
 
+        List<string>? rows = null;
         if (_streamer.Current?.Value == "(")
         {
             var bounds = ReadParenthesized();
+            // Two dimensions (`0 to 1, 0 to 2`, G127): the first is the array's, the second its rows'.
+            int comma = TopLevelComma(bounds);
+            if (comma > 0) { rows = bounds[(comma + 1)..]; bounds = bounds[..comma]; }
+            // `natural range 0 to 4`: the index subtype's name before `range` does not change the bounds.
+            int rangeWord = bounds.FindIndex(t => t.Equals("range", StringComparison.OrdinalIgnoreCase));
+            if (rangeWord > 0 && !bounds.Contains("<>")) bounds = bounds[(rangeWord + 1)..];
             if (bounds.Contains("<>"))
             {
                 typeDef.IsUnconstrained = true;
@@ -1577,10 +1762,12 @@ public class VariableSyntetizer : ISControl
 
         typeDef.BaseTypeName = _streamer.Current?.Value ?? "std_logic";
         var element = ParseElementSubtype();
+        if (rows is not null && RowOf(rows, element) is { } row) element = row;
+        typeDef.Dimensions = rows is null ? 0 : 2;
         typeDef.BaseType = element.Shape.Type;
-        // Integer/enum elements keep the legacy one-slot width until per-element
-        // decoding exists for them (pending, see the v3.1.2 plan).
-        if (element.Kind is FieldKind.Vector or FieldKind.Record)
+        // Integer, enumeration, boolean and real elements are stored with their width and read and
+        // written through FieldCodec.ElementSlot (G129; before, one character per element).
+        if (element.Kind is FieldKind.Vector or FieldKind.Record or FieldKind.Integer or FieldKind.Enum or FieldKind.Real)
         {
             typeDef.ElementSize = element.Width;
             typeDef.ElementShape = element.Shape;
@@ -1589,6 +1776,47 @@ public class VariableSyntetizer : ISControl
         if (_streamer.Current?.Value == ";")
             _streamer.MoveNext();
         return typeDef;
+    }
+
+    // The index of the first comma outside parentheses, or -1.
+    private static int TopLevelComma(List<string> tokens)
+    {
+        int depth = 0;
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            if (tokens[i] == "(") depth++;
+            else if (tokens[i] == ")") depth--;
+            else if (tokens[i] == "," && depth == 0) return i;
+        }
+        return -1;
+    }
+
+    /// <summary>
+    /// The row of a two-dimensional array (G127): a one-dimensional array over the second index
+    /// range of <paramref name="element"/>s, the element the array's first index selects. Null
+    /// when the second range does not fold (the array then keeps one dimension, as before).
+    /// </summary>
+    private FieldSlot? RowOf(List<string> bounds, FieldSlot element)
+    {
+        int rangeWord = bounds.FindIndex(t => t.Equals("range", StringComparison.OrdinalIgnoreCase));
+        if (rangeWord > 0) bounds = bounds[(rangeWord + 1)..];
+        if (FoldRange(bounds) is not { } r) return null;
+        int count = Math.Abs(r.Left - r.Right) + 1;
+        bool logic = element.Kind == FieldKind.Logic;
+        var row = new Variable
+        {
+            Type = logic ? Constants.DATATYPES.STD_LOGIC_VECTOR : element.Shape.Type,
+            TypeMark = logic ? "std_logic_vector" : element.Shape.TypeMark,
+            Size = count * element.Width,
+        };
+        row.SetDeclaredRange(r.Left, r.Right, r.IsDownto);
+        if (!logic)
+        {
+            row.ElementSize = element.Width;
+            row.ArrayLength = count;
+            row.ElementShape = element.Shape;
+        }
+        return new FieldSlot(string.Empty, 0, count * element.Width, FieldKind.Vector, row);
     }
 
     /// <summary>
@@ -1615,12 +1843,14 @@ public class VariableSyntetizer : ISControl
             }
 
             var names = new List<string>();
+            ReservedNames.Instance.TryDeclare(_streamer); // a field named `buffer` (I4i)
             while (_streamer.Current?.Type == IDENTIFIERS)
             {
                 names.Add(_streamer.Current.Value);
                 _streamer.MoveNext();
                 if (_streamer.Current?.Value != ",") break;
                 _streamer.MoveNext(); // ','
+                ReservedNames.Instance.TryDeclare(_streamer);
             }
             if (names.Count == 0 || _streamer.Current?.Value != ":")
             {
@@ -1630,8 +1860,7 @@ public class VariableSyntetizer : ISControl
             _streamer.MoveNext(); // ':'
 
             var field = ParseElementSubtype();
-            int skipped = 0;
-            SkipToSemicolonSafe(ref skipped, 1000);
+            _streamer.SkipPastSemicolon(EndsDeclarativeRegion);
             fields.AddRange(names.Select(n => field with { Name = n }));
         }
         if (_streamer.Current?.Value == ";")
@@ -1671,6 +1900,8 @@ public class VariableSyntetizer : ISControl
             return new FieldSlot(string.Empty, 0, Math.Max(subtype.Width, 1), FieldKind.Vector, shape);
         return subtype.Type switch
         {
+            Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL when BaseTypeMark(subtype) == "real" =>
+                new FieldSlot(string.Empty, 0, 64, FieldKind.Real, shape),
             Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL =>
                 new FieldSlot(string.Empty, 0, subtype.Width > 0 ? subtype.Width : 32, FieldKind.Integer, shape, subtype.Signed),
             Constants.DATATYPES.BOOLEAN => new FieldSlot(string.Empty, 0, 1, FieldKind.Boolean, shape),
@@ -1679,38 +1910,90 @@ public class VariableSyntetizer : ISControl
         };
     }
 
-
     /// <summary>
-    /// Safely skips to semicolon with iteration limit.
+    /// G133 (v3.2.5): <c>subtype NAME is std_logic_vector(7 downto 0)</c> (or <c>signed</c>,
+    /// <c>unsigned</c>, <c>bit_vector</c>, <c>std_ulogic_vector</c>) as a named shape, read with
+    /// the declarations' own subtype parser (bounds fold constants and generics); null for any
+    /// other subtype (an integer range, an unconstrained one), which stays its base type.
     /// </summary>
-    private void SkipToSemicolonSafe(ref int iterations, int maxIterations)
+    private TypeDefinition? TryVectorSubtype(string name)
     {
-        int parenDepth = 0;
-        while (_streamer.Current != null && iterations < maxIterations)
+        var mark = PeekTypeMark();
+        bool vector = mark.Custom is null && (mark.Type == Constants.DATATYPES.STD_LOGIC_VECTOR
+                      || mark.Name is "signed" or "unsigned" or "bit_vector" or "std_ulogic_vector");
+        if (!vector || _streamer.Peek()?.Value != "(") return null;
+        var subtype = ParseSubtypeIndication(mark);
+        // In a subprogram, a range that reads the parameters (`subtype t is signed(arg'high - arg'low downto 0)`, fixed_pkg's
+        // to_s; C24b): a subtype whose objects are sized at each call.
+        if (subtype.CallRange is { } callRange)
+            return new TypeDefinition { Name = name, Kind = TypeKind.Subtype, BaseType = Constants.DATATYPES.STD_LOGIC_VECTOR, BaseTypeName = mark.Name, CallRange = callRange };
+        if (subtype.Left is not int left || subtype.Right is not int right) return null;
+        return new TypeDefinition
         {
-            iterations++;
-            string val = _streamer.Current.Value;
-
-            if (val == "(") parenDepth++;
-            else if (val == ")") parenDepth--;
-            else if (val == ";" && parenDepth == 0)
-            {
-                _streamer.MoveNext();
-                break;
-            }
-            else if (val.ToLower() == "begin" || val.ToLower() == _breaker)
-            {
-                break;
-            }
-
-            _streamer.MoveNext();
-        }
+            Name = name,
+            Kind = TypeKind.Subtype,
+            BaseType = Constants.DATATYPES.STD_LOGIC_VECTOR,
+            BaseTypeName = mark.Name,
+            SubtypeRange = (Math.Max(left, right), Math.Min(left, right)),
+            IsDownto = subtype.IsDownto,
+        };
     }
 
     /// <summary>
-    /// Legacy method - now calls ParseTypeDeclaration for backwards compatibility.
+    /// True when the <c>subtype</c> at the cursor is one this parser registers rather than the package scanner's
+    /// vector subtypes: of an array type of the design (<see cref="ArraySubtype"/>) or of <c>real</c> (<see cref="RealSubtype"/>).
     /// </summary>
-    private void SkipTypeDeclaration() => ParseTypeDeclaration();
+    private bool PeekRegisteredSubtypeBase()
+    {
+        // `subtype NAME is BASE …`: the base mark three tokens on (six after a resolution `(resolved)`).
+        int at = _streamer.Slice(_streamer.Position + 3, _streamer.Position + 4) is [{ Value: "(" }] ? 6 : 3;
+        var name = _streamer.Slice(_streamer.Position + at, _streamer.Position + at + 1) is [var mark] ? mark.Value.ToLowerInvariant() : string.Empty;
+        if (name == "real") return true;
+        return (_typeRegistry?.Get(name) ?? ParsedTypes.Get(name) ?? PackageSubtypeScanner.LookupGlobally(name)) is
+            { Kind: TypeKind.Array } or { Kind: TypeKind.Subtype, BaseTypeName: "real" };
+    }
+
+    /// <summary>
+    /// A subtype of <c>real</c> (<c>subtype principal_value is real range -math_pi to math_pi</c>, C24b): a real
+    /// subtype (its range is not enforced, as for the other scalar subtypes); null for another base.
+    /// </summary>
+    private TypeDefinition? RealSubtype(string subtypeName)
+    {
+        var mark = PeekTypeMark();
+        bool real = mark.Name == "real" || mark.Custom is { Kind: TypeKind.Subtype, BaseTypeName: var b } && b.Equals("real", StringComparison.OrdinalIgnoreCase);
+        return real ? new TypeDefinition { Name = subtypeName, Kind = TypeKind.Subtype, BaseType = Constants.DATATYPES.INTEGER, BaseTypeName = "real" } : null;
+    }
+
+    /// <summary>
+    /// Steps over the resolution indication of a subtype (<c>(resolved)</c> of <c>subtype ufixed is (resolved)
+    /// UNRESOLVED_ufixed</c>, or a function name before the mark): the values are resolved as std_logic's are.
+    /// </summary>
+    private void SkipResolutionIndication()
+    {
+        if (_streamer.Current?.Value == "(" && _streamer.Slice(_streamer.Position + 2, _streamer.Position + 3) is [{ Value: ")" }])
+            for (int i = 0; i < 3; i++) _streamer.MoveNext();
+        else if (_streamer.Current?.Type == IDENTIFIERS && _streamer.Peek() is { Type: IDENTIFIERS } && PeekTypeMark().Custom is null)
+            _streamer.MoveNext();
+    }
+
+    /// <summary>
+    /// A subtype of an array type of the design (<c>subtype real_vector_n is real_vector (0 to 27)</c>, C24b): that
+    /// array type, constrained by the subtype's range when it has one, under the subtype's name; null for another base.
+    /// The stream is left after the constraint.
+    /// </summary>
+    private TypeDefinition? ArraySubtype(string subtypeName)
+    {
+        SkipResolutionIndication();
+        if (PeekTypeMark() is not { Custom: { Kind: TypeKind.Array } baseType }) return null;
+        _streamer.MoveNext(); // the type mark
+        if (_streamer.Current?.Value != "(") return baseType.Renamed(subtypeName);
+        return FoldRange(ReadParenthesized()) is { } range
+            ? baseType.Constrain(range.Left, range.Right, range.IsDownto).Renamed(subtypeName)
+            : null;
+    }
+
+    /// <summary>1-based line of the current token (0 at the end of the text), for skip notices.</summary>
+    private int CurrentSourceLine => _streamer.Current is { } t ? t.Line + 1 : 0;
 
     /// <summary>
     /// Skips a subtype declaration until ';'. Records the subtype's name in
@@ -1719,9 +2002,13 @@ public class VariableSyntetizer : ISControl
     private void SkipSubtypeDeclaration()
     {
         int _iter = 0;
+        int declLine = CurrentSourceLine;
         ParseTrace.Log($"begin@{(_streamer.Current?.Line ?? 0) + 1}");
         _streamer.MoveNext(); // 'subtype'
         string subtypeName = _streamer.Current?.Value ?? string.Empty;
+        _streamer.MoveNext(); // the name
+        if (_streamer.Current?.Value.Equals("is", StringComparison.OrdinalIgnoreCase) == true) _streamer.MoveNext();
+        var named = ArraySubtype(subtypeName) ?? RealSubtype(subtypeName) ?? TryVectorSubtype(subtypeName);
         while (_streamer.Current != null && _streamer.Current.Value != ";")
         {
             ParseTrace.Step(ref _iter, _streamer, _currentCt);
@@ -1731,9 +2018,19 @@ public class VariableSyntetizer : ISControl
         {
             _streamer.MoveNext(); // skip ';'
         }
+        if (named is not null)
+        {
+            // G133: a constrained vector subtype names its shape (as a package one does).
+            ParsedTypes.TryRegister(named);
+            PackageRegistry.Instance.RegisterDesignType(named);
+            _typeRegistry?.TryRegister(named);
+            return;
+        }
         SkipDiagnosticLog.Instance.AddInfo(
             "VHD-SUBTYPE-DROPPED",
             subtypeName,
+            line: declLine,
+            message:
             $"Subtype '{subtypeName}' is parsed but treated as its base type " +
             "in synthesis. Range constraints and resolution functions are " +
             "not enforced.");
@@ -1758,89 +2055,72 @@ public class VariableSyntetizer : ISControl
     /// </remarks>
     private void SkipAliasDeclaration()
     {
-        int _iter = 0;
-        ParseTrace.Log($"begin@{(_streamer.Current?.Line ?? 0) + 1}");
-        _streamer.MoveNext(); // consume 'alias'
-
+        int declLine = CurrentSourceLine;
+        _streamer.MoveNext(); // 'alias'
         string aliasName = _streamer.Current?.Value ?? string.Empty;
-        if (_streamer.Current?.Type == IDENTIFIERS)
-            _streamer.MoveNext();
+        if (_streamer.Current?.Type == IDENTIFIERS) _streamer.MoveNext();
 
-        int declaredSize = 0;
-        Constants.DATATYPES declaredType = Constants.DATATYPES.UNKNOWN;
-
-        // Optional subtype: `: std_logic_vector(7 downto 0)`
-        if (_streamer.Current?.Value == ":")
+        // `: subtype` (its range renumbers the indices) and `is target;`, as written.
+        var subtypeTokens = new List<string>();
+        var targetTokens = new List<string>();
+        var into = subtypeTokens;
+        if (_streamer.Current?.Value == ":") _streamer.MoveNext();
+        for (int depth = 0; _streamer.Current is { } t && !(depth == 0 && t.Value == ";"); _streamer.MoveNext())
         {
-            _streamer.MoveNext(); // ':'
-            if (_streamer.Current?.Type == KEYWORDS)
+            if (depth == 0 && t.Value.Equals("is", StringComparison.OrdinalIgnoreCase) && into == subtypeTokens) { into = targetTokens; continue; }
+            if (t.Value == "(") depth++;
+            else if (t.Value == ")") depth--;
+            into.Add(t.Value);
+        }
+        if (_streamer.Current?.Value == ";") _streamer.MoveNext();
+        if (string.IsNullOrEmpty(aliasName)) return;
+
+        // G138: an alias of an object (`alias hi : std_logic_vector(3 downto 0) is a(7 downto 4);`)
+        // names that object or that part of it; its references are rewritten to the target (ObjectAliases).
+        string[] path = targetTokens.Count > 0 ? targetTokens[0].Split('.') : [];   // `r.lo` is one token
+        string? targetBase = path.Length > 0 ? path[0] : null;
+        var scope = ElaborationScope();
+        var target = targetBase is null ? null
+            : scope.FirstOrDefault(v => v.Name.Equals(targetBase, StringComparison.OrdinalIgnoreCase) && v.AliasOf is null);
+        // A field of a record (`alias rlo is r.lo`): the field's shape.
+        Variable? shape = target;
+        foreach (var field in path.Skip(1))
+            shape = shape?.Layout?.Field(field)?.Shape;
+        if (target is not null && shape is not null)
+        {
+            var alias = new Variable { Name = aliasName, Type = shape.Type, Size = shape.Size, Value = target.Value, IsConstant = target.IsConstant };
+            alias.CopyShapeFrom(shape);
+            alias.AliasOf = string.Join(" ", targetTokens);
+            alias.AliasRange = RangeOf(subtypeTokens);
+            alias.AliasTargetRange = targetTokens.Count > 1 ? RangeOf(targetTokens[1..]) : target.HasDeclaredRange ? (target.LeftBound!.Value, target.RightBound!.Value, target.IsDownto) : null;
+            // The alias's own shape: the part it names, indexed as its subtype says (or as the target part).
+            if ((alias.AliasRange ?? alias.AliasTargetRange) is { } own && targetTokens.Count > 1)
             {
-                string typeText = _streamer.Current.Value.ToLower();
-                declaredType = typeText switch
-                {
-                    "std_logic"        => Constants.DATATYPES.STD_LOGIC,
-                    "std_logic_vector" => Constants.DATATYPES.STD_LOGIC_VECTOR,
-                    "bit"              => Constants.DATATYPES.BIT,
-                    "integer"          => Constants.DATATYPES.INTEGER,
-                    "boolean"          => Constants.DATATYPES.BOOLEAN,
-                    "natural"          => Constants.DATATYPES.NATURAL,
-                    _                  => Constants.DATATYPES.UNKNOWN
-                };
-                _streamer.MoveNext();
-                if (_streamer.Current?.Value == "(")
-                {
-                    declaredSize = ConsumeAndMeasureRange();
-                }
+                alias.SetDeclaredRange(own.Left, own.Right, own.Downto);
+                alias.Size = (Math.Abs(own.Left - own.Right) + 1) * Math.Max(1, target.ElementSize);
             }
+            Variables.Add(alias);
+            return;
         }
-
-        // 'is' <target>[(range)]
-        if (_streamer.Current?.Value?.ToLower() == "is")
+        // An alias of a subprogram, a type or a name Kmila does not see here: a placeholder, as before.
+        int finalSize = Math.Max(1, subtypeTokens.Count > 0 && RangeOf(subtypeTokens) is { } r ? Math.Abs(r.Left - r.Right) + 1 : 1);
+        Variables.Add(new Variable
         {
-            _streamer.MoveNext(); // 'is'
-            // Target identifier (skipped — we only need its slice for sizing).
-            if (_streamer.Current?.Type == IDENTIFIERS)
-                _streamer.MoveNext();
-            if (_streamer.Current?.Value == "(" && declaredSize == 0)
-            {
-                declaredSize = ConsumeAndMeasureRange();
-            }
-        }
+            Name = aliasName,
+            Type = finalSize > 1 ? Constants.DATATYPES.STD_LOGIC_VECTOR : Constants.DATATYPES.STD_LOGIC,
+            Size = finalSize,
+            Value = 0,
+        });
+        SkipDiagnosticLog.Instance.AddInfo("VHD-ALIAS-PLACEHOLDER", aliasName, line: declLine,
+            message: $"Alias '{aliasName}' of '{string.Join(" ", targetTokens)}': Kmila reads aliases of objects only; this one stands for a constant placeholder of {finalSize} bit(s)");
+    }
 
-        // Drain anything else up to the ';' (covers `alias x is X'high downto Y;`
-        // attribute forms we don't yet model).
-        while (_streamer.Current != null && _streamer.Current.Value != ";")
-        {
-            ParseTrace.Step(ref _iter, _streamer, _currentCt);
-            if (_streamer.Current.Value == "(") { ConsumeAndMeasureRange(); continue; }
-            _streamer.MoveNext();
-        }
-        if (_streamer.Current?.Value == ";")
-            _streamer.MoveNext();
-
-        if (!string.IsNullOrEmpty(aliasName))
-        {
-            // Choose the most informative type/size we recovered.
-            int finalSize = declaredSize > 0 ? declaredSize : 1;
-            var resolvedType = declaredType != Constants.DATATYPES.UNKNOWN
-                ? declaredType
-                : (finalSize > 1 ? Constants.DATATYPES.STD_LOGIC_VECTOR
-                                 : Constants.DATATYPES.STD_LOGIC);
-            Variables.Add(new Variable
-            {
-                Name  = aliasName,
-                Type  = resolvedType,
-                Size  = finalSize,
-                Value = 0
-            });
-            SkipDiagnosticLog.Instance.AddInfo(
-                "VHD-ALIAS-PLACEHOLDER",
-                aliasName,
-                $"Alias '{aliasName}' registered as a placeholder " +
-                $"(size={finalSize}). Read-as-target slice mapping is not yet " +
-                "wired into the netlist — references will resolve to a " +
-                "constant placeholder rather than the underlying signal slice.");
-        }
+    // The static range `(L to|downto R)` in <paramref name="tokens"/> (after a type mark or a name), or null.
+    private (int Left, int Right, bool Downto)? RangeOf(List<string> tokens)
+    {
+        int open = tokens.IndexOf("(");
+        if (open < 0 || tokens.LastIndexOf(")") is var close && close <= open) return null;
+        return FoldRange(tokens[(open + 1)..close]) is { } range ? (range.Left, range.Right, range.IsDownto) : null;
     }
 
     /// <summary>
@@ -1951,6 +2231,15 @@ public class VariableSyntetizer : ISControl
                     _streamer.MoveNext();
                 }
                 if (_streamer.Current?.Value == ")") _streamer.MoveNext();
+            }
+            // G133: a return type named by a constrained vector subtype has its width and base mark.
+            if (customReturnTypeName is not null
+                && (_typeRegistry?.Get(customReturnTypeName) ?? ParsedTypes.Get(customReturnTypeName) ?? PackageSubtypeScanner.LookupGlobally(customReturnTypeName))
+                    is { Kind: TypeKind.Subtype, BaseType: Constants.DATATYPES.STD_LOGIC_VECTOR } named)
+            {
+                returnType = Constants.DATATYPES.STD_LOGIC_VECTOR;
+                returnTypeSize = named.TotalSize;
+                returnTypeMark = named.BaseTypeName.ToLowerInvariant();
             }
         }
 
@@ -2080,6 +2369,8 @@ public class VariableSyntetizer : ISControl
                 Body = bodyTokens,
                 SourceFile = _sourceFile,
                 LocalVariables = localVariables,
+                LocalTypes = _subprogramTypes,
+                IsPackageMember = _packageMember,
                 IsFunction = true,
             };
             FunctionRegistry.Instance.Register(def);
@@ -2160,13 +2451,35 @@ public class VariableSyntetizer : ISControl
             string typeTok = _streamer.Current?.Value ?? "std_logic";
             var dataType = Variable.GetDatatype(typeTok);
             string? customTypeName = dataType == Constants.DATATYPES.UNKNOWN ? typeTok : null;
-            _streamer.MoveNext();
-
-            // The index constraint, folded like any other range (`W-1 downto 0`); none
-            // written means an unconstrained formal that takes its actual's shape.
-            bool constrained = _streamer.Current?.Value == "(";
-            var range = constrained ? FoldRange(ReadParenthesized()) : null;
-            int size = range is var (rl, rr, _) ? Math.Abs(rl - rr) + 1 : 0;
+            bool constrained;
+            (int Left, int Right, bool IsDownto)? range;
+            int size;
+            if (dataType == Constants.DATATYPES.UNKNOWN && PeekTypeMark() is { Custom: { Kind: TypeKind.Subtype } } subtypeMark)
+            {
+                // A subtype (`v : word`, `word is unsigned(WIDTH - 1 downto 0)`): its base type, mark and
+                // range, read by the one subtype-indication parser objects use (C24b).
+                var subtype = ParseSubtypeIndication(subtypeMark);
+                dataType = subtype.Type;
+                typeTok = BaseTypeMark(subtype);
+                customTypeName = null;
+                range = subtype.Left is int sl && subtype.Right is int sr ? (sl, sr, subtype.IsDownto) : null;
+                constrained = range is not null;
+                size = range is not null ? subtype.Width : 0;
+            }
+            else
+            {
+                // An array of std_logic/bit of the design (`arg : uf`, ufixed: C24b) is a vector formal: it takes its
+                // actual's range when unconstrained; its type name stays for overloads.
+                if (dataType == Constants.DATATYPES.UNKNOWN && PeekTypeMark() is { Custom: { Kind: TypeKind.Array, ElementSize: <= 1,
+                        BaseType: Constants.DATATYPES.STD_LOGIC or Constants.DATATYPES.BIT } })
+                    dataType = Constants.DATATYPES.STD_LOGIC_VECTOR;
+                _streamer.MoveNext();
+                // The index constraint, folded like any other range (`W-1 downto 0`); none
+                // written means an unconstrained formal that takes its actual's shape.
+                constrained = _streamer.Current?.Value == "(";
+                range = constrained ? FoldRange(ReadParenthesized()) : null;
+                size = range is var (rl, rr, _) ? Math.Abs(rl - rr) + 1 : 0;
+            }
 
             // Optional default value `:= expr` (G109): its text, up to the next `;` or the closing `)`.
             string? defaultValue = null;
@@ -2192,11 +2505,13 @@ public class VariableSyntetizer : ISControl
                     Name = n,
                     Type = dataType,
                     CustomTypeName = customTypeName,
-                    TypeMark = typeTok.ToLowerInvariant(),
+                    TypeMark = Variable.CanonicalMark(typeTok),
                     Mode = mode,
                     Size = size,
                     Range = range,
-                    IsUnconstrained = dataType == Constants.DATATYPES.STD_LOGIC_VECTOR && !constrained,
+                    // Also an unconstrained array type of the user (`d : natural_vector`): it takes its actual's range.
+                    IsUnconstrained = (dataType == Constants.DATATYPES.STD_LOGIC_VECTOR && !constrained)
+                        || (customTypeName is { } arrayMark && PackageRegistry.Instance.LookupType(arrayMark) is { Kind: TypeKind.Array, IsUnconstrained: true }),
                     IsSignal = isSignal,
                     DefaultValue = defaultValue,
                 });
@@ -2324,6 +2639,8 @@ public class VariableSyntetizer : ISControl
                 Body = bodyTokens,
                 SourceFile = _sourceFile,
                 LocalVariables = localVariables,
+                LocalTypes = _subprogramTypes,
+                IsPackageMember = _packageMember,
                 IsFunction = false,   // procedures may have side effects
             };
             FunctionRegistry.Instance.Register(procedure);
@@ -2355,6 +2672,7 @@ public class VariableSyntetizer : ISControl
     private void SkipAttributeDeclaration()
     {
         int _iter = 0;
+        int declLine = CurrentSourceLine;
         // Try to grab the attribute name for the diagnostic subject.
         _streamer.MoveNext(); // 'attribute'
         string attrName = _streamer.Current?.Value ?? string.Empty;
@@ -2370,6 +2688,8 @@ public class VariableSyntetizer : ISControl
         SkipDiagnosticLog.Instance.AddInfo(
             "VHD-ATTR-DROPPED",
             attrName,
+            line: declLine,
+            message:
             $"Attribute '{attrName}' is recognised syntactically but does not " +
             "affect the synthesised netlist. Synth pragmas (keep / mark_debug / " +
             "ram_style / etc.) are read-only metadata in this build.");
@@ -2381,6 +2701,7 @@ public class VariableSyntetizer : ISControl
     private void SkipDisconnectSpec()
     {
         int _iter = 0;
+        int declLine = CurrentSourceLine;
         while (_streamer.Current != null && _streamer.Current.Value != ";")
         {
             ParseTrace.Step(ref _iter, _streamer, _currentCt);
@@ -2393,25 +2714,72 @@ public class VariableSyntetizer : ISControl
         SkipDiagnosticLog.Instance.AddInfo(
             "VHD-DISCONNECT-DROPPED",
             "",
+            line: declLine,
+            message:
             "Disconnect specification dropped — guarded-signal driver " +
             "disconnect timing is not modelled.");
     }
 
     /// <summary>
-    /// Skips to the next semicolon (used for unknown declarations).
+    /// The first token of the statement where this declarative region ended without its
+    /// <c>begin</c> (GHDL rejects that; the caller reads the statements from here), or null.
     /// </summary>
-    private void SkipToSemicolon()
+    public Token? StatementStartedAt { get; private set; }
+
+    /// <summary>
+    /// Consumes the <c>begin</c> that ends this declarative region (of a <paramref name="region"/>).
+    /// Without it, when a statement started the region's statements (<see cref="StatementStartedAt"/>),
+    /// GHDL rejects it and Kmila reads them from there with a notice (rule 26).
+    /// </summary>
+    public void ConsumeBegin(string region)
     {
-        int _iter = 0;
-        while (_streamer.Current != null && _streamer.Current.Value != ";")
+        // The statements read a name declared with a keyword's spelling as that name (I4i).
+        ReservedNames.Instance.RetypeUses(_streamer);
+        if (Interpreter.Repositories.EndClause.Is(_streamer.Current, "begin")) { _streamer.MoveNext(); return; }
+        if (StatementStartedAt is { } at && ReferenceEquals(at, _streamer.Current))
         {
-            ParseTrace.Step(ref _iter, _streamer, _currentCt);
-            _streamer.MoveNext();
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-BEGIN", at,
+                "object class keyword such as 'variable' is expected",
+                $"ends the declarations of the {region} before '{at.Value}' and reads its statements from there (the 'begin' is missing)");
+            return;
         }
-        if (_streamer.Current?.Value == ";")
-        {
-            _streamer.MoveNext(); // skip ';'
-        }
+        _streamer.Expect(KEYWORDS); // begin
+    }
+
+    /// <summary>Reserved words that start a statement and never a declaration.</summary>
+    private static readonly HashSet<string> StatementKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "process", "if", "case", "while", "loop", "wait", "assert", "report", "with", "block", "postponed", "null",
+    };
+
+    /// <summary>
+    /// True when <paramref name="token"/> starts a statement, not a declaration: a name (every
+    /// declaration starts with its reserved word) or a statement's reserved word.
+    /// </summary>
+    private bool StartsStatement(Token token) =>
+        token.Type == IDENTIFIERS
+            ? !IsDeclarationWord(token.Value)
+              && (_streamer.Peek()?.Value == ":" || Interpreter.Repositories.SimpleStatement.PeekAfterTarget(_streamer)?.Value is "<=" or ":=")
+            : token.Type == KEYWORDS && StatementKeywords.Contains(token.Value);
+
+    /// <summary>Words that start a declaration in a declarative region.</summary>
+    private static readonly HashSet<string> DeclarationWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "signal", "variable", "constant", "shared", "type", "subtype", "file", "alias", "attribute",
+        "component", "function", "procedure", "pure", "impure", "for", "use", "disconnect", "group", "package",
+    };
+
+    /// <summary>True when <paramref name="word"/> starts a declaration.</summary>
+    private static bool IsDeclarationWord(string word) => DeclarationWords.Contains(word);
+
+    /// <summary>
+    /// Where a declaration skip must stop even without its ';': the end of this
+    /// declarative region ('begin', or the region's own closing word).
+    /// </summary>
+    private bool EndsDeclarativeRegion(Token token)
+    {
+        string value = token.Value.ToLowerInvariant();
+        return value == "begin" || value == _breaker;
     }
 
     /// <summary>
@@ -2455,12 +2823,20 @@ public class VariableSyntetizer : ISControl
     /// names are this scope's constants and package constants (<see cref="ConstantLookup"/>).
     /// Null when it is not static here — the caller then falls back to its default.
     /// </summary>
-    private int? FoldSimpleExpr(List<string> tokens) =>
+    private int? FoldSimpleExpr(List<string> tokens)
+    {
         // One static evaluator for every bound (precedence, `**`, `mod`, parentheses; G97:
         // `0 to 2**4-1` folded to nothing); names resolve as constants of this scope.
-        StaticExpression.TryEvaluate(string.Join(" ", tokens), ConstantLookup(), out long value)
-            ? (int)value
+        string text = string.Join(" ", tokens);
+        if (StaticExpression.TryEvaluate(text, ConstantLookup(), out long value)) return (int)value;
+        // A bound that calls a function with a body (`log2c(DEPTH) - 1`, C11) is computed now by
+        // the expression evaluator, like an initial value.
+        bool callsFunction = tokens.Count > 1 && Enumerable.Range(0, tokens.Count - 1)
+            .Any(i => tokens[i + 1] == "(" && PackageRegistry.Instance.GetFunction(tokens[i]) is { HasBody: true });
+        return callsFunction
+            ? ElaborationValue.Int(text, ElaborationScope(), (_streamer.Current ?? _streamer.Previous)?.SourceLine ?? 0, $"the range bound '{text}'", requireStatic: false)
             : null;
+    }
 
     /// <summary>
     /// F-G-02 helper (session 8, 2026-07-09): coerce a <see cref="GetVariableValue"/>
@@ -2502,6 +2878,15 @@ public class VariableSyntetizer : ISControl
     /// </summary>
     private int ReadRangeBound()
     {
+        // A bound that is an expression (`2**N-1`, `-4`, C22): evaluated whole at elaboration.
+        if (ExpressionUpTo(["to", "downto", ":=", ";", ")"]) is { } bound)
+            return ElaborationValue.Int(bound.Text, ElaborationScope(), bound.Line, $"the range bound '{bound.Text}'", requireStatic: false);
+        // One literal: its value (and nothing after it).
+        if (_streamer.Current is { Type: LITERALS } literal && int.TryParse(literal.Value, out int number))
+        {
+            _streamer.MoveNext();
+            return number;
+        }
         // A signed bound (`range -4 to 3`): the sign applies to the bound after it.
         if (_streamer.Current?.Value is "-" or "+")
         {
@@ -2530,6 +2915,119 @@ public class VariableSyntetizer : ISControl
             }
         }
         return ToInt32OrPackageConstant(GetVariableValue());
+    }
+
+    /// <summary>
+    /// The value of the initial value <paramref name="text"/>, computed while the design is read by
+    /// the one expression evaluator (expressions, function calls, C22 and C11). A value that cannot be
+    /// computed yet (an operand known only when simulating) leaves the object at its type's default
+    /// with a warning that says which value and why — never the default in silence (G54).
+    /// </summary>
+    /// <summary>
+    /// The initializer read since <paramref name="start"/> when this is a subprogram's declarative
+    /// region and it reads objects (a parameter, a local, a call): evaluated at each call; else null.
+    /// </summary>
+    private string? CallInitialOf(int start, Variable? shape)
+    {
+        if (!_subprogramRegion) return null;
+        // Up to the declaration's `;` (the value readers may stop before it: `abs(y)` after `abs`).
+        int end = start, depth = 0;
+        for (; _streamer.Slice(end, end + 1) is [var t] && !(depth == 0 && t.Value == ";"); end++)
+            depth += t.Value == "(" ? 1 : t.Value == ")" ? -1 : 0;
+        string text = string.Join(" ", _streamer.Slice(start, end).Select(t => t.Value));
+        // Anything but literals: a parameter (constant in VHDL, yet another value at each call), a local, a call.
+        try
+        {
+            if (!ExpressionCompiler.Compile(text, ElaborationScope(), _streamer.Previous?.SourceLine ?? 0, shape).Postfix.Any(ReadsName)) return null;
+            while (_streamer.Position < end) _streamer.MoveNext();   // all of it is the value, whatever the reader above took
+            return text;
+        }
+        catch (ParserException e)
+        {
+            // Best effort: not an expression this compiler reads alone (an aggregate with `others` …);
+            // the value read when the body was read stands, and the log says why.
+            SkipDiagnosticLog.Instance.AddInfo("VHD-INITIAL-ONCE", text,
+                $"the initial value '{text}' is computed once, when the subprogram is read, not at each call ({e.Message})", e.Line);
+            return null;
+        }
+    }
+
+    private static bool ReadsName(object item) =>
+        item is not (Operator or int or string) && !(item is Variable v && v.Name.StartsWith("Literal", StringComparison.Ordinal));
+
+    private object ComputedInitialValue(string text, int line)
+    {
+        try
+        {
+            return ElaborationValue.Of(text, ElaborationScope(), line, $"the initial value '{text}'", requireStatic: false).Value ?? new object();
+        }
+        catch (Exception e) when (e is SimulationRuntimeException || e.InnerException is SimulationRuntimeException)
+        {
+            // A subprogram local that reads its parameters is computed at each call (CallInitialOf).
+            if (_subprogramRegion) return new object();
+            SkipDiagnosticLog.Instance.AddWarning("VHD-INITIAL-UNKNOWN", text,
+                $"the initial value '{text}' could not be computed when the design was read ({e.Message}); the object starts at its type's default",
+                line);
+            return new object();
+        }
+        catch (Exception e) when (e is not ParserException)
+        {
+            // A subprogram local: its value is computed at each call (CallInitialOf), with the parameters.
+            if (_subprogramRegion) return new object();
+            throw new ParserException($"cannot evaluate the initial value '{text}': {e.Message}", line, 0, text, e);
+        }
+    }
+
+    /// <summary>
+    /// True when the single name <paramref name="name"/> of an initial value stands for a value to
+    /// compute (C11): a function with a body called without parentheses, or a field of an object in
+    /// scope (<c>R.a</c>, <c>R.b.c</c>).
+    /// </summary>
+    private bool NamesComputedValue(string name)
+    {
+        if (PackageRegistry.Instance.GetFunction(name) is { HasBody: true }) return true;
+        int dot = name.IndexOf('.');
+        if (dot <= 0) return false;
+        string prefix = name[..dot];
+        return ElaborationScope().Any(v => v.Name.Equals(prefix, StringComparison.OrdinalIgnoreCase) && v.Layout != null)
+               || PackageRegistry.Instance.GetConstant(prefix) is { Layout: not null };
+    }
+
+    /// <summary>The objects an initial value or a bound can read: the region's so far and the ones it sees.</summary>
+    private HashSet<Variable> ElaborationScope()
+    {
+        var scope = new HashSet<Variable>(_comparator);
+        scope.UnionWith(Variables);
+        return scope;
+    }
+
+    /// <summary>Binary operators that make a run of tokens an expression rather than one value.</summary>
+    private static readonly HashSet<string> ExpressionOperators = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "+", "-", "*", "/", "**", "&", "mod", "rem", "and", "or", "xor", "nand", "nor", "xnor",
+    };
+
+    /// <summary>
+    /// When the tokens from the cursor up to one of <paramref name="stops"/> (at the top level)
+    /// form an expression with a binary operator, consumes them and returns their text and line;
+    /// otherwise (one value) leaves the cursor and returns null.
+    /// </summary>
+    private (string Text, int Line)? ExpressionUpTo(string[] stops)
+    {
+        var tokens = new List<Token>();
+        int depth = 0;
+        foreach (var token in _streamer.Slice(_streamer.Position, int.MaxValue))
+        {
+            if (depth == 0 && stops.Any(s => token.Value.Equals(s, StringComparison.OrdinalIgnoreCase))) break;
+            if (token.Value == "(") depth++;
+            else if (token.Value == ")") depth--;
+            tokens.Add(token);
+        }
+        bool expression = (tokens.Count > 2 && tokens.Skip(1).Any(t => ExpressionOperators.Contains(t.Value)))
+                          || (tokens.Count >= 2 && tokens[0].Value is "-" or "+");
+        if (!expression) return null;
+        foreach (var _ in tokens) _streamer.MoveNext();
+        return (string.Join(' ', tokens.Select(t => t.Value)), tokens[0].SourceLine);
     }
 
     /// <summary>

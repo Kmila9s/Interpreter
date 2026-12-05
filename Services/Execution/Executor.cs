@@ -129,6 +129,7 @@ internal sealed class Executor
     public RunOutcome Run()
     {
         int saved = t_depth;
+        var current = Activation.Current;   // the activations this run enters are this process's; the caller's come back after
         foreach (var frame in _frames)
         {
             if (frame is CallFrame) t_depth++;
@@ -142,6 +143,7 @@ internal sealed class Executor
         finally
         {
             t_depth = saved;
+            Activation.Current = current;
             if (Scheduler is not null) Scheduler.CallSiteLine = null; // the next process reports its own lines
         }
     }
@@ -151,15 +153,40 @@ internal sealed class Executor
     /// holds now, with the suspended calls' cells in place. A function in it that ends the
     /// simulation leaves <see cref="Ended"/> set and answers false.
     /// </summary>
-    public bool ConditionHolds(WaitForStatement wait)
+    public bool ConditionHolds(WaitForStatement wait) => InWait(wait.EvaluateCondition, false);
+
+    /// <summary>The current values of the signal <paramref name="parts"/> a wait or a sensitivity list names (C5/C6).</summary>
+    public Ir.IrValue[] PartValues(IReadOnlyList<SensitivityPart> parts) => InWait(() => parts.Select(p => p.Value.EvaluateArgument(out _)).ToArray(), []);
+
+    /// <summary>
+    /// True when one of <paramref name="parts"/> differs from <paramref name="values"/> (an event on it,
+    /// LRM 10.2); <paramref name="values"/> then takes the new values, so the next event is against them.
+    /// </summary>
+    public bool PartsChanged(IReadOnlyList<SensitivityPart> parts, Ir.IrValue[] values) => InWait(() =>
     {
+        bool changed = false;
+        for (int i = 0; i < values.Length; i++)
+        {
+            var now = parts[i].Value.EvaluateArgument(out _);
+            if (now == values[i]) continue;
+            values[i] = now;
+            changed = true;
+        }
+        return changed;
+    }, false);
+
+    /// <summary>Reads <paramref name="read"/> where the process waits (<paramref name="ended"/> when a function in it ended the run).</summary>
+    private T InWait<T>(Func<T> read, T ended)
+    {
+        var current = Activation.Current;
         try
         {
             Reinstate(); // a wait inside a procedure reads its formals: its calls' cells first
-            return wait.EvaluateCondition();
+            return read();
         }
-        catch (FunctionEndedRun e) { Ended = e.End; return false; }
+        catch (FunctionEndedRun e) { Ended = e.End; return ended; }
         catch (SimulationRuntimeException e) when (!e.Located) { throw Locate(e); } // the wait may be in a body of another file
+        finally { Activation.Current = current; }
     }
 
     /// <summary>
@@ -171,6 +198,7 @@ internal sealed class Executor
     {
         var x = new Executor(scheduler: null, conditionTaken: null);
         int saved = t_depth;
+        var current = Activation.Current;
         try
         {
             x.PushCall(activation, line);
@@ -183,7 +211,7 @@ internal sealed class Executor
             return x._returned;
         }
         catch { x.Unwind(); throw; }
-        finally { t_depth = saved; }
+        finally { t_depth = saved; Activation.Current = current; }
     }
 
     /// <summary>

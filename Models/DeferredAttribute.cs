@@ -36,15 +36,23 @@ public class DeferredAttribute
     public long? TimeArgFs { get; }
 
     /// <summary>
+    /// The element or slice of <see cref="Signal"/> the attribute is of (<c>clk_in(i)'event</c>), or null
+    /// for the whole signal: its event is an event of the signal that changed that part (LRM 16.2).
+    /// </summary>
+    public DeferredIndex? Part { get; }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="DeferredAttribute"/> class.
     /// </summary>
     /// <param name="signal">The signal the attribute is evaluated against.</param>
     /// <param name="attributeName">The attribute name (e.g. event, last_value, stable).</param>
     /// <param name="resultType">The data type of the attribute result.</param>
     /// <param name="timeArgFs">Optional time argument for 'stable(T), in fs; null for no-arg forms.</param>
-    public DeferredAttribute(Variable signal, string attributeName, DATATYPES resultType, long? timeArgFs = null)
+    /// <param name="part">The element or slice the attribute is of; null for the whole signal.</param>
+    public DeferredAttribute(Variable signal, string attributeName, DATATYPES resultType, long? timeArgFs = null, DeferredIndex? part = null)
     {
         Signal = signal;
+        Part = part;
         AttributeName = attributeName.ToLower();
         ResultType = resultType;
         TimeArgFs = timeArgFs;
@@ -57,12 +65,19 @@ public class DeferredAttribute
     public Variable Evaluate()
     {
         var h = SignalAttributeHandler.Instance;
-        object value = AttributeName switch
+        object value = Part is { } part ? OfPart(h, part) : AttributeName switch
         {
             "event"      => h.GetEvent(Signal),
             "last_value" => h.GetLastValue(Signal),
             "stable"     => TimeArgFs is long fs ? h.GetStable(Signal, fs) : h.GetStable(Signal),
             "active"     => h.GetActive(Signal),
+            // The range of a local elaborated at each call (Variable.CallRange): read now.
+            "length"     => Signal.HasDeclaredRange ? Math.Abs(Signal.LeftBound!.Value - Signal.RightBound!.Value) + 1 : Signal.ElementSize > 1 ? Signal.ArrayLength : Signal.Size,
+            "left"       => Signal.LeftBound ?? Math.Max(0, Signal.Size - 1),
+            "right"      => Signal.RightBound ?? 0,
+            "high"       => Math.Max(Signal.LeftBound ?? Math.Max(0, Signal.Size - 1), Signal.RightBound ?? 0),
+            "low"        => Math.Min(Signal.LeftBound ?? Math.Max(0, Signal.Size - 1), Signal.RightBound ?? 0),
+            "ascending"  => Signal.HasDeclaredRange && !Signal.IsDownto,
             _            => false
         };
 
@@ -93,8 +108,26 @@ public class DeferredAttribute
         // Use the source signal's declared Size — the raw "U" placeholder
         // is 1 char and would otherwise mis-declare the width to callers.
         if (ResultType == DATATYPES.STD_LOGIC_VECTOR)
-            resultVar.Size = Signal.Size;
+            resultVar.Size = Part is null ? Signal.Size : resultValue.ToString()!.Length;
 
         return resultVar;
+    }
+
+    /// <summary>
+    /// The attribute of <paramref name="part"/>: an event is an event of the signal whose value of the
+    /// part differs from the one before (<c>'last_value</c> of the signal); <c>'stable(T)</c> reads the
+    /// whole signal's last change (Kmila keeps one per signal).
+    /// </summary>
+    private object OfPart(SignalAttributeHandler h, DeferredIndex part)
+    {
+        string last = part.Of(h.GetLastValue(Signal)?.ToString() ?? "");
+        bool partEvent = h.GetEvent(Signal) && part.Of(Signal.Value?.ToString() ?? "") != last;
+        return AttributeName switch
+        {
+            "event" or "active" => partEvent,
+            "last_value" => last,
+            "stable" => TimeArgFs is long fs ? h.GetStable(Signal, fs) : !partEvent,
+            _ => false,
+        };
     }
 }

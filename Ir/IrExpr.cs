@@ -33,6 +33,11 @@ public sealed class IrExpr
         Postfix = postfix;
         Text = text;
         SourceLine = sourceLine;
+        // Each value-object operand's arithmetic is fixed now, when the expression is compiled (v3.2.5 C7);
+        // its read cache is built at its first evaluation.
+        for (int k = 0; k < postfix.Length; k++)
+            if (postfix[k] is Variable v)
+                (_arith ??= new Signedness[postfix.Length])[k] = Services.PackageRegistry.Instance.ArithmeticFor(v.Name);
     }
 
     /// <summary>
@@ -60,6 +65,16 @@ public sealed class IrExpr
     internal bool ReadsState => _readsState ??= Postfix.Any(ReadsStateItem);
 
     private bool? _readsState;
+    private bool _paddingReported;
+
+    // Rule 26 (I4j): GHDL stops the simulation where a logical operation gets vectors of different
+    // widths; the permissive run extended the shorter one, and says so once, at this expression's line.
+    private void ReportPadding(string ghdl)
+    {
+        if (_paddingReported) return;
+        _paddingReported = true;
+        ReportBus.Instance.Emit($"{ghdl} (GHDL stops the simulation here); Kmila extends the shorter operand with '0' on the left", "warning", SourceLine);
+    }
 
     private static bool ReadsStateItem(object item) => item switch
     {
@@ -116,128 +131,158 @@ public sealed class IrExpr
             if (infix.Count == 0) return new Variable("__DExprEmpty", "", Constants.DATATYPES.STD_LOGIC_VECTOR);
             if (infix.Count == 1) return ExpressionCompiler.ToArgVariablePublic(infix[0]);
         }
-        try { return EvaluateRpn(Postfix, Text, target); }
+        try
+        {
+            // A lone operand is itself (callers may read its name and identity); anything with an
+            // operator is evaluated over packed values, without temporary objects (v3.2.5 C3).
+            if (Postfix.Length == 1) return LoneOperand();
+            var value = EvaluateValue(target, out var form);
+            return Values.ResultObject.Of(value, form);
+        }
+        catch (SimulationRuntimeException e) { throw e.At(SourceLine); }
+    }
+
+    // One reusable value stack per thread; an evaluation uses [base, top) of it, so a function
+    // evaluated inside an expression (recursion included) shares it.
+    [ThreadStatic] private static IrValue[]? t_values;
+    [ThreadStatic] private static Values.OperandForm[]? t_forms;
+    [ThreadStatic] private static int t_top;
+
+    // The last read of each Variable operand (by position): a value object read again reuses its packed value.
+    private Values.OperandCache?[]? _operands;
+    private readonly Signedness[]? _arith;
+
+    /// <summary>
+    /// The value of this expression as a function argument (v3.2.5 C5): what
+    /// <see cref="EvaluateResult"/> gives, packed — a lone operand or an expression kept in infix
+    /// form through it, anything else by <see cref="EvaluateValue"/> with the same error line.
+    /// </summary>
+    internal IrValue EvaluateArgument(out Values.OperandForm form)
+    {
+        if (Infix is not null || Postfix.Length == 1)
+        {
+            var result = EvaluateResult();
+            form = Values.OperandForm.Of(result);
+            return IrValues.Of(result.Value, form.Kind, result.EnumLiterals);
+        }
+        try { return EvaluateValue(null, out form); }
         catch (SimulationRuntimeException e) { throw e.At(SourceLine); }
     }
 
     /// <summary>
-    /// Evaluates an expression in postfix order (<see cref="ShuntingYard"/>) against
-    /// its operands' current values: the single expression evaluator, shared by
-    /// assignments, conditions and function arguments (an <see cref="IrExpr"/> operand).
-    /// The result carries its type, width and type mark (signed/unsigned).
+    /// The current value, packed, and its form (v3.2.5 C3): the operator kernels
+    /// (<see cref="Operator.Apply(IrValue, Values.OperandForm, IrValue, Values.OperandForm, out Values.OperandForm)"/>)
+    /// over the operands' values, in postfix order.
     /// </summary>
-    internal static Variable EvaluateRpn(object[] items, string expression, string? target = null)
+    internal IrValue EvaluateValue(string? target, out Values.OperandForm form)
     {
-        Stack<Variable> variables = new();
-
-        for (int k = 0; k < items.Length; k++){
-            var item = items[k];
-            if(item is Variable newVar){
-                variables.Push(newVar);
-            }
-            // v0.17.0: Handle deferred function evaluation at execution time
-            // This allows rising_edge/falling_edge to be evaluated with current signal state
-            else if(item is Models.DeferredFunction deferredFunc){
-                var result = deferredFunc.Evaluate();
-                variables.Push(result);
-            }
-            // Tier 4.1 (2026-07-28): DeferredAttribute — `sig'event`,
-            // `'last_value`, `'stable[(T)]` re-evaluate against the live
-            // SignalAttributeHandler state each execute, mirroring the
-            // DeferredFunction path. Fixes the frozen-at-synth-time bug that
-            // made raw `clk'event and clk='1'` inside a wait-until unusable.
-            else if(item is Models.DeferredAttribute deferredAttr){
-                variables.Push(deferredAttr.Evaluate());
-            }
-            // A user-defined function: its compiled body runs in a fresh activation with the
-            // actuals' current values (never a value frozen when parsed).
-            else if(item is Models.DeferredUserFunction deferredUser){
-                var result = deferredUser.Evaluate();
-                variables.Push(result);
-            }
-            // Bench bug #5 sub-cause D: indexed vector reads re-read live.
-            else if(item is Models.DeferredIndex deferredIdx){
-                variables.Push(deferredIdx.Evaluate());
-            }
-            // Bug #14: runtime-variable index — read the index variable's
-            // current value at evaluation time, then extract the source bit.
-            else if(item is Models.DynamicIndex dynIdx){
-                variables.Push(dynIdx.Evaluate());
-            }
-            else if(item is Models.IDeferredOperand deferred){
-                variables.Push(deferred.Evaluate());
-            }
-            else if(item is IrExpr nested){
-                variables.Push(nested.EvaluateResult());
-            }
-            else if(item is Operator op){
-                if(op.IsUnary){
-                    var value = variables.Pop();
-                    variables.Push(Shaped(new("Temp", op.Execute(value), value.Type), value.TypeMark));
-                } else {
-                    var right = variables.Pop();
-                    var left = variables.Pop();
-                    Variable vari = new("Temp", op.Execute(left, right), left.Type);
-                    if (op.OperatorType == Constants.OperatorType.ARITH_OPERATION && vari.Value is string)
-                        vari.Type = Constants.DATATYPES.STD_LOGIC_VECTOR;   // integer op vector is a vector
-                    if (op.OperatorType == Constants.OperatorType.COMPARATION)
+        var values = t_values ??= new IrValue[64];
+        var forms = t_forms ??= new Values.OperandForm[64];
+        _operands ??= new Values.OperandCache?[Postfix.Length];
+        int bottom = t_top, sp = bottom;
+        try
+        {
+            for (int k = 0; k < Postfix.Length; k++)
+            {
+                var item = Postfix[k];
+                if (item is Operator op)
+                {
+                    if (op.IsUnary)
                     {
-                        vari.IsPort = false;
-                        vari.Type = Constants.DATATYPES.BOOLEAN;
-                        // The comparator op already returns a primitive type
-                        // here: sometimes a string ("True"/"False" — from the
-                        // legacy ToString-based comparator) and sometimes a
-                        // raw `bool` (newer dispatch paths). Coerce safely
-                        // either way; the InvalidCast at this line was
-                        // crashing P2A's `if reset = '1'` evaluation when
-                        // the comparator returned a bool directly.
-                        vari.Value = vari.Value switch
-                        {
-                            bool b   => b,
-                            string s => bool.TryParse(s, out var pb) && pb,
-                            _        => false
-                        };
+                        if (sp - bottom < 1) throw StackEmpty();
+                        values[sp - 1] = op.Apply(values[sp - 1], forms[sp - 1], out forms[sp - 1]);
                     }
-                    else if (string.Equals(op.OperatorName, "&", StringComparison.Ordinal))
+                    else
                     {
-                        // The Operator's `&` path bypasses the type-check and
-                        // always returns a bit string; retag the wrapper so
-                        // downstream operators (and the LHS assignment) see a
-                        // proper STD_LOGIC_VECTOR with the correct Size.
-                        bool text = left.Type is Constants.DATATYPES.STRING or Constants.DATATYPES.CHARACTER
-                            || right.Type is Constants.DATATYPES.STRING or Constants.DATATYPES.CHARACTER;
-                        vari.Type = text ? Constants.DATATYPES.STRING : Constants.DATATYPES.STD_LOGIC_VECTOR;
-                        if (vari.Value is string concat) vari.Size = concat.Length;
+                        if (sp - bottom < 2) throw StackEmpty();
+                        values[sp - 2] = op.Apply(values[sp - 2], forms[sp - 2], values[sp - 1], forms[sp - 1], out forms[sp - 2]);
+                        sp--;
+                        if (Operator.TakePadding() is { } padded) ReportPadding(padded);
                     }
-                    variables.Push(Shaped(vari, ResultMark(left, right)));
+                    continue;
                 }
+                if (sp == values.Length) { Array.Resize(ref t_values, sp * 2); Array.Resize(ref t_forms, sp * 2); values = t_values!; forms = t_forms!; }
+                IrValue value;
+                Values.OperandForm f;
+                if (item is Variable v)
+                    (value, f) = (_operands[k] ??= new Values.OperandCache(_arith![k])).Read(v);
+                else if (item is Models.DeferredIndex di)
+                {
+                    t_top = sp;
+                    value = di.EvaluateValue(out f);
+                }
+                else if (item is Models.DynamicIndex dy)
+                {
+                    t_top = sp;
+                    value = dy.EvaluateValue(out f);
+                    values = t_values!; forms = t_forms!;   // the index is an expression evaluated on this stack
+                }
+                else if (item is IrExpr nested)
+                {
+                    t_top = sp;
+                    value = nested.EvaluateValue(null, out f);
+                    values = t_values!; forms = t_forms!;   // a nested evaluation may have grown the stack
+                }
+                else if (item is Models.DeferredFunction call)
+                {
+                    t_top = sp;
+                    value = call.EvaluateValue(out f);
+                    values = t_values!; forms = t_forms!;   // its expression arguments are evaluated on this stack
+                }
+                else if (item is Models.DeferredUserFunction userCall)
+                {
+                    t_top = sp;
+                    value = userCall.EvaluateValue(out f);
+                    values = t_values!; forms = t_forms!;   // its body evaluates expressions on this stack
+                }
+                else
+                {
+                    t_top = sp;
+                    var result = item switch
+                    {
+                        Models.DeferredAttribute da => da.Evaluate(),
+                        Models.IDeferredOperand deferred => deferred.Evaluate(),
+                        _ => throw new InvalidOperationException(
+                            $"internal: the expression \"{Text}\" (line {SourceLine}) holds an item the evaluator does not read ({item?.GetType().Name ?? "null"})"),
+                    };
+                    values = t_values!; forms = t_forms!;
+                    // The form is reused while the result keeps it (the cache of this position).
+                    (value, f) = (_operands[k] ??= new Values.OperandCache()).Read(result);
+                }
+                values[sp] = value;
+                forms[sp] = f;
+                sp++;
             }
+            if (sp - bottom != 1) throw Malformed(sp - bottom, target);
+            form = forms[bottom];
+            return values[bottom];
         }
-        if (variables.Count != 1)
-            throw new InvalidOperationException(
-                $"Malformed expression: stack not reduced to a single result ({variables.Count} items left). RHS=`{expression}` Target=`{target}`");
-        return variables.Pop();
+        finally { t_top = bottom; }
     }
 
-    /// <summary>A vector result's width is its length; its type mark is <paramref name="mark"/>.</summary>
-    private static Variable Shaped(Variable v, string? mark)
-    {
-        if (v.Type == Constants.DATATYPES.STD_LOGIC_VECTOR && v.Value is string bits) v.Size = bits.Length;
-        v.TypeMark = mark;
-        return v;
-    }
+    // What the evaluator over a Stack<Variable> raised for an operator without its operands.
+    private static InvalidOperationException StackEmpty() => new("Stack empty.");
+
+    private InvalidOperationException Malformed(int left, string? target) =>
+        new($"Malformed expression: stack not reduced to a single result ({left} items left). RHS=`{Text}` Target=`{target}`");
 
     /// <summary>
-    /// The type mark of a binary result: <c>signed</c> when an operand is signed,
-    /// else <c>unsigned</c> when one is unsigned (numeric_std overload resolution),
-    /// else the left operand's.
+    /// The value object of an expression that is a single operand (no operator): the operand
+    /// itself, or what its deferred read or call evaluates to now — callers may read its name and
+    /// identity (v3.2.5 C8: the only path that still hands out an operand object).
     /// </summary>
-    private static string? ResultMark(Variable left, Variable right)
+    private Variable LoneOperand() => Postfix[0] switch
     {
-        var l = TypeMarks.SignednessOf(left.TypeMark);
-        var r = TypeMarks.SignednessOf(right.TypeMark);
-        if (l == Signedness.Signed || r == Signedness.Signed) return "signed";
-        if (l == Signedness.Unsigned || r == Signedness.Unsigned) return "unsigned";
-        return left.TypeMark ?? right.TypeMark;
-    }
+        Variable v => v,
+        Models.DeferredFunction f => f.Evaluate(),
+        Models.DeferredAttribute a => a.Evaluate(),
+        Models.DeferredUserFunction u => u.Evaluate(),
+        Models.DeferredIndex i => i.Evaluate(),
+        Models.DynamicIndex d => d.Evaluate(),
+        Models.IDeferredOperand o => o.Evaluate(),
+        IrExpr nested => nested.EvaluateResult(),
+        Operator => throw StackEmpty(),
+        var other => throw new InvalidOperationException(
+            $"internal: the expression \"{Text}\" (line {SourceLine}) holds an item the evaluator does not read ({other?.GetType().Name ?? "null"})"),
+    };
 }

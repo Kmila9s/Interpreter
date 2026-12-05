@@ -27,6 +27,12 @@ public sealed class IrDesign
     /// <summary>The objects declared in the body: signals and constants.</summary>
     public IReadOnlyList<IrSignal> Signals { get; init; } = [];
 
+    /// <summary>
+    /// The id of the HDL the design is written in (<c>vhdl</c>, the front-end's language id): the
+    /// front-end that reads values for it (stimuli, initial values; v3.2.5 D3).
+    /// </summary>
+    public required string Language { get; init; }
+
     /// <summary>The body's name (the VHDL architecture); null for a design described by its interface only.</summary>
     public string? BodyName { get; init; }
 
@@ -42,8 +48,8 @@ public sealed class IrDesign
     /// <summary>Where the lines of an elaborated design come from (G82); null for a design as written.</summary>
     public ElaborationLineMap? LineMap { get; init; }
 
-    /// <summary>The objects that hold the run's values (the engine's store).</summary>
-    internal SignalStore Store { get; init; } = null!;
+    /// <summary>The parsed object behind each of its signals, numbered: each run's <see cref="SignalStore"/> holds their values by that number.</summary>
+    internal DesignCells Cells { get; init; } = null!;
 
     /// <summary>Where the design's objects resolve when its statements are described (v3.2.4 D).</summary>
     internal IrScope Scope { get; init; } = new();
@@ -57,5 +63,5 @@ public sealed class IrDesign
     /// do not apply to it.
     /// </summary>
     public IrPortRef? ResolvePort(string path) =>
-        Store.ResolvePort(path) is var (port, target) ? new IrPortRef(port, target.IsPartial ? new IrPath(path, target) : null) : null;
+        Cells.ResolvePort(path) is var (port, target) ? new IrPortRef(port, target.IsPartial ? new IrPath(path, target) : null) : null;
 }

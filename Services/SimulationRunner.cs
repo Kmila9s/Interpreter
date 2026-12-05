@@ -81,7 +81,7 @@ public class SimulationRunner : IDisposable
         var at = new SimTime(endFs ?? durationFs, 0);
         foreach (var signal in design.Objects)
         {
-            if (endFs is null) engine.History.RecordChange(signal, at, engine.Read(signal)!);
+            if (endFs is null) engine.History.RecordChange(signal, at, engine.Read(signal));
             else if (engine.History.LastValue(signal) is { } last) engine.History.RecordChange(signal, at, last);
         }
         return engine.EndRequest?.FailureMessage?.Format(designFile);
@@ -116,12 +116,10 @@ public class SimulationRunner : IDisposable
                 .GroupBy(s => s.AtFs)
                 .ToDictionary(g => g.Key, g => g.ToList());
 
-            InitialValueSeeder.Prepare(config);
-
             // Register signals before applying clock initial states / time-0 stimuli, so
             // the U→initial transition is seen (rising_edge(clk) at time 0, bug #15).
-            _engine = new DeltaCycleEngine();
-            _engine.Initialize(design);
+            _engine = new DeltaCycleEngine { Strict = config.Strict };
+            _engine.Initialize(design, RunSeed.Of(config));
 
             // The runner's cancel also breaks a long delta-cycle loop inside the engine.
             _cts.Token.Register(() => _engine?.Stop());
@@ -165,7 +163,7 @@ public class SimulationRunner : IDisposable
                 foreach (var clk in config.Clocks)
                 {
                     if (now == 0)
-                        _engine.Deposit(clk.Signal, clk.InitialHigh ? "1" : "0");
+                        _engine.Deposit(clk.Signal, Ir.IrValue.Logic(clk.InitialHigh ? '1' : '0'));
                     else if (clk.HalfPeriodFs > 0 && now % clk.HalfPeriodFs == 0)
                         _engine.ToggleClock(clk.Signal);
                 }

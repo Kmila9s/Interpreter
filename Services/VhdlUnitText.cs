@@ -37,6 +37,13 @@ internal static class VhdlUnitText
                 var t = nm.Trim();
                 if (!string.IsNullOrEmpty(t)) names.Add(t.ToLowerInvariant());
             }
+        // Aliases, shared variables and files of the region (C2): each copy names its own.
+        foreach (Match ad in OtherObjectDeclRe.Matches(decl))
+            foreach (var nm in ad.Groups["names"].Value.Split(','))
+            {
+                var t = nm.Trim().ToLowerInvariant();
+                if (t.Length > 0 && !names.Contains(t)) names.Add(t);
+            }
         // Subprograms too: each inlined instance gets its own copy, bound to its
         // own signals (G67) instead of every instance sharing the last one.
         foreach (Match sp in SubprogramDeclRe.Matches(decl))
@@ -46,6 +53,10 @@ internal static class VhdlUnitText
         }
         return names;
     }
+
+    private static readonly Regex OtherObjectDeclRe = new(
+        @"(?:^|;)\s*(?:alias\s+(?<names>[A-Za-z]\w*)|shared\s+variable\s+(?<names>[\w,\s]+?)\s*:|file\s+(?<names>[\w,\s]+?)\s*:)",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline);
 
     private static readonly Regex SubprogramDeclRe = new(
         @"\b(?:pure\s+|impure\s+)?(?:function|procedure)\s+(?<name>[A-Za-z]\w*)",

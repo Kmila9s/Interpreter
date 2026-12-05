@@ -9,7 +9,7 @@ namespace Interpreter.Ir.Vhdl;
 
 /// <summary>
 /// Describes a compiled VHDL expression as a tree (v3.2.4 D): the same operands and operators
-/// the evaluator reduces (<see cref="IrExpr.EvaluateRpn"/>), item by item and with the same arity
+/// the evaluator reduces (<see cref="IrExpr.EvaluateValue"/>), item by item and with the same arity
 /// rule (<see cref="Operator.IsUnary"/>), but building nodes instead of values. Operands resolve
 /// to the described objects through the expression's <see cref="IrScope"/>.
 /// </summary>
@@ -89,7 +89,7 @@ internal static class VhdlExpressionTree
                         ? IrTypeKind.String : IrTypeKind.LogicVector)
                     : left.Type == IrTypeKind.Integer && right.Type != IrTypeKind.Integer && right.Type != IrTypeKind.Unknown ? right.Type
                     : left.Type;
-            int width = binary is IrOp.MatchEq or IrOp.MatchNe ? 1 : IrOps.ResultWidth(binary, left.Width, right.Width);
+            int width = IrOps.ResultWidth(binary, left.Width, right.Width, left.Type == IrTypeKind.Integer, right.Type == IrTypeKind.Integer);
             return new IrBinary(binary, symbol, left, right, type, width);
         }
 
@@ -106,6 +106,7 @@ internal static class VhdlExpressionTree
             DeferredAttribute a => Attribute(a),
             DeferredUserFunction u => UserCall(u),
             DeferredIndex d => Index(d),
+            DynamicIndex { Call: { } call } d => Element(Operand(call), IndexOf(d.Index), null),
             DynamicIndex d => Element(Object(d.Source), IndexOf(d.Index), d.Source),
             FieldRead f => Path(f.Path),
             Aggregate a => a.Describe(e => e.RootIn(scope), IndexOf),
@@ -164,7 +165,8 @@ internal static class VhdlExpressionTree
 
         private IrNode Attribute(DeferredAttribute a)
         {
-            var signal = Object(a.Signal);
+            // Of an element or a slice (`clk_in(i)'event`): of that part.
+            var signal = a.Part is { } part ? Index(part) : Object(a.Signal);
             var kind = a.AttributeName switch
             {
                 "event" => IrAttributeKind.Event,
@@ -180,7 +182,7 @@ internal static class VhdlExpressionTree
 
         private IrNode UserCall(DeferredUserFunction u)
         {
-            var body = u.Body ?? u.Definition?.Bodies.Values.FirstOrDefault();
+            var body = u.DescribedBody;
             var args = u.Actuals.Select(a => a?.RootIn(scope)).ToList();
             return new IrFunctionCall(u.FunctionName, false, args, body?.View(scope), VhdlTypes.KindOf(u.ReturnType), u.ReturnTypeSize);
         }

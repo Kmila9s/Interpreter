@@ -24,21 +24,20 @@ public sealed class AggregateTarget
     /// declared targets; null when it is not one (a parenthesised operand of a
     /// <c>&lt;=</c> comparison, a plain name).
     /// </summary>
-    /// <exception cref="ValidationException">An element is undeclared, or the aggregate is named.</exception>
+    /// <exception cref="ValidationException">An element is undeclared, or a named choice is not a static index.</exception>
     public static AggregateTarget? TryParse(string lhs, HashSet<Variable> scope, int sourceLine)
     {
         lhs = lhs.Trim();
         if (lhs.Length < 2 || lhs[0] != '(' || VhdlText.MatchingParen(lhs, 0) != lhs.Length - 1) return null;
         var parts = VhdlText.TopLevelSplit(lhs[1..^1], ",");
         if (parts.Count < 2) return null;
+        parts = InPositionalOrder(parts, scope, sourceLine);
 
         var elements = new List<AssignmentTarget>(parts.Count);
         var texts = new List<string>(parts.Count);
         foreach (var raw in parts)
         {
             string part = raw.Trim();
-            if (VhdlText.TopLevelSplit(part, "=>").Count > 1)
-                throw new ValidationException("named aggregate assignment targets are not supported yet", sourceLine, 0, part);
             if (part.StartsWith('('))
             {
                 // A nested aggregate (G79) stands for its elements in order: a composite
@@ -57,6 +56,37 @@ public sealed class AggregateTarget
             texts.Add(part);
         }
         return new AggregateTarget(elements, texts);
+    }
+
+    /// <summary>
+    /// C7 (v3.2.5 I7): the elements of an aggregate with named association (<c>(1 => p, 0 => q)</c>)
+    /// in positional order. LRM 9.3.3.3: its index range runs from the smallest to the largest
+    /// choice in the direction of the index subtype of the array type — ascending for the
+    /// <c>natural</c> index of <c>std_logic_vector</c>/<c>bit_vector</c> — so the leftmost element is
+    /// the one of the smallest choice. (GHDL 6.0.0 cannot elaborate such a target: internal error
+    /// «cannot handle IIR_KIND_CHOICE_BY_EXPRESSION»; checked against the LRM.) Positional
+    /// elements, which come first, keep their places.
+    /// </summary>
+    private static List<string> InPositionalOrder(IReadOnlyList<string> parts, HashSet<Variable> scope, int sourceLine)
+    {
+        var positional = new List<string>();
+        var named = new List<(int Choice, string Element)>();
+        foreach (var raw in parts)
+        {
+            var sides = VhdlText.TopLevelSplit(raw, "=>");
+            if (sides.Count == 1)
+            {
+                if (named.Count > 0)
+                    throw new ValidationException("a positional element cannot follow a named one in an aggregate", sourceLine, 0, raw.Trim());
+                positional.Add(raw.Trim());
+                continue;
+            }
+            string choice = sides[0].Trim();
+            if (choice.Equals("others", StringComparison.OrdinalIgnoreCase))
+                throw new ValidationException("'others' is not allowed in an aggregate target (it names no object)", sourceLine, 0, choice);
+            named.Add((ElaborationValue.Int(choice, scope, sourceLine, $"the choice '{choice}' of an aggregate target"), sides[1].Trim()));
+        }
+        return [.. positional, .. named.OrderBy(n => n.Choice).Select(n => n.Element)];
     }
 
     /// <summary>

@@ -15,7 +15,7 @@ public class SignalHistory
     /// The raw signal history: per signal, its (moment, value) samples in time order,
     /// delta cycles included (<see cref="SimTime"/>).
     /// </summary>
-    private readonly Dictionary<IrSignal, List<(SimTime Time, object Value)>> _history = new();
+    private readonly Dictionary<IrSignal, List<(SimTime Time, IrValue Value)>> _history = new();
 
     /// <summary>
     /// Phase B+ Deep AST (2026-05-19): parallel list of 1-based source
@@ -75,7 +75,7 @@ public class SignalHistory
     /// (enqueue and return) and must not call back into this instance. Null (the
     /// default) = eviction simply drops, exactly as before.
     /// </summary>
-    public Action<IrSignal, IReadOnlyList<(SimTime Time, object Value, int SourceLine)>>? OnEvicting { get; set; }
+    public Action<IrSignal, IReadOnlyList<(SimTime Time, IrValue Value, int SourceLine)>>? OnEvicting { get; set; }
 
     /// <summary>
     /// Read-only view of the raw history dictionary. Returns the live
@@ -84,7 +84,7 @@ public class SignalHistory
     /// previous version cloned the entire map (multi-MB on long sims) on
     /// every property read.
     /// </summary>
-    public IReadOnlyDictionary<IrSignal, List<(SimTime Time, object Value)>> RawHistory
+    public IReadOnlyDictionary<IrSignal, List<(SimTime Time, IrValue Value)>> RawHistory
     {
         get
         {
@@ -96,7 +96,7 @@ public class SignalHistory
     }
 
     /// <summary>Registers <paramref name="signal"/> for tracking, with its initial <paramref name="value"/> at time 0.</summary>
-    public void RegisterSignal(IrSignal signal, object value)
+    public void RegisterSignal(IrSignal signal, IrValue value)
     {
         lock (_lock)
         {
@@ -112,7 +112,7 @@ public class SignalHistory
     /// <param name="signal">The signal that changed.</param>
     /// <param name="time">The moment of the change.</param>
     /// <param name="value">The new value.</param>
-    public void RecordChange(IrSignal signal, SimTime time, object value)
+    public void RecordChange(IrSignal signal, SimTime time, IrValue value)
     {
         RecordChange(signal, time, value, sourceLine: 0);
     }
@@ -122,7 +122,7 @@ public class SignalHistory
     /// 1-based source line of the operation that produced it. <c>sourceLine
     /// = 0</c> means unknown; the back-compat overload above forwards 0.
     /// </summary>
-    public void RecordChange(IrSignal signal, SimTime time, object value, int sourceLine)
+    public void RecordChange(IrSignal signal, SimTime time, IrValue value, int sourceLine)
     {
         if (!IsRecording) return;
 
@@ -155,7 +155,7 @@ public class SignalHistory
                     if (spill != null)
                     {
                         // Hand the batch to the spill sink before it is dropped.
-                        var batch = new (SimTime, object, int)[remove];
+                        var batch = new (SimTime, IrValue, int)[remove];
                         for (int i = 0; i < remove; i++)
                             batch[i] = (list[i].Time, list[i].Value,
                                         sl != null && i < sl.Count ? sl[i] : 0);
@@ -179,13 +179,13 @@ public class SignalHistory
     /// extended with the source-line column. Returns an empty list when the
     /// signal isn't tracked.
     /// </summary>
-    public List<(SimTime Time, object Value, int SourceLine)> GetSignalHistoryDetailed(IrSignal signal)
+    public List<(SimTime Time, IrValue Value, int SourceLine)> GetSignalHistoryDetailed(IrSignal signal)
     {
         lock (_lock)
         {
             if (!_history.TryGetValue(signal, out var hist)) return new();
             _sourceLines.TryGetValue(signal, out var lines);
-            var result = new List<(SimTime, object, int)>(hist.Count);
+            var result = new List<(SimTime, IrValue, int)>(hist.Count);
             for (int i = 0; i < hist.Count; i++)
             {
                 int line = (lines != null && i < lines.Count) ? lines[i] : 0;
@@ -196,7 +196,7 @@ public class SignalHistory
     }
 
     /// <summary>The last value recorded for <paramref name="signal"/>, or null when it is not tracked or has no sample.</summary>
-    public object? LastValue(IrSignal signal)
+    public IrValue? LastValue(IrSignal signal)
     {
         lock (_lock)
         {
@@ -230,7 +230,7 @@ public class SignalHistory
     /// </summary>
     /// <param name="signal">The signal to query.</param>
     /// <returns>List of (time, value) tuples, or empty list if not tracked.</returns>
-    public List<(SimTime Time, object Value)> GetSignalHistory(IrSignal signal)
+    public List<(SimTime Time, IrValue Value)> GetSignalHistory(IrSignal signal)
     {
         lock (_lock)
         {
@@ -245,7 +245,7 @@ public class SignalHistory
     /// Returns the new high-water index (i.e. the current Count) so the
     /// caller can pass it back next time.
     /// </summary>
-    public int ReadSince(IrSignal signal, int fromIndex, Action<SimTime, object> onEntry)
+    public int ReadSince(IrSignal signal, int fromIndex, Action<SimTime, IrValue> onEntry)
     {
         lock (_lock)
         {
@@ -274,7 +274,7 @@ public class SignalHistory
     /// <param name="signal">The signal to query.</param>
     /// <param name="time">The moment.</param>
     /// <returns>The value at that time, or null if not found.</returns>
-    public object? GetValueAtTime(IrSignal signal, SimTime time)
+    public IrValue? GetValueAtTime(IrSignal signal, SimTime time)
     {
         lock (_lock)
         {
@@ -282,7 +282,7 @@ public class SignalHistory
                 return null;
 
             // The most recent value at or before the moment (the history is in time order).
-            object? result = null;
+            IrValue? result = null;
             foreach (var entry in history)
             {
                 if (entry.Time > time) break;
@@ -425,7 +425,7 @@ public class SignalHistory
                 foreach (var signal in signals)
                 {
                     var value = GetValueAtTime(signal, time);
-                    sb.Append($",{value ?? ""}");
+                    sb.Append(',').Append(value?.ToString());
                 }
                 sb.AppendLine();
             }
@@ -480,7 +480,7 @@ public class SignalHistory
             // signal (inside a `$scope` named after it).
             var columns = new List<VcdColumn>();
             foreach (var signal in signals)
-                AppendColumns(sb, columns, signal, _history[signal] is { Count: > 0 } h ? h[^1].Value : null); // none: the run ended at 0 fs (G123)
+                AppendColumns(sb, columns, signal, _history[signal] is { Count: > 0 } h ? Unpacked(h[^1].Value) : null); // none: the run ended at 0 fs (G123)
 
             sb.AppendLine("$upscope $end");
             sb.AppendLine("$enddefinitions $end");
@@ -497,7 +497,7 @@ public class SignalHistory
             object? ValueOnce(IrSignal signal, SimTime time)
             {
                 if (!ReferenceEquals(signal, lastSignal) || time != lastTime)
-                    (lastSignal, lastTime, lastRaw) = (signal, time, GetValueAtTime(signal, time));
+                    (lastSignal, lastTime, lastRaw) = (signal, time, GetValueAtTime(signal, time) is { } v ? Unpacked(v) : null);
                 return lastRaw;
             }
 
@@ -558,6 +558,20 @@ public class SignalHistory
     private static object? Whole(object? value) => value;
 
     /// <summary>
+    /// <paramref name="value"/> as the object the engine kept before v3.2.5 D2 (a boolean, an
+    /// integer, a real or the text), which the column formatters read: the VCD stays the same.
+    /// </summary>
+    private static object? Unpacked(IrValue value) => value.Kind switch
+    {
+        IrValueKind.None => null,
+        IrValueKind.Boolean => value.Bool,
+        IrValueKind.Integer when !value.IsBig => value.Int64,
+        IrValueKind.Time => value.Int64,
+        IrValueKind.Real => value.Double,
+        _ => value.ToString(),
+    };
+
+    /// <summary>
     /// Declares the column(s) of <paramref name="signal"/>: a record becomes a
     /// <c>$scope</c> with one column per field (nested records as nested
     /// scopes), integers are <c>integer 32</c> like GHDL, enumerations the
@@ -594,6 +608,11 @@ public class SignalHistory
             for (int c = open.Count; c >= 0; c--) sb.AppendLine("$upscope $end");
             return;
         }
+        if (signal.Type == IrTypeKind.Real)
+        {
+            AddColumn(sb, columns, signal, "real", 64, signal.Name, Whole, v => $"r{RealVcdText(v)} ");
+            return;
+        }
         if (signal.Type == IrTypeKind.Integer)
         {
             AddColumn(sb, columns, signal, "integer", 32, signal.Name, Whole, IntegerVcdValue);
@@ -625,6 +644,33 @@ public class SignalHistory
         long n = FieldCodec.IntegerOf(value);
         string bits = n < 0 ? FieldCodec.IntegerBits(n, 32) : Convert.ToString(n, 2);
         return $"b{bits} ";
+    }
+
+    /// <summary>
+    /// A real as GHDL dumps it (v3.2.5 E): the shortest digits that read back to the same double, in
+    /// scientific form <c>d.ddd</c> with the exponent written only when it is not 0
+    /// (<c>2.75</c>, <c>1.23456789e5</c>, <c>1.0e-1</c>, <c>-1.7976931348623157e308</c>, <c>0.0</c>).
+    /// </summary>
+    internal static string RealVcdText(object? value)
+    {
+        double d = value switch
+        {
+            double x => x,
+            null => 0.0,
+            _ => double.TryParse(Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
+                     System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed) ? parsed : 0.0,
+        };
+        if (d == 0) return "0.0";
+        string r = Math.Abs(d).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        int exponent = 0, e = r.IndexOfAny(['E', 'e']);
+        if (e >= 0) { exponent = int.Parse(r[(e + 1)..], System.Globalization.CultureInfo.InvariantCulture); r = r[..e]; }
+        int dot = r.IndexOf('.');
+        string whole = dot < 0 ? r : r[..dot], all = whole + (dot < 0 ? string.Empty : r[(dot + 1)..]);
+        int lead = all.Length - all.TrimStart('0').Length;
+        string digits = all.Trim('0');
+        int exp10 = exponent + whole.Length - 1 - lead;
+        string mantissa = digits[0] + "." + (digits.Length > 1 ? digits[1..] : "0");
+        return (d < 0 ? "-" : string.Empty) + mantissa + (exp10 != 0 ? "e" + exp10.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty);
     }
 
     /// <summary>

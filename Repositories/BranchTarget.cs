@@ -99,28 +99,28 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
         if (Text.Length == 0 || string.IsNullOrWhiteSpace(value)) return;
         try
         {
-            _assignments[branch] = new Operation(AssignmentText(value), _scope, sourceLine, isAssignmentStatement: true);
+            _assignments[branch] = new Operation(AssignmentText(value), _scope, sourceLine, validate: true);
         }
         catch (ParserException) { throw; }
         catch (Exception e)
         {
             // Best effort (a valid design must not be rejected by Kmila's own failure here): the
-            // assignment is built again when the branch runs, where the same failure stops the run
-            // with its reason; the log says why it was not checked now.
+            // assignment is built again when the IR is built (Prepared); if it still fails, the
+            // branch stops the run with that reason when it runs. The log says why it was not checked now.
             SkipDiagnosticLog.Instance.AddWarning("VHD-BRANCH-UNCHECKED", Text,
-                $"line {sourceLine}: the assignment '{AssignmentText(value)}' could not be checked when analysed ({e.GetType().Name}: {e.Message})");
+                $"the assignment '{AssignmentText(value)}' could not be checked when analysed ({e.GetType().Name}: {e.Message}); it is built again with the design's IR, and if it still fails the branch stops the run with that reason", sourceLine);
         }
     }
 
     /// <summary>
-    /// Performs <paramref name="branch"/>'s assignment through the same path as
-    /// a plain assignment: whole or part target, <c>after</c> delay, scheduled
-    /// when a <paramref name="scheduler"/> is given, immediate otherwise.
+    /// The assignment of <paramref name="branch"/> (value <paramref name="value"/>), compiled now when
+    /// the analysis could not check it — when the IR is built, never while running (v3.2.5 D5).
     /// </summary>
-    public void Assign(TBranch branch, string value, SignalScheduler? scheduler)
+    /// <exception cref="Exception">The assignment does not compile: the failure the branch raises when it runs.</exception>
+    public Operation Prepared(TBranch branch, string value)
     {
         if (!_assignments.TryGetValue(branch, out var op))
             _assignments[branch] = op = new Operation(AssignmentText(value), _scope);
-        op.Assign(scheduler);
+        return op;
     }
 }

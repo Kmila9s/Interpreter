@@ -50,10 +50,7 @@ internal static class ChoiceMatcher
         {
             var one = One(selector, choice, matching, expressions);
             if (any is null) { any = one; continue; }
-            var y = ctx.NewInternal(1, expressions.SourceLine);
-            ctx.AddCell(CellKind.OR, [new Pin("A", any.Id), new Pin("B", one.Id)], [new Pin("Y", y.Id)], expressions.SourceLine,
-                new Dictionary<string, string> { ["Op"] = "|" });
-            any = y;
+            any = ctx.Gate(CellKind.OR, "|", any, one, 1, expressions.SourceLine);
         }
         return any ?? ctx.Constant("0", 1);
     }
@@ -70,10 +67,7 @@ internal static class ChoiceMatcher
             {
                 var ge = Compare(CellKind.GTE, ">=", selector, ctx.Constant(range.Low.ToString(System.Globalization.CultureInfo.InvariantCulture), selector.Width), ctx, line);
                 var le = Compare(CellKind.LTE, "<=", selector, ctx.Constant(range.High.ToString(System.Globalization.CultureInfo.InvariantCulture), selector.Width), ctx, line);
-                var both = ctx.NewInternal(1, line);
-                ctx.AddCell(CellKind.AND, [new Pin("A", ge.Id), new Pin("B", le.Id)], [new Pin("Y", both.Id)], line,
-                    new Dictionary<string, string> { ["Op"] = "and" });
-                return both;
+                return ctx.Gate(CellKind.AND, "and", ge, le, 1, line);
             }
             case IrChoiceObject obj when obj.Signal is not null:
                 return Compare(CellKind.EQ, "=", selector, ctx.NetOf(obj.Signal), ctx, line);
@@ -85,9 +79,7 @@ internal static class ChoiceMatcher
                     // case?: compare only the bits that are not '-'.
                     string mask = new(text.Select(c => c == '-' ? '0' : '1').ToArray());
                     string bits = text.Replace('-', '0');
-                    var masked = ctx.NewInternal(selector.Width, line);
-                    ctx.AddCell(CellKind.AND, [new Pin("A", selector.Id), new Pin("B", ctx.Constant(mask, selector.Width).Id)], [new Pin("Y", masked.Id)], line,
-                        new Dictionary<string, string> { ["Op"] = "and" });
+                    var masked = ctx.Gate(CellKind.AND, "and", selector, ctx.Constant(mask, selector.Width), selector.Width, line);
                     return Compare(CellKind.EQ, "?=", masked, ctx.Constant(bits, selector.Width), ctx, line);
                 }
                 return Compare(CellKind.EQ, "=", selector, ctx.Constant(text, selector.Width), ctx, line);
@@ -99,10 +91,5 @@ internal static class ChoiceMatcher
         }
     }
 
-    private static Net Compare(CellKind kind, string op, Net a, Net b, SynthesisContext ctx, string? line)
-    {
-        var y = ctx.NewInternal(1, line);
-        ctx.AddCell(kind, [new Pin("A", a.Id), new Pin("B", b.Id)], [new Pin("Y", y.Id)], line, new Dictionary<string, string> { ["Op"] = op });
-        return y;
-    }
+    private static Net Compare(CellKind kind, string op, Net a, Net b, SynthesisContext ctx, string? line) => ctx.Gate(kind, op, a, b, 1, line);
 }

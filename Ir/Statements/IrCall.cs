@@ -16,10 +16,10 @@ public sealed class IrCall(ProcedureCallStatement call) : IrStatement
     public string Name => Call.ProcedureName;
 
     /// <summary>
-    /// The procedure's body, or null when it has none (declared only, a library procedure) or
-    /// it is compiled per call shape and was not compiled yet.
+    /// The procedure's body as described for this call (with its actuals' shapes), or null when it
+    /// has none (declared only, a library procedure) or an actual's shape is known only while running.
     /// </summary>
-    public IrSubprogram? Callee => (Call.Body ?? Call.Definition?.Bodies.Values.FirstOrDefault())?.View(BoundScope);
+    public IrSubprogram? Callee => Call.DescribedBody?.View(BoundScope);
 
     /// <summary>The arguments: one per formal in declaration order when the procedure is known, else the actuals as written.</summary>
     public IReadOnlyList<IrArgument> Arguments
@@ -56,6 +56,9 @@ public sealed class IrCall(ProcedureCallStatement call) : IrStatement
     public override T Accept<T>(IIrStatementVisitor<T> visitor) => visitor.Visit(this);
 
     internal override IEnumerable<IrNode> Nodes() => Arguments.Select(a => a.Actual.Value).OfType<IrNode>();
+
+    /// <summary>What the call reads: the actuals of its <c>in</c> and <c>inout</c> formals (LRM 11.4; v3.2.5 D6).</summary>
+    internal override IEnumerable<object> ReadItems => Call.InputReads ?? [];
 
     internal override Flow Execute(Executor x)
     {

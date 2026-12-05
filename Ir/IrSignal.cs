@@ -61,6 +61,8 @@ public enum IrTypeKind
     Unknown,
     /// <summary>A physical time value (<c>now</c>, delays); only expressions have it.</summary>
     Time,
+    /// <summary>A floating-point number (<c>real</c>, IEEE 754 double, v3.2.5 E).</summary>
+    Real,
 }
 
 /// <summary>A declared index range: <c>Left</c> to/downto <c>Right</c>.</summary>
@@ -117,6 +119,12 @@ public sealed class IrSignal
     /// when the front-end does not know it.
     /// </summary>
     public string? StaticValue { get; init; }
+
+    /// <summary>
+    /// Its number among the objects of its design (dense, from 0, in the order the front-end lowered
+    /// them): where a run keeps its value. -1 for a signal no design holds (a hand-built one).
+    /// </summary>
+    public int Index { get; internal set; } = -1;
 
     /// <inheritdoc />
     public override string ToString() => $"{Kind} {Name} : {Type}[{Width}]";

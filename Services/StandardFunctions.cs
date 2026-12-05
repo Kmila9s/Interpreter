@@ -29,7 +29,7 @@ namespace Interpreter.Services;
 /// Operation class for use in signal assignments and conditions.
 /// </para>
 /// </remarks>
-public static class StandardFunctions
+public static partial class StandardFunctions
 {
     /// <summary>IEEE <c>rising_edge(s)</c> (see <see cref="SignalAttributeHandler.IsRisingEdge"/>).</summary>
     public static bool RisingEdge(Variable signal) => SignalAttributeHandler.Instance.IsRisingEdge(signal);
@@ -63,7 +63,8 @@ public static class StandardFunctions
     public static DATATYPES ResultType(string functionName, IReadOnlyList<object> args) => functionName.ToLowerInvariant() switch
     {
         "rising_edge" or "falling_edge" or "is_x" or "std_match" or "endfile" => DATATYPES.BOOLEAN,
-        "to_integer" or "conv_integer" or "clog2" => DATATYPES.INTEGER,
+        "to_integer" or "conv_integer" or "clog2" or "integer" or "natural" or "positive" or "real" or "minimum" or "maximum"
+            or "find_leftmost" or "find_rightmost" => DATATYPES.INTEGER,
         "to_x01" or "to_x01z" or "to_ux01" when args.Count > 0 && args[0] is Variable { Type: DATATYPES.STD_LOGIC } => DATATYPES.STD_LOGIC,
         "to_stdulogic" => DATATYPES.STD_LOGIC,
         "to_bit" => DATATYPES.BIT,
@@ -97,9 +98,13 @@ public static class StandardFunctions
     /// </summary>
     public static string? ResultTypeMark(string functionName, IReadOnlyList<object> args) => functionName.ToLowerInvariant() switch
     {
-        "unsigned" or "to_unsigned" or "conv_unsigned" => "unsigned",
-        "signed" or "to_signed" or "conv_signed" => "signed",
-        "std_logic_vector" or "conv_std_logic_vector" or "to_stdlogicvector" or "ext" or "sxt" => "std_logic_vector",
+        "to_slv" or "to_suv" => "std_logic_vector",
+        "to_bv" => "bit_vector",
+        "real" => "real",
+        "minimum" or "maximum" when args.Count >= 2 && (IsRealArgument(args[0]) || IsRealArgument(args[1])) => "real",
+        "unsigned" or "unresolved_unsigned" or "u_unsigned" or "to_unsigned" or "conv_unsigned" => "unsigned",
+        "signed" or "unresolved_signed" or "u_signed" or "to_signed" or "conv_signed" => "signed",
+        "std_logic_vector" or "std_ulogic_vector" or "conv_std_logic_vector" or "to_stdlogicvector" or "ext" or "sxt" => "std_logic_vector",
         "resize" or "shift_left" or "shift_right" or "rotate_left" or "rotate_right" or "shl" or "shr"
             when args.Count > 0 && args[0] is Variable v => v.TypeMark,
         _ => null,
@@ -131,12 +136,77 @@ public static class StandardFunctions
         "to_x01", "to_x01z", "to_ux01", "to_01", "is_x", "std_match",
         "to_stdulogic", "to_stdlogicvector", "to_stdulogicvector", "to_bit", "to_bitvector",
         "shl", "shr", "ext", "sxt", "conv_unsigned", "conv_signed", "endfile",
+        // v3.2.5 E: numeric type conversions and math_real, on the values they read while simulating.
+        "integer", "natural", "positive", "real", "floor", "ceil", "round", "sqrt",
+        // VHDL-2008 std.standard: the predefined minimum and maximum of two scalars (fixed_pkg's mins, C24b).
+        "minimum", "maximum",
+        // numeric_std 2008: the index of the leftmost/rightmost element ?= Y (float_pkg's normalize, C24b).
+        "find_leftmost", "find_rightmost",
+    };
+
+    /// <summary>
+    /// numeric_std 2008 <c>find_leftmost</c>/<c>find_rightmost (ARG : UNSIGNED|SIGNED; Y : STD_ULOGIC)</c>: the index of the
+    /// first element of <paramref name="bits"/>, from the left or from the right, that <c>?=</c> <paramref name="y"/>; -1 when
+    /// none. The indices are those of <paramref name="arg"/>'s range when it has one, else <c>(length-1 downto 0)</c>. The single
+    /// implementation both call paths use.
+    /// </summary>
+    internal static int FindMost(string functionName, string bits, char y, Variable? arg)
+    {
+        bool declared = arg is { HasDeclaredRange: true };
+        int left = declared ? arg!.LeftBound!.Value : bits.Length - 1;
+        bool downto = !declared || arg!.IsDownto;
+        bool leftmost = functionName.Equals("find_leftmost", StringComparison.OrdinalIgnoreCase);
+        for (int k = 0; k < bits.Length; k++)
+        {
+            int at = leftmost ? k : bits.Length - 1 - k;
+            if (StdLogic.MatchEq(bits[at], y) == '1') return downto ? left - at : left + at;
+        }
+        return -1;
+    }
+
+    // The std_ulogic of a literal argument (`'1'`, or its bare character).
+    private static char LogicOf(string text) => text.Trim('\'') is { Length: > 0 } c ? c[0] : 'U';
+
+    /// <summary>
+    /// <c>minimum</c>/<c>maximum</c> of two numbers (VHDL-2008, LRM 9.2.9 predefined for scalar types): an integer when
+    /// both are, a real otherwise. The single implementation both call paths use.
+    /// </summary>
+    internal static object MinMax(string functionName, double a, bool aReal, double b, bool bReal)
+    {
+        double r = functionName.Equals("minimum", StringComparison.OrdinalIgnoreCase) ? Math.Min(a, b) : Math.Max(a, b);
+        return aReal || bReal ? r : (object)(int)r;
+    }
+
+    /// <summary>
+    /// The function an IEEE alias computes (C24a): <c>numeric_std_unsigned.to_slv</c>/<c>to_suv</c> and
+    /// <c>numeric_bit_unsigned.to_bv</c> are <c>to_unsigned</c> of a natural to a vector of the given
+    /// width (their result type mark is the vector's, <see cref="ResultTypeMark"/>). Lower-cased.
+    /// </summary>
+    public static string Canonical(string functionName) => functionName.ToLowerInvariant() switch
+    {
+        "to_slv" or "to_suv" or "to_bv" => "to_unsigned",
+        // VHDL-2008: std_logic_vector is a subtype of std_ulogic_vector, the same conversion (fixed_pkg, C24b).
+        "std_ulogic_vector" => "std_logic_vector",
+        // numeric_std 2008: the unresolved names of its types (fixed_pkg's to_ufixed of an UNRESOLVED_UNSIGNED).
+        "unresolved_unsigned" or "u_unsigned" => "unsigned",
+        "unresolved_signed" or "u_signed" => "signed",
+        var name => name,
     };
 
     /// <summary>
     /// Checks if a function name is a standard function.
     /// </summary>
     public static bool IsStandardFunction(string name)
+    {
+        // A function of an IEEE package Kmila reads verbatim (math_real's sqrt, exp, log…; C24b) runs its body, as in
+        // GHDL — exactly GHDL's values (its sqrt(2.0) is 1.414213562373095, not the nearest double).
+        if (PackageRegistry.Instance.Overloads(name).Any(f => f is { HasBody: true, SourceFile: { } file } && file.StartsWith("ieee/", StringComparison.Ordinal)))
+            return false;
+        return IsNative(name);
+    }
+
+    /// <summary>True when Kmila implements <paramref name="name"/> itself (whatever the design or a verbatim package declares).</summary>
+    public static bool IsNative(string name)
     {
         return name.ToLower() switch
         {
@@ -145,6 +215,10 @@ public static class StandardFunctions
             "to_integer" => true,
             "to_unsigned" => true,
             "to_signed" => true,
+            // IEEE aliases, unless the design declares its own function of that name (it hides them).
+            // Type conversions between the numeric types (v3.2.5 E: `integer(r)`, `real(n)`).
+            "integer" or "natural" or "positive" or "real" => true,
+            "to_slv" or "to_suv" or "to_bv" => PackageRegistry.Instance.GetFunction(name) is not { HasBody: true },
             "unsigned" => true,
             "signed" => true,
             "resize" => true,
@@ -154,7 +228,8 @@ public static class StandardFunctions
             "rotate_right" => true,
             "conv_std_logic_vector" => true,
             "conv_integer" => true,
-            "std_logic_vector" => true,
+            "std_logic_vector" or "std_ulogic_vector" => true,
+            "unresolved_unsigned" or "u_unsigned" or "unresolved_signed" or "u_signed" => true,
             "clog2" => true,
             var other => LiveFunctions.Contains(other)
         };
@@ -180,7 +255,7 @@ public static class StandardFunctions
     /// </summary>
     public static object EvaluateFunction(string functionName, object[] arguments, HashSet<Variable> variables)
     {
-        switch (functionName.ToLower())
+        switch (Canonical(functionName))
         {
             case "rising_edge":
                 if (arguments.Length >= 1)
@@ -301,6 +376,20 @@ public static class StandardFunctions
                     return ((long)Math.Round(GetDoubleValue(arguments[0], variables))).ToString();
                 return "0";
 
+            case "integer":
+            case "natural":
+            case "positive":
+                return arguments.Length >= 1 ? ToIntegerConversion(GetDoubleValue(arguments[0], variables)) : 0;
+            case "real":
+                return arguments.Length >= 1 ? GetDoubleValue(arguments[0], variables) : 0.0;
+
+            case "minimum":
+            case "maximum":
+                return arguments.Length >= 2
+                    ? MinMax(functionName, GetDoubleValue(arguments[0], variables), IsRealArgument(arguments[0]),
+                        GetDoubleValue(arguments[1], variables), IsRealArgument(arguments[1])).ToString()!
+                    : "0";
+
             case "sqrt":
                 if (arguments.Length >= 1)
                 {
@@ -339,6 +428,13 @@ public static class StandardFunctions
 
             case "to_01":
                 return arguments.Length >= 1 ? StdLogic.To01(GetStringValue(arguments[0], variables)) : "";
+
+            case "find_leftmost":
+            case "find_rightmost":
+                return arguments.Length >= 2
+                    ? FindMost(functionName, Operator.StripLiteralQuotes(GetStringValue(arguments[0], variables)),
+                        LogicOf(GetStringValue(arguments[1], variables)), arguments[0] as Variable)
+                    : -1;
 
             case "is_x":
                 return arguments.Length >= 1 && StdLogic.IsX(GetStringValue(arguments[0], variables));
@@ -393,6 +489,9 @@ public static class StandardFunctions
         // so `unsigned(mbr_reg(7 downto 0))` sees the current slice value.
         if (arg is Models.DeferredIndex di)
             return di.Evaluate().Value?.ToString() ?? "";
+        // An element or slice of a call's result (`to_unsigned(13, 8)(3 downto 0)`, C12).
+        if (arg is Models.DynamicIndex dyn)
+            return dyn.Evaluate().Value?.ToString() ?? "";
 
         // Sub-expression inside a function-call arg (2026-07-05 DIP-adder
         // fix). Re-fold live so `std_logic_vector(unsigned(a)+unsigned(b))`
@@ -426,6 +525,23 @@ public static class StandardFunctions
     /// - a <see cref="Variable"/> whose Value is a numeric string.
     /// Falls back to 0.0 if none parse.
     /// </summary>
+    /// <summary>
+    /// <c>integer(x)</c> of a real (LRM 9.3.6): the nearest integer, a half rounded away from zero
+    /// (<c>integer(2.5) = 3</c>, <c>integer(-2.5) = -3</c>), as GHDL; outside the integer range it is GHDL's
+    /// «overflow» run-time error.
+    /// </summary>
+    internal static int ToIntegerConversion(double x)
+    {
+        double r = Math.Round(x, MidpointRounding.AwayFromZero);
+        return r is >= int.MinValue and <= int.MaxValue ? (int)r
+            : throw new SimulationRuntimeException($"integer({x.ToString(System.Globalization.CultureInfo.InvariantCulture)}) is outside the integer range {int.MinValue} to {int.MaxValue} (overflow)");
+    }
+
+    // A real argument (a real object, or a real literal), for minimum/maximum's result type.
+    private static bool IsRealArgument(object arg) =>
+        arg is double || arg is Variable { TypeMark: "real" } || arg is Variable { Value: double }
+        || arg is Variable { Value: string t } && Operator.IsRealText(t);
+
     private static double GetDoubleValue(object arg, HashSet<Variable> variables)
     {
         string s = GetStringValue(arg, variables);

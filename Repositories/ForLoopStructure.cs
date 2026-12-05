@@ -53,7 +53,7 @@ namespace Interpreter.Repositories;
 /// updating the loop variable each iteration before executing the body tasks.
 /// </para>
 /// </remarks>
-public class ForLoopStructure : ILoopStructure
+public class ForLoopStructure : ISControl
 {
     /// <summary>The variables in scope during range evaluation and loop body execution.</summary>
     private readonly HashSet<Variable> _variables;
@@ -140,7 +140,10 @@ public class ForLoopStructure : ILoopStructure
         LoopVariableName = _streamer.Current?.Value ?? "";
         _streamer.MoveNext(); // consume variable name
 
-        if (_streamer.Current?.Value.ToLower() != "in")
+        if (_streamer.Current?.Value is "=" or ":=" && _streamer.Current is { } eq)
+            // `for i = 0 to 7`: GHDL rejects it; Kmila reads it as `in` (rule 26).
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-FOR-IN", eq, $"'in' is expected instead of '{eq.Value}'", "reads it as 'in'");
+        else if (_streamer.Current?.Value.ToLower() != "in")
             throw new ParserException("'in' expected after the loop parameter", _streamer.Current ?? _streamer.Previous);
         _streamer.MoveNext(); // consume 'in'
 
@@ -161,6 +164,25 @@ public class ForLoopStructure : ILoopStructure
             var sig = _variables.FirstOrDefault(v => v.Name.Equals(sigName, StringComparison.OrdinalIgnoreCase));
             int width = sig?.Size ?? 0;
             if (width <= 0) width = 1;
+
+            // An object whose range each call gives (a local written with the parameters, an unconstrained
+            // formal): its bounds and direction are read when the loop starts (v3.2.5 D7).
+            if (sig is { RangePerCall: true })
+            {
+                int line = _streamer.Previous?.SourceLine ?? 0;
+                _startExpr = ExpressionCompiler.Compile($"{sigName}'{(reverse ? "right" : "left")}", _variables, line);
+                _endExpr = ExpressionCompiler.Compile($"{sigName}'{(reverse ? "left" : "right")}", _variables, line);
+                _ascendingExpr = ExpressionCompiler.Compile($"{sigName}'ascending", _variables, line);
+                _reverse = reverse;
+                // The direction as written (a local) or at compile time (a formal): what the IR describes.
+                bool downto = sig.CallRange is { } callRange ? DowntoOf(callRange) : !sig.HasDeclaredRange || sig.IsDownto;
+                IsAscending = reverse ? downto : !downto;
+                ExpectLoopKeyword();
+                Variable dynamicLoopVar = new(LoopVariableName, "0", Constants.DATATYPES.INTEGER);
+                _loopVar = dynamicLoopVar;
+                SyntetizeLoopBody([.. _variables, dynamicLoopVar]);
+                return;
+            }
 
             // Range-aware: honour the signal's declared range (to/downto +
             // bounds). Falls back to the conventional (size-1 downto 0) form
@@ -246,6 +268,13 @@ public class ForLoopStructure : ILoopStructure
     /// </summary>
     public (int Start, int End) Bounds() => (Current(_startExpr, RangeStart), Current(_endExpr, RangeEnd));
 
+    // The direction of a range each call gives ('ascending of its object, flipped for 'reverse_range); null: static.
+    private Ir.IrExpr? _ascendingExpr;
+    private bool _reverse;
+
+    /// <summary>The direction now: <see cref="IsAscending"/>, or — for a range each call gives — its object's, read on entry.</summary>
+    public bool AscendingNow() => _ascendingExpr is null ? IsAscending : Truth.Of(_ascendingExpr.Evaluate()) != _reverse;
+
     private static int Current(Ir.IrExpr? bound, int parsed) =>
         bound is null ? parsed
         : bound.Evaluate() switch
@@ -257,20 +286,8 @@ public class ForLoopStructure : ILoopStructure
 
     private (int Value, Ir.IrExpr? Dynamic) ParseRangeValue()
     {
-        // Collect tokens until we hit 'to', 'downto', 'loop', or 'generate'
-        StringBuilder exprBuilder = new();
-        while (_streamer.Current != null)
-        {
-            string currentVal = _streamer.Current.Value.ToLower();
-            // Stop at direction/boundary keywords
-            if (currentVal == "to" || currentVal == "downto" || currentVal == "loop" || currentVal == "generate")
-                break;
-
-            exprBuilder.Append(_streamer.Current.Value + " ");
-            _streamer.MoveNext();
-        }
-
-        string expr = exprBuilder.ToString().Trim();
+        // Tokens up to 'to', 'downto', 'loop' or 'generate' (or, without 'loop', up to the body's first statement).
+        string expr = string.Join(' ', StatementHeader.Read(_streamer, "to", "downto", "loop", "generate").Tokens.Select(t => t.Value));
         // `for j in std_logic range '0' to '1'`: the subtype's name and `range` precede the first bound.
         var prefix = System.Text.RegularExpressions.Regex.Match(expr, @"^[A-Za-z_][\w.]*\s+range\s+(.+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         if (prefix.Success) expr = prefix.Groups[1].Value.Trim();
@@ -286,22 +303,45 @@ public class ForLoopStructure : ILoopStructure
         int line = _streamer.Current?.SourceLine ?? 0;
         var compiled = ExpressionCompiler.Compile(expr, _variables, line);
         if (compiled.ReadsState) return (0, compiled);
-        return (Models.ElaborationValue.Int(expr, _variables, line, $"a bound of loop '{LoopVariableName}'", requireStatic: false), null);
+        return (Models.ElaborationValue.Int(compiled, expr, line, $"a bound of loop '{LoopVariableName}'", requireStatic: false), null);
     }
 
     /// <summary>Consumes the <c>loop</c> that ends the iteration scheme (required).</summary>
     private void ExpectLoopKeyword()
     {
-        if (_streamer.Current?.Value.ToLower() != "loop")
+        if (_streamer.Current?.Value.ToLower() == "loop") { _streamer.MoveNext(); return; }
+        if (_streamer.Current is null || EndClause.Is(_streamer.Current, "to") || EndClause.Is(_streamer.Current, "downto") || EndClause.Is(_streamer.Current, "generate"))
             throw new ParserException("'loop' expected after the for range", _streamer.Current ?? _streamer.Previous);
-        _streamer.MoveNext();
+        StatementHeader.ReportMissing(_streamer, "loop", "'for' range");
     }
 
     /// <summary>
     /// Synthesizes the loop body.
     /// </summary>
     /// <param name="loopVariables">The variables in scope including the loop variable.</param>
-    private void SyntetizeLoopBody(HashSet<Variable> loopVariables) =>
+    private void SyntetizeLoopBody(HashSet<Variable> loopVariables)
+    {
+        // The loop parameter hides an object of the same name (a signal `i` of the design, C24b: fixed_pkg's
+        // `for i in arg_int'range` read it instead): the scope compares by name, so it replaces it.
+        if (_loopVar is { } parameter && loopVariables.Remove(parameter)) loopVariables.Add(parameter);
         (_reader ?? new SequentialStatementReader(_streamer, _variables))
             .WithScope(loopVariables).InLoop(LoopLabel).ReadUntil(Tasks, "end");
+    }
+
+    /// <summary>
+    /// The direction of a per-call range as written: <c>downto</c>, or — for a range copied from another object
+    /// (<c>copy : uf (arg'range)</c>, C24b) — that object's (a formal has its actual's when the body is compiled).
+    /// </summary>
+    private bool DowntoOf(string callRange, int depth = 0)
+    {
+        if (Models.RangeAttribute.Match(callRange) is { } copied && depth < 8)
+        {
+            string name = copied.Left[..copied.Left.IndexOf('\'')];
+            bool reverse = copied.Ascending.StartsWith("not ", StringComparison.Ordinal);
+            var source = _variables.FirstOrDefault(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            bool downto = source is { CallRange: { } inner } ? DowntoOf(inner, depth + 1) : source is not { HasDeclaredRange: true } || source.IsDownto;
+            return reverse ? !downto : downto;
+        }
+        return System.Text.RegularExpressions.Regex.IsMatch(callRange, @"\bdownto\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
 }

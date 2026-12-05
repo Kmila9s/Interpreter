@@ -16,6 +16,9 @@ public partial class Process : ISControl
     /// </summary>
     public HashSet<Variable> SensitiveList { get; private set; } = new();
 
+    /// <summary>The parts of signals its sensitivity list names (<c>process (v(1), r.lo)</c>, C6): it then waits for them at its end.</summary>
+    public List<Repositories.SensitivityPart> SensitiveParts { get; } = [];
+
     /// <summary>
     /// Gets the signals and ports of the process.
     /// </summary>
@@ -44,20 +47,11 @@ public partial class Process : ISControl
     /// </summary>
     public string? Label { get; init; }
 
-    /// <summary>
-    /// F-G-13 MVP: true when this process's body contains any
-    /// <see cref="Interpreter.Repositories.WaitForStatement"/>. Set during
-    /// <see cref="SyntetizeBehaviour(CancellationToken)"/>. Its IR form is then wait-driven
-    /// (<see cref="Ir.IrSensitivityKind.Wait"/>) instead of sensitivity-driven.
-    /// </summary>
     /// <summary>The statements in the IR, lowered once when the process is read (v3.2.4 E).</summary>
     internal IReadOnlyList<Ir.IrStatement> Statements { get; private set; } = [];
 
     /// <summary>The first wait the body reaches, directly or through calls (LRM rules, v3.2.4 E); null when it never waits.</summary>
     internal Ir.Vhdl.WaitSite? FirstWait { get; private set; }
-
-    /// <summary>True when the process was written with a sensitivity list (also <c>process (all)</c>).</summary>
-    internal bool HasSensitivityList => _hasSensitivityList;
 
     /// <summary>
     /// R3: a written process with neither a sensitivity list nor a wait never suspends (GHDL warns
@@ -70,6 +64,9 @@ public partial class Process : ISControl
 
     /// <summary>Written with a sensitivity list (<c>process (…)</c>, also <c>process (all)</c>).</summary>
     private bool _hasSensitivityList;
+
+    /// <summary>True when the process was written with a sensitivity list (<c>process (a, b)</c>, <c>process (all)</c>).</summary>
+    internal bool HasSensitivityList => _hasSensitivityList;
 
     /// <summary>True for the equivalent process of a concurrent statement (assertion, procedure call).</summary>
     public bool IsEquivalent { get; private set; }
@@ -100,17 +97,16 @@ public partial class Process : ISControl
     /// </summary>
     /// <param name="scope">Objects visible to the statement.</param>
     /// <param name="statement">The sequential form of the concurrent statement.</param>
-    /// <param name="reads">Texts the statement reads (condition, arguments): every signal named in them is in the sensitivity list.</param>
+    /// <param name="reads">What the statement reads (compiled condition, actuals): every signal they read is in the sensitivity list.</param>
     /// <param name="label">The statement label, or null.</param>
-    public static Process Implicit(HashSet<Variable> scope, object statement, IEnumerable<string> reads, string? label)
+    public static Process Implicit(HashSet<Variable> scope, object statement, IEnumerable<object> reads, string? label)
     {
         var process = new Process(scope, null!) { Label = label };
         process.Tasks.Add(statement);
-        process.SensitiveList.UnionWith(ImplicitSensitivity.SignalsIn(reads, scope));
+        process.SensitiveList.UnionWith(Ir.IrReads.Signals(reads, scope));
         process.IsEquivalent = true;
-        process.Statements = Ir.Vhdl.VhdlStatementLowering.Lower(process.Tasks);
+        process.Describe();
         process.SourceLine = process.Statements.FirstOrDefault()?.SourceLine ?? 0;
-        process.FirstWait = Ir.Vhdl.VhdlWaitRules.FirstWait(process.Statements);
         return process;
     }
 
@@ -147,26 +143,32 @@ public partial class Process : ISControl
             _variables = syntetizer.Variables;
             progress.ReportPhase(0.6f, $"Parsed {_variables.Count} variable(s)", ProcessingPhase.ParsingProcess);
         }
-        _streamer.Expect(KEYWORDS); // begin
+        syntetizer.ConsumeBegin("process");
 
         progress.ReportPhase(0.7f, "Synthesizing process behavior", ProcessingPhase.ParsingProcess);
         SyntetizeBehaviour(cancellationToken);
-        Statements = Ir.Vhdl.VhdlStatementLowering.Lower(Tasks);
-        FirstWait = Ir.Vhdl.VhdlWaitRules.FirstWait(Statements);
+        Describe();
+        // process (all): the signals its statements read (LRM 11.3; GHDL: not those read only inside
+        // the subprograms it calls), from the compiled statements (v3.2.5 D6).
+        if (SensitiveToAll)
+            SensitiveList.UnionWith(Ir.IrReads.Signals(Ir.IrWalk.Descendants(Statements).SelectMany(s => s.ReadItems), SignalsPorts));
         // R1 (LRM 11.3, G118): a process with a sensitivity list cannot wait, nor call a procedure that does.
+        // Rule 26: it runs — suspending at its wait, and at its end waiting for its list — and says so.
         if (_hasSensitivityList && FirstWait is { } site)
-            throw Ir.Vhdl.VhdlWaitRules.SensitizedProcessWaits(site);
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-WAIT-SENSITIVITY", "wait",
+                Ir.Vhdl.VhdlWaitRules.SensitizedProcessWaits(site).Reason,
+                "suspends the process at that wait and, at the end of the process, waits for its sensitivity list", site.At.SourceLine);
         progress.ReportPhase(1f, $"Process complete ({Tasks.Count} tasks)", ProcessingPhase.ParsingProcess);
     }
 
-    /// <summary>
-    /// F-G-13d: recursively walk a task list looking for any
-    /// <see cref="Interpreter.Repositories.WaitForStatement"/> anchored
-    /// inside an if / case / loop body. Used to promote a process to
-    /// wait-driven when top-level SyntetizeBehaviour didn't see a bare
-    /// `wait` keyword. Cheap because process task lists rarely exceed
-    /// a few dozen items and nesting depth is small.
-    /// </summary>
+    /// <summary>Lowers the body to the IR once and finds its first wait (<see cref="Statements"/>, <see cref="FirstWait"/>).</summary>
+    private void Describe()
+    {
+        Statements = Ir.Vhdl.VhdlStatementLowering.Lower(Tasks);
+        FirstWait = Ir.Vhdl.VhdlWaitRules.FirstWait(Statements);
+    }
+
+    /// <summary>Reads the optional sensitivity list after <c>process</c> (<c>(a, b)</c> or <c>(all)</c>).</summary>
     private void SyntentizeSensitiveList()
     {
         _streamer.Expect(KEYWORDS);
@@ -181,20 +183,47 @@ public partial class Process : ISControl
             }
             while (_streamer.Current?.Value != ")")
             {
-                string varName = _streamer.Current?.Value ?? string.Empty;
-                _streamer.Expect(IDENTIFIERS);
+                if (_streamer.Current is { Type: KEYWORDS } word && word.Value.ToLowerInvariant() is "is" or "begin" or "variable"
+                    or "constant" or "signal" or "type" or "subtype" or "file" or "alias")
+                {
+                    // `process (a begin`: GHDL rejects the list without its ')'; it ends here (rule 26).
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-PARENTHESIS", word,
+                        $"')' is expected instead of '{word.Value}'", "ends the sensitivity list there");
+                    goto listEnded;
+                }
+                var nameToken = _streamer.Current;
+                string varName = Repositories.SensitivityPart.BaseName(nameToken?.Value ?? string.Empty);
+                if (nameToken?.Type != QUALIFIED_IDENTIFIERS) _streamer.Expect(IDENTIFIERS);
+                else _streamer.MoveNext();
+                // `v(1)`, `r.lo`: a part of the signal (C6).
+                var name = new List<Token> { nameToken! };
+                for (int depth = 0; _streamer.Current is { } t && (depth > 0 || t.Value is "(" or "." || name[^1].Value is "."); _streamer.MoveNext())
+                {
+                    if (t.Value == "(") depth++;
+                    else if (t.Value == ")") depth--;
+                    name.Add(t);
+                }
                 var variable = SignalsPorts.FirstOrDefault(p => p.Name.Equals(varName, StringComparison.OrdinalIgnoreCase));
                 if (variable is null)
-                    throw ParserException.UndeclaredVariable(varName, _streamer.Previous);
+                    // Rule 26 (I5): a name declared nowhere is left out of the list; the process runs.
+                    SkipDiagnosticLog.Instance.AddConformance("BROKEN-NAME", _streamer.Previous!, $"no declaration for \"{varName}\"",
+                        "leaves it out of the sensitivity list", broken: true);
+                else if (name.Count > 1 || nameToken!.Type == QUALIFIED_IDENTIFIERS)
+                    SensitiveParts.Add(Repositories.SensitivityPart.Compile(variable, name, SignalsPorts));
                 else
                 {
-                    SensitiveList.Add(variable);
+                    SensitiveList.Add(Models.ObjectAliases.Target(variable, SignalsPorts));   // an alias: its target (G138)
                 }
                 if (_streamer.Current?.Value == ",")
                     _streamer.MoveNext();
+                else if (_streamer.Current is { Type: IDENTIFIERS } missingComma)
+                    // `process (a b)`: GHDL wants ')' there; Kmila reads the names as a list (rule 26).
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-COMMA", missingComma,
+                        $"')' is expected instead of \"{missingComma.Value}\"", $"reads '{missingComma.Value}' as one more name of the list");
             }
             _streamer.Expect(PARENTHESIS);
         }
+        listEnded:
         // The optional `is` of `process [(…)] is` (VHDL-93).
         if (string.Equals(_streamer.Current?.Value, "is", StringComparison.OrdinalIgnoreCase))
             _streamer.MoveNext();
@@ -210,14 +239,11 @@ public partial class Process : ISControl
     {
         // Signals/ports plus the process-local variables.
         HashSet<Variable> allVariables = [.. SignalsPorts, .. _variables];
-        int start = _streamer.Position;
         new SequentialStatementReader(_streamer, allVariables, SequentialBody.Process, cancellationToken)
             .ReadUntil(Tasks, "end");
-        // process (all): the signals the statement part reads (GHDL: not those read
-        // only inside the subprograms it calls).
-        if (SensitiveToAll)
-            SensitiveList.UnionWith(ImplicitSensitivity.SignalsIn(
-                [ImplicitSensitivity.ReadText(_streamer.Slice(start, _streamer.Position))], SignalsPorts));
+        // A variable declared among the statements (rule 26) is a process variable too.
+        foreach (var declared in allVariables)
+            if (!SignalsPorts.Contains(declared)) _variables.Add(declared);
         EndClause.Consume(_streamer, "process", Label, allowPostponed: true);
     }
 }

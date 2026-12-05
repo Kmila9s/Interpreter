@@ -55,6 +55,16 @@ public sealed class IrProcess
     /// </summary>
     public IReadOnlyList<IrSignal> Sensitivity { get; init; } = [];
 
+    /// <summary>
+    /// The parts of signals its sensitivity list names (<c>process (clk_in(i), r.lo)</c>, C6); their
+    /// signals are in <see cref="Sensitivity"/>, and an event on one of <see cref="PartSignals"/> wakes it
+    /// only when one of these parts changed (LRM 10.2).
+    /// </summary>
+    internal IReadOnlyList<Repositories.SensitivityPart> SensitivityParts { get; init; } = [];
+
+    /// <summary>The signals of <see cref="Sensitivity"/> named only through a part.</summary>
+    internal IReadOnlyList<IrSignal> PartSignals { get; init; } = [];
+
     /// <summary>Its local variables (and constants).</summary>
     public IReadOnlyList<IrSignal> Variables { get; init; } = [];
 

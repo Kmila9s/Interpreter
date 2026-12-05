@@ -142,8 +142,7 @@ internal static class GenerateUnroller
             }
             var (decl, statements) = g.Split;
             // Renamed per iteration: the local declarations and the statement labels.
-            var names = VhdlUnitText.DeclaredNames(decl)
-                .Concat(TypeNameRe.Matches(decl).Select(m => m.Groups["n"].Value.ToLowerInvariant())).ToList();
+            var names = LocalNames(decl).Distinct().ToList();
             var labels = OwnLabels(statements).ToList();
             foreach (var value in iterations)
             {
@@ -175,6 +174,10 @@ internal static class GenerateUnroller
         sb.Append(text, cursor, text.Length - cursor);
         return sb.ToString();
     }
+
+    /// <summary>The names <paramref name="decl"/> declares: objects, aliases, subprograms and types.</summary>
+    private static IEnumerable<string> LocalNames(string decl) =>
+        VhdlUnitText.DeclaredNames(decl).Concat(TypeNameRe.Matches(decl).Select(m => m.Groups["n"].Value.ToLowerInvariant()));
 
     /// <summary>
     /// Statement labels of <paramref name="statements"/> outside nested generate

@@ -327,7 +327,7 @@ public static class BlockGraphBuilder
             or CellKind.EDGE_DETECT or CellKind.LAST_VALUE or CellKind.STABLE => 50,
         CellKind.AND or CellKind.OR or CellKind.XOR or CellKind.NAND
             or CellKind.NOR or CellKind.XNOR or CellKind.NOT => 10,
-        CellKind.BUF => 5,
+        CellKind.BUF or CellKind.CONCAT => 5,
         _ => 1,
     };
 

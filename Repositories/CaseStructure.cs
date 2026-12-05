@@ -274,7 +274,7 @@ public class CaseStructure : ISControl
             _selectorSliceHigh = _selectorSliceLow = -1;
             if (hasParens) selectorExprBuilder.Insert(0, "( ");
             int depth = hasParens ? 1 : 0;
-            while (_streamer.Current is { } t && !(depth == 0 && IsKeywordIs(t)))
+            while (_streamer.Current is { } t && !(depth == 0 && (IsKeywordIs(t) || EndClause.Is(t, "when"))))
             {
                 if (t.Value == "(") depth++;
                 else if (t.Value == ")") depth--;
@@ -299,7 +299,12 @@ public class CaseStructure : ISControl
             _streamer.MoveNext(); // consume ')'
         }
 
-        _streamer.Expect(KEYWORDS); // consume 'is'
+        if (IsKeywordIs(_streamer.Current)) _streamer.MoveNext(); // 'is'
+        else if (EndClause.Is(_streamer.Current, "when"))
+            // `case sel when …`: GHDL rejects the missing 'is'; the choices start here (rule 26).
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-IS", _streamer.Current!,
+                "'is' is expected instead of 'when'", "reads the case as if the 'is' were there");
+        else _streamer.Expect(KEYWORDS); // 'is'
         if (IsMatching && _streamer.Current?.Value == "?") _streamer.MoveNext();
 
         // Parse all 'when' branches (each one consumes its tokens).
@@ -313,17 +318,20 @@ public class CaseStructure : ISControl
         // C7 (duplicate choice): VHDL forbids the same value appearing in two
         // branches ("choice already covered"). Compare by value so `"00"` and a
         // constant/decimal that resolve to the same number are caught too.
-        var seenChoices = new List<string>();
+        // GHDL rejects it; the first branch with the value is the one that runs (rule 26).
+        var seenChoices = new List<(string Choice, int Line)>();
         foreach (var br in Branches)
         {
             foreach (var ch in br.Choices)
             {
                 // A range (`a to b`) is not one value: not compared here.
                 if (CompiledChoice.IsRange(ch)) continue;
-                if (seenChoices.Any(prev => CaseChoice.Matches(prev, ch, numeric: true)))
-                    throw new ParserException(
-                        $"duplicate case choice '{ch}'", _streamer.Current ?? _streamer.Previous);
-                seenChoices.Add(ch);
+                var first = seenChoices.FirstOrDefault(prev => CaseChoice.Matches(prev.Choice, ch, numeric: true));
+                if (first.Choice is not null)
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-CASE-DUPLICATE", ch,
+                        $"duplicate choice with choice at line {first.Line}",
+                        $"runs the first branch for {ch} (line {first.Line}); this one never runs", br.ConditionLine);
+                else seenChoices.Add((ch, br.ConditionLine));
             }
         }
 
@@ -341,12 +349,29 @@ public class CaseStructure : ISControl
             && _selector is { CustomTypeName: null }
             && (_selector.Type == Constants.DATATYPES.STD_LOGIC
                 || _selector.Type == Constants.DATATYPES.STD_LOGIC_VECTOR
-                || _selector.Type == Constants.DATATYPES.BIT))
+                || _selector.Type == Constants.DATATYPES.BIT)
+            && !CoversEveryBitValue(seenChoices.Count))
         {
-            throw new ParserException(
-                $"case on '{_selectorName}' does not cover all choices; add 'when others =>'",
-                _streamer.Current ?? _streamer.Previous);
+            // GHDL rejects it; when no branch matches, none runs (rule 26).
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-CASE-COVERAGE", "when",
+                "missing choice(s)",
+                $"runs no branch when '{_selectorName}' matches none of them (as with 'when others => null')",
+                Branches.FirstOrDefault()?.ConditionLine ?? _line);
         }
+    }
+
+    /// <summary>
+    /// C19: a <c>bit</c>/<c>bit_vector</c> selector has no metavalues, so <paramref name="distinctChoices"/>
+    /// distinct values cover it when they are all 2^width of its values (GHDL accepts that case).
+    /// </summary>
+    private bool CoversEveryBitValue(int distinctChoices)
+    {
+        bool bitScalar = _selector!.Type == Constants.DATATYPES.BIT
+                         || string.Equals(_selector.TypeMark, "bit", StringComparison.OrdinalIgnoreCase);
+        bool bitVector = string.Equals(_selector.TypeMark, "bit_vector", StringComparison.OrdinalIgnoreCase);
+        if (!bitScalar && !bitVector) return false;
+        int width = HasSelectorSlice ? Math.Abs(_selectorSliceHigh - _selectorSliceLow) + 1 : bitScalar ? 1 : _selector.Size;
+        return width is > 0 and < 31 && distinctChoices == 1 << width;
     }
 
     /// <summary>
@@ -477,6 +502,9 @@ public class CaseStructure : ISControl
             // '|', and range keywords (to/downto). Hitting ';', an assignment
             // operator, or a block keyword before '=>' means the arrow is
             // missing — stop so the post-loop check reports it.
+            if ((branch.Choices.Count > 0 || choiceTokens.Count > 0 || branch.IsOthers)
+                && _streamer.Current?.Type == IDENTIFIERS && _streamer.Peek()?.Value is "<=" or ":=")
+                break; // `when "00" y <= …`: the statement starts here (the '=>' is missing)
             if (currentValue == ";" || currentValue == "<=" || currentValue == ":=" ||
                 (_streamer.Current?.Type == KEYWORDS &&
                  lowerValue != "others" && lowerValue != "to" && lowerValue != "downto"))
@@ -539,11 +567,15 @@ public class CaseStructure : ISControl
             throw new InvalidOperationException("Case statement parsing exceeded maximum iterations - possible malformed input");
         EndChoice();
 
-        // Consume '=>' (single token) — required by VHDL after case choices.
-        if (_streamer.Current?.Value != "=>")
+        // Consume '=>' (single token) — required by VHDL after case choices. Missing before
+        // the branch's first statement, GHDL rejects it and Kmila reads the branch (rule 26).
+        if (_streamer.Current?.Value == "=>") _streamer.MoveNext();
+        else if ((branch.Choices.Count > 0 || branch.IsOthers) && _streamer.Current is { Type: IDENTIFIERS or KEYWORDS } statement)
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-ARROW", statement,
+                $"'=>' is expected instead of \"{statement.Value}\"", "reads the branch as if the '=>' were there");
+        else
             throw new ParserException(
                 "'=>' expected after case choice", _streamer.Current ?? _streamer.Previous);
-        _streamer.MoveNext(); // consume '=>'
 
         // Parse branch body until next 'when' or 'end'
         SyntetizeBranchBody(branch);

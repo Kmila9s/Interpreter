@@ -53,27 +53,26 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         IrRef { Signal: { } s } => frame.ConstantOf(s) ?? (s.Kind is IrObjectKind.Constant or IrObjectKind.Generic && s.StaticValue is { } v ? Number(v) : null),
         IrUnary { Op: IrOp.Negate } u => Fold(u.Operand) is long x ? -x : null,
         IrUnary { Op: IrOp.Identity } u => Fold(u.Operand),
-        IrBinary b when Fold(b.Left) is long l && Fold(b.Right) is long r => b.Op switch
-        {
-            IrOp.Add => l + r,
-            IrOp.Sub => l - r,
-            IrOp.Mul => l * r,
-            IrOp.Div when r != 0 => l / r,
-            IrOp.Mod when r != 0 => ((l % r) + r) % r,
-            IrOp.Rem when r != 0 => l % r,
-            IrOp.Pow when r is >= 0 and < 63 => (long)Math.Pow(l, r),
-            _ => null,
-        },
+        IrBinary b when Fold(b.Left) is long l && Fold(b.Right) is long r => FoldBinary(b.Op, b.Symbol, l, r),
         _ => null,
     };
 
-    private static long? Number(object? value) => value switch
+    /// <summary>
+    /// <paramref name="l"/> <paramref name="op"/> <paramref name="r"/> by the simulator's integer rule
+    /// (<see cref="Models.IntegerArithmetic"/>); null when it is not folded here: a zero divisor
+    /// (the simulator's run-time error, left to the netlist's divider cell), an exponent out of
+    /// 0..62 or a power beyond 64 bits, or an operator that is not arithmetic.
+    /// </summary>
+    private static long? FoldBinary(IrOp op, string symbol, long l, long r) => op switch
     {
-        int i => i,
-        long l => l,
-        string s when long.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long n) => n,
+        IrOp.Div or IrOp.Mod or IrOp.Rem when r == 0 => null,
+        IrOp.Pow when r is < 0 or >= 63 => null,
+        IrOp.Pow => Models.LogicVector.Apply(symbol, l, r) is var p && p >= long.MinValue && p <= long.MaxValue ? (long)p : null,
+        IrOp.Add or IrOp.Sub or IrOp.Mul or IrOp.Div or IrOp.Mod or IrOp.Rem => Models.IntegerArithmetic.Apply(symbol, l, r),
         _ => null,
     };
+
+    private static long? Number(object? value) => Models.HdlLiteral.TryInteger(value, out long n) ? n : null;
 
     public Net Visit(IrConst node)
     {
@@ -105,7 +104,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         if (node.Source is IrRef { Signal: { } formal } && frame.Actual(formal) is { } actual)
         {
             // A part of a formal is that part of its actual, read where the call is.
-            if (fixedIndex is long at) return actual.Caller.Of(node with { Source = actual.Node, Index = Constant(at) });
+            if (fixedIndex is long at) return actual.Caller.Of(node with { Source = actual.Node, Index = Ir.Vhdl.VhdlExpressionTree.Number(at) });
             var whole = actual.Caller.Of(actual.Node);
             return Select(whole, Of(node.Index), width, formal.Name);
         }
@@ -144,7 +143,6 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         return Select(source, sel, width, signal?.Name ?? source.Name);
     }
 
-    private static IrConst Constant(long n) => new(n.ToString(CultureInfo.InvariantCulture), n, IrTypeKind.Integer, 32);
 
     /// <summary>An element chosen while running: a selector cell over <paramref name="source"/>.</summary>
     private Net Select(Net source, Net sel, int width, string name)
@@ -172,7 +170,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         if (Fold(node.Left) is not long l || Fold(node.Right) is not long r)
             throw new SynthesisUnsupported(Line, $"slice of '{(node.Source as IrRef)?.Name ?? "an expression"}'", "its bounds are not constant here");
         if (node.Source is IrRef { Signal: { } formal } && frame.Actual(formal) is { } actual)
-            return actual.Caller.Of(node with { Source = actual.Node, Left = Constant(l), Right = Constant(r) });
+            return actual.Caller.Of(node with { Source = actual.Node, Left = Ir.Vhdl.VhdlExpressionTree.Number(l), Right = Ir.Vhdl.VhdlExpressionTree.Number(r) });
         var (signal, whole) = SourceOf(node.Source);
         int high = (int)Math.Max(l, r), low = (int)Math.Min(l, r);
         return Cut(whole, high, low, high - low + 1);
@@ -237,21 +235,22 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             return bit;
         var a = Of(node.Left);
         var b = Of(node.Right);
+        // A concatenation of constants is one constant (its bits side by side).
+        if (node.Op == IrOp.Concat && ConstantBits(a) is { } left && ConstantBits(b) is { } right)
+            return ctx.Constant(left + right, left.Length + right.Length);
         var kind = Kind(node.Op);
-        int width = node.Op switch
-        {
-            _ when IrOps.IsComparison(node.Op) => 1,
-            IrOp.MatchEq or IrOp.MatchNe => 1,
-            IrOp.Concat => a.Width + b.Width, // S15: a concatenation is as wide as its parts together
-            _ => Math.Max(a.Width, b.Width),
-        };
-        var y = ctx.NewInternal(width, SourceLine);
-        ctx.AddCell(kind, [new Pin("A", a.Id), new Pin("B", b.Id)], [new Pin("Y", y.Id)], SourceLine,
-            new Dictionary<string, string> { ["Op"] = node.Symbol });
-        return y;
+        // S15: a concatenation is as wide as its parts together (the IR's one width rule).
+        int width = Math.Max(1, IrOps.ResultWidth(node.Op, a.Width, b.Width,
+            node.Left.Type == IrTypeKind.Integer, node.Right.Type == IrTypeKind.Integer));
+        return ctx.Gate(kind, node.Symbol, a, b, width, SourceLine);
     }
 
-    /// <summary>The cell of a two-operand operator (a concatenation is a BUF joining its inputs, attribute <c>Op=&amp;</c>).</summary>
+    /// <summary>The bits of a constant net as written, exactly as wide as the net; null for anything else.</summary>
+    private static string? ConstantBits(Net net) =>
+        net.Origin == NetOrigin.Constant && net.ConstValue?.Trim('"', '\'') is { } bits
+        && bits.Length == net.Width && Models.StdLogic.IsVector(bits) ? bits : null;
+
+    /// <summary>The cell of a two-operand operator (a concatenation is a CONCAT joining its inputs, attribute <c>Op=&amp;</c>).</summary>
     internal static CellKind Kind(IrOp op) => op switch
     {
         IrOp.And => CellKind.AND,
@@ -276,7 +275,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         IrOp.Le => CellKind.LTE,
         IrOp.Gt => CellKind.GT,
         IrOp.Ge => CellKind.GTE,
-        IrOp.Concat => CellKind.BUF,
+        IrOp.Concat => CellKind.CONCAT,
         _ => throw new InvalidOperationException($"internal: the operator {op} has no two-operand cell"),
     };
 

@@ -116,6 +116,9 @@ public class TypeDefinition
     /// </summary>
     public Variable? ElementShape { get; set; }
 
+    /// <summary>2 for a two-dimensional array (an array of rows, <see cref="ElementShape"/> the row; G127), else 0.</summary>
+    public int Dimensions { get; set; }
+
     /// <summary>
     /// Gets or sets the subtype constraint range for subtypes.
     /// Example: for "subtype nibble is std_logic_vector(3 downto 0)", this is (3, 0).
@@ -163,10 +166,33 @@ public class TypeDefinition
     /// This unconstrained array type with the index constraint given where it is
     /// used (<c>coeff_array_t(0 to N-1)</c>): a copy with those bounds.
     /// </summary>
+    /// <summary>This type under another name (a subtype that adds no constraint: <c>subtype v is real_vector;</c>).</summary>
+    public TypeDefinition Renamed(string name)
+    {
+        var renamed = (TypeDefinition)MemberwiseClone();
+        renamed.RootName = RootName ?? Name;
+        renamed.Name = name;
+        return renamed;
+    }
+
+    /// <summary>
+    /// The type a subtype comes from (<c>ufixed</c> and <c>sfixed</c> are subtypes of <c>UNRESOLVED_ufixed</c> and
+    /// <c>UNRESOLVED_sfixed</c>): two subtypes of one type are one type for an overload (C24b); null for a type.
+    /// </summary>
+    public string? RootName { get; set; }
+
+    /// <summary>
+    /// The range of a subtype declared in a subprogram with its parameters (<c>subtype t is signed(arg'high - arg'low downto 0)</c>,
+    /// fixed_pkg's to_s; C24b), as text: its objects take it at each call (<see cref="Parser.Models.Variable.CallRange"/>).
+    /// </summary>
+    public string? CallRange { get; set; }
+
     public TypeDefinition Constrain(int left, int right, bool isDownto)
     {
         var constrained = (TypeDefinition)MemberwiseClone();
-        constrained.ArrayBounds = (Math.Min(left, right), Math.Max(left, right));
+        // A null range (`0 downto 1`, `1 to 0`; fixed_pkg's NAUF) has no elements.
+        bool empty = isDownto ? left < right : left > right;
+        constrained.ArrayBounds = empty ? (0, -1) : (Math.Min(left, right), Math.Max(left, right));
         constrained.IsDownto = isDownto;
         constrained.IsUnconstrained = false;
         return constrained;
@@ -185,9 +211,18 @@ public class TypeDefinition
         return Kind switch
         {
             TypeKind.Enumeration => EnumValues.Count > 0 ? EnumValues[0] : "UNKNOWN",
+            // Unconstrained over the whole of `integer range <>` (fixed_pkg's ufixed, C24b): no value until an object
+            // of it is constrained (its range, or its initial value, gives it one).
+            // A null range (`0 downto 1`) has none either.
+            TypeKind.Array when ArrayLength <= 0 || TotalSize < 0 => string.Empty,
+            // A two-dimensional array (G127): each row its elements' defaults.
+            TypeKind.Array when ElementShape is { ElementSize: > 1 } row && FieldCodec.ElementSlot(row) is { } rowSlot =>
+                string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(rowSlot), row.ArrayLength * ArrayLength)),
             TypeKind.Array => ElementShape?.Layout is { } element
                 ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(element), ArrayLength))
-                : new string('U', TotalSize),
+                : FieldCodec.ElementSlot(ElementShape, ElementSize) is { } slot
+                    ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(slot), ArrayLength))
+                    : new string('U', TotalSize),
             TypeKind.Record => FieldCodec.DefaultBits(Layout!),
             TypeKind.Subtype => new string('U', TotalSize),
             _ => "U"
@@ -207,5 +242,29 @@ public class TypeDefinition
             TypeKind.Subtype => $"subtype {Name} is {BaseTypeName}({SubtypeRange.High} downto {SubtypeRange.Low});",
             _ => $"type {Name};"
         };
+    }
+
+    /// <summary>
+    /// Gives <paramref name="v"/> this array type's geometry: dimensions, declared range (when
+    /// constrained), element width, count and template, and the type name. The single place an
+    /// object, a record field, an array element or a function's result gets an array shape.
+    /// </summary>
+    public Variable ShapeArray(Variable v)
+    {
+        v.Dimensions = Dimensions;
+        if (!IsUnconstrained)
+        {
+            var (l, r) = DeclaredRange;
+            v.SetDeclaredRange(l, r, IsDownto);
+        }
+        if (ElementSize > 1)
+        {
+            v.ElementSize = ElementSize;
+            v.ArrayLength = ArrayLength;
+            v.ElementShape = ElementShape;
+            if (string.IsNullOrEmpty(v.CustomTypeName))
+                v.CustomTypeName = Name;
+        }
+        return v;
     }
 }

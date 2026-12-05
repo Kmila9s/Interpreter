@@ -43,10 +43,38 @@ public sealed record IrAggregateTarget(IReadOnlyList<IrObjectTarget> Elements) :
 public sealed record IrAssignAlternative(IrNode Value, IrNode? Condition, IReadOnlyList<IrChoice> Choices, bool IsDefault);
 
 /// <summary>A signal or variable assignment: plain, conditional or selected.</summary>
-public sealed class IrAssign(IAssignment assignment) : IrStatement
+public sealed class IrAssign : IrStatement
 {
-    /// <summary>The compiled assignment.</summary>
-    internal IAssignment Assignment { get; } = assignment;
+    /// <summary>
+    /// An assignment of the parser, with what it runs compiled now (v3.2.5 D5): the assignment of each
+    /// branch — never compiled while running —, its condition or the selector's choices.
+    /// </summary>
+    public IrAssign(IAssignment assignment)
+    {
+        Assignment = assignment;
+        _branches = assignment switch
+        {
+            Operation op => [new Branch(op, null, null, true)],
+            ConditionalAssignment c => [.. c.Branches.Select(b => Prepare(() => c.Prepared(b), b.Condition, b.IsDefault))],
+            SelectedAssignment s => [.. s.CompiledChoices().Select(ch => Prepare(() => s.Prepared(ch), null, ch.IsOthers))],
+            _ => throw new InvalidOperationException($"internal: assignment {assignment.GetType().Name} has no IR execution"),
+        };
+    }
+
+    /// <summary>The parsed assignment (its data and description).</summary>
+    internal IAssignment Assignment { get; }
+
+    /// <summary>One branch: its assignment (or why it does not compile, raised when it runs), its condition, and whether it is the default.</summary>
+    private sealed record Branch(Operation? Op, System.Runtime.ExceptionServices.ExceptionDispatchInfo? Failure, IrExpr? Condition, bool IsDefault);
+
+    private readonly Branch[] _branches;
+
+    // A branch whose assignment does not compile keeps the failure: the run stops with it when the branch runs, as before.
+    private static Branch Prepare(Func<Operation> prepared, IrExpr? condition, bool isDefault)
+    {
+        try { return new Branch(prepared(), null, condition, isDefault); }
+        catch (Exception e) { return new Branch(null, System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e), condition, isDefault); }
+    }
 
     /// <summary>Plain, conditional or selected.</summary>
     public IrAssignKind Kind => Assignment switch
@@ -92,7 +120,7 @@ public sealed class IrAssign(IAssignment assignment) : IrStatement
     /// <summary>The target as written (<c>y</c>, <c>q(3)</c>, <c>(a, b)</c>).</summary>
     public string TargetText => Assignment switch
     {
-        Operation op => Operation.AssignmentSides(op.RawData).Lhs.Trim(),
+        Operation op => op.TargetText,
         ConditionalAssignment c => c.TargetName,
         SelectedAssignment s => s.TargetName,
         _ => string.Empty,
@@ -159,7 +187,100 @@ public sealed class IrAssign(IAssignment assignment) : IrStatement
 
     internal override Flow Execute(Executor x)
     {
-        Assignment.Assign(x.Scheduler);
+        Run(x.Scheduler);
         return Flow.Next;
+    }
+
+    /// <summary>
+    /// Runs the assignment: the branch that applies (the first whose condition holds, the selector's
+    /// choice, or the only one) evaluates its value and writes it — a signal through
+    /// <paramref name="scheduler"/>'s drivers, with its waveform and delay mechanism; a variable, or
+    /// anything without a scheduler (a function body), at once.
+    /// </summary>
+    public void Run(SignalScheduler? scheduler)
+    {
+        if (Choose() is not { } branch) return;
+        branch.Failure?.Throw();
+        Write(branch.Op!, scheduler);
+    }
+
+    /// <summary>
+    /// What the assignment reads, compiled (v3.2.5 D5): the selector and conditions, and each branch's
+    /// value, waveform and target indexes — the read set of a concurrent assignment (LRM 11.6).
+    /// </summary>
+    internal override IEnumerable<object> ReadItems
+    {
+        get
+        {
+            var items = new List<object>();
+            if (Assignment is SelectedAssignment { CompiledSelector: { } selector }) items.Add(selector);
+            foreach (var branch in _branches)
+            {
+                if (branch.Condition is { } condition) items.Add(condition);
+                if (branch.Op is { } op) items.AddRange(op.ReadItems);
+            }
+            // A branch target is the statement's own (one target for every branch).
+            items.AddRange(IrReads.TargetIndexes(Assignment switch
+            {
+                ConditionalAssignment c => c.Destination,
+                SelectedAssignment s => s.Destination,
+                _ => null,
+            }));
+            return items;
+        }
+    }
+
+    // The branch that runs now, or null when none applies.
+    private Branch? Choose()
+    {
+        switch (Assignment)
+        {
+            case Operation:
+                return _branches[0];
+            case ConditionalAssignment c:
+                if (!c.TargetDeclared) return null;
+                foreach (var branch in _branches)
+                    if (branch.IsDefault || branch.Condition is { } condition && Truth.Of(condition.Evaluate()))
+                        return branch;
+                return null;
+            case SelectedAssignment s:
+                if (!s.TargetDeclared || string.IsNullOrEmpty(s.SelectorExpression) || _branches.Length == 0) return null;
+                var selector = s.CompiledSelector
+                    ?? throw new SimulationRuntimeException($"the selector \"{s.SelectorExpression}\" of the selected assignment to \"{s.TargetName}\" did not compile", SourceLine);
+                object? result = selector.Evaluate();
+                string value = result is Parser.Models.Variable v ? v.Value?.ToString() ?? "" : result?.ToString() ?? "";
+                // Numeric selectors compare by value ("0001" matches 1), else by text (CompiledChoice.Select).
+                int picked = CompiledChoice.Select(s.CompiledChoices(), c => c.IsOthers, c => c.Compiled, value, matching: false, numeric: true);
+                return picked >= 0 ? _branches[picked] : null;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>
+    /// Evaluates <paramref name="op"/>'s value and writes it — the one write path of an assignment:
+    /// whole or part target, waveform with its delay mechanism through <paramref name="scheduler"/>'s
+    /// drivers, or immediate variable (<c>:=</c>) semantics; without a scheduler, immediate.
+    /// </summary>
+    private static void Write(Operation op, SignalScheduler? scheduler)
+    {
+        if (scheduler is null) { op.Execute(); return; }
+        op.EnsureWritable();
+        object computedValue = op.Evaluate();
+        if (op.IsVariableAssignment)
+        {
+            if (op.AggregateTarget is { } va) va.Assign(scheduler, computedValue, op.SourceLine, immediate: true);
+            else if (op.Target is { } vt) vt.Assign(scheduler, computedValue, op.SourceLine, immediate: true);
+            else throw new InvalidOperationException($"internal: variable assignment without a target at Line {op.SourceLine}");
+            return;
+        }
+        var waveform = op.WaveformValues(computedValue);
+        var mechanism = op.Waveform?.Mechanism ?? DelayMechanism.Inertial;
+        if (op.AggregateTarget is { } aggregate)
+            aggregate.Schedule(scheduler, waveform, op.SourceLine, mechanism, op.RejectFs);
+        else if (op.Target is { } target)
+            target.Schedule(scheduler, waveform, op.SourceLine, mechanism, op.RejectFs);
+        else
+            throw new InvalidOperationException($"signal assignment without a target at Line {op.SourceLine}");
     }
 }

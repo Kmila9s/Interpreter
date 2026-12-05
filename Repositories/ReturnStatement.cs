@@ -53,11 +53,15 @@ public class ReturnStatement : ISControl
     /// </summary>
     /// <param name="variables">The variables in scope.</param>
     /// <param name="streamer">The token stream for parsing.</param>
-    public ReturnStatement(HashSet<Variable> variables, TokenStream streamer)
+    /// <param name="returnShape">The function's return type and width (an untyped aggregate takes it), or null.</param>
+    public ReturnStatement(HashSet<Variable> variables, TokenStream streamer, Variable? returnShape = null)
     {
         _variables = variables;
         _streamer = streamer;
+        _returnShape = returnShape;
     }
+
+    private readonly Variable? _returnShape;
 
     /// <summary>
     /// Synthesizes the return statement from the token stream.
@@ -80,7 +84,7 @@ public class ReturnStatement : ISControl
                 _streamer.MoveNext();
             }
             ExpressionString = expressionBuilder.ToString().Trim();
-            if (ExpressionString.Length > 0) _expression = ExpressionCompiler.Compile(ExpressionString, _variables);
+            if (ExpressionString.Length > 0) _expression = ExpressionCompiler.Compile(ExpressionString, _variables, SourceLine, _returnShape);
         }
 
         // Consume ';'

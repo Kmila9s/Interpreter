@@ -70,7 +70,7 @@ public sealed class IrInstance
         foreach (var association in map)
         {
             int index = association.FormalName is { } name
-                ? formals.ToList().FindIndex(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                ? IndexOf(formals, name)
                 : association.Position;
             if (index < 0 || index >= formals.Count)
                 throw new InvalidOperationException(association.FormalName is { } formal
@@ -79,6 +79,13 @@ public sealed class IrInstance
             actuals[index] = association.Actual;
         }
         return [.. formals.Select((f, i) => (f, actuals[i] ?? IrActual.Open(string.Empty)))];
+    }
+
+    private static int IndexOf(IReadOnlyList<IrSignal> formals, string name)
+    {
+        for (int i = 0; i < formals.Count; i++)
+            if (formals[i].Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return i;
+        return -1;
     }
 
     private IReadOnlyList<IrAssociation> Associations(IReadOnlyList<string> written) =>

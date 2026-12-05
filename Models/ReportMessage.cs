@@ -27,6 +27,9 @@ public sealed class ReportMessage
 
     private ReportMessage(IReadOnlyList<Part> parts) => _parts = parts;
 
+    /// <summary>What the message reads (objects and compiled expressions): part of a statement's read set (v3.2.5 D6).</summary>
+    internal IEnumerable<object> ReadItems => _parts.SelectMany(p => p.Reads);
+
     /// <summary>Compiles <paramref name="tokens"/> against <paramref name="scope"/>.</summary>
     public static ReportMessage Compile(IReadOnlyList<string> tokens, HashSet<Variable> scope)
     {
@@ -150,6 +153,9 @@ public sealed class ReportMessage
     private abstract class Part
     {
         public abstract string Text();
+
+        /// <summary>The objects and compiled expressions the part reads.</summary>
+        public virtual IEnumerable<object> Reads => [];
     }
 
     private sealed class Concat : Part
@@ -165,6 +171,8 @@ public sealed class ReportMessage
     private sealed class ObjectValue(Variable v) : Part
     {
         public override string Text() => v.Value is string s ? s : v.Value?.ToString() ?? string.Empty;
+
+        public override IEnumerable<object> Reads => [v];
     }
 
     /// <summary><c>to_string(name)</c> or <c>to_string(name(hi downto|to lo))</c>.</summary>
@@ -225,6 +233,8 @@ public sealed class ReportMessage
         }
 
         public override string Text() => TryText() ?? string.Empty;
+
+        public override IEnumerable<object> Reads => [_object];
     }
 
     /// <summary><c>T'image(e)</c>, optionally indexed by <c>(n)</c>.</summary>
@@ -245,6 +255,8 @@ public sealed class ReportMessage
         {
             _type = type; _value = value; _error = error; _index = index; Consumed = consumed; IndexTokens = indexTokens;
         }
+
+        public override IEnumerable<object> Reads => _value is { } value ? [value] : [];
 
         public static Image? TryCompile(IReadOnlyList<string> tokens, int start, int to, HashSet<Variable> scope)
         {

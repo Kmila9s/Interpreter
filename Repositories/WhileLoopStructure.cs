@@ -50,7 +50,7 @@ namespace Interpreter.Repositories;
 /// <item><c>string</c> - "1" or "true" (case-insensitive) is true</item>
 /// </list>
 /// </remarks>
-public class WhileLoopStructure : ILoopStructure
+public class WhileLoopStructure : ISControl
 {
     /// <summary>The variables in scope during condition and loop body evaluation.</summary>
     private readonly HashSet<Variable> _variables;
@@ -105,16 +105,15 @@ public class WhileLoopStructure : ILoopStructure
         _streamer.Expect(KEYWORDS); // consume 'while'
 
         // Parse condition until 'loop'
-        var conditionBuilder = new StringBuilder();
-        while (_streamer.Current?.Value.ToLower() != "loop")
+        var (condition, closed) = StatementHeader.Read(_streamer, "loop");
+        if (!closed)
         {
-            if (_streamer.Current is null)
-                throw new ParserException("'loop' expected after the while condition", _streamer.Previous);
-            conditionBuilder.Append(_streamer.Current.Value + " ");
-            _streamer.MoveNext();
+            if (_streamer.Current is null || condition.Count == 0)
+                throw new ParserException("'loop' expected after the while condition", _streamer.Current ?? _streamer.Previous);
+            StatementHeader.ReportMissing(_streamer, "loop", "'while' condition");
         }
 
-        Condition = ExpressionCompiler.Compile(conditionBuilder.ToString().Trim(), _variables, _line);
+        Condition = ExpressionCompiler.Compile(string.Join(' ', condition.Select(t => t.Value)), _variables, _line);
 
         // Consume 'loop'
         if (_streamer.Current?.Value.ToLower() == "loop")

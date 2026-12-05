@@ -39,6 +39,12 @@ public class Architecture
     public string EntityName { get; private set; } = string.Empty;
     private readonly HashSet<Variable> _ports = new(), _generics = new();
     private HashSet<Variable> _signals = new();
+
+    /// <summary>
+    /// The objects declared in the entity's own declarative part (C16: <c>constant K : … ;</c> after
+    /// the port clause), visible to the architecture as its own declarations.
+    /// </summary>
+    public HashSet<Variable> EntityDeclarations { get; init; } = [];
     /// <summary>
     /// F-G-08 pass 5 (2026-07-22): pre-materialized union of
     /// <c>_ports ∪ _generics ∪ _signals</c>, populated at the start of
@@ -119,14 +125,6 @@ public class Architecture
     }
 
     /// <summary>
-    /// Returns all signals in this architecture: ports, generics, and internal signals.
-    /// </summary>
-    public HashSet<Variable> GetAllSignals()
-    {
-        return [.. _ports, .. _generics, .. _signals];
-    }
-
-    /// <summary>
     /// Synthesizes the architecture from raw data.
     /// </summary>
     /// <param name="RawArchitecture">The raw data of the architecture.</param>
@@ -163,12 +161,13 @@ public class Architecture
         _streamer.Expect(KEYWORDS);
         EntityName = _streamer.Current?.Value ?? string.Empty;
         _streamer.Expect(IDENTIFIERS);
-        _streamer.Expect(KEYWORDS);
+        ConsumeHeaderIs();
         progress.ReportPhase(0.3f, "Found architecture", ProcessingPhase.ParsingArchitecture, $"{Name} of {EntityName}");
         progress.ReportPhase(0.4f, "Parsing signals and types", ProcessingPhase.ParsingSignals);
-        VariableSyntetizer syntetizer = new(_streamer, [.._ports, .._generics], IsSignal: true, TypeRegistry: CustomTypes);
+        VariableSyntetizer syntetizer = new(_streamer, [.._ports, .._generics, .. EntityDeclarations], IsSignal: true, TypeRegistry: CustomTypes);
         syntetizer.Syntetize(cancellationToken);
         _signals = syntetizer.Variables;
+        _signals.UnionWith(EntityDeclarations);
         progress.ReportPhase(0.6f, $"Parsed {_signals.Count} signal(s)", ProcessingPhase.ParsingSignals);
         cancellationToken.ThrowIfCancellationRequested();
         if (syntetizer.ParsedTypes.Count > 0)
@@ -177,10 +176,26 @@ public class Architecture
             foreach (var typeDef in syntetizer.ParsedTypes.Types.Values)
                 CustomTypes.TryRegister(typeDef);
         }
-        _streamer.Expect(KEYWORDS); // begin
+        syntetizer.ConsumeBegin("architecture");
         progress.ReportPhase(0.8f, "Synthesizing behavior", ProcessingPhase.SynthesizingBehavior);
         SyntetizeBehaviour(cancellationToken);
         progress.ReportPhase(1f, $"Architecture complete ({Tasks.Count} tasks)", ProcessingPhase.ParsingArchitecture, Name);
+    }
+
+    /// <summary>
+    /// The <c>is</c> of <c>architecture a of e is</c>. Without it (GHDL: «'is' is expected instead
+    /// of …») the declarations or the <c>begin</c> follow directly; Kmila reads them (rule 26).
+    /// </summary>
+    private void ConsumeHeaderIs()
+    {
+        if (Repositories.EndClause.Is(_streamer.Current, "is")) { _streamer.MoveNext(); return; }
+        if (_streamer.Current is { Type: KEYWORDS } next)
+        {
+            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-IS", next,
+                $"'is' is expected instead of '{next.Value}'", $"reads architecture \"{Name}\" as if the 'is' were there");
+            return;
+        }
+        _streamer.Expect(KEYWORDS); // is
     }
 
     /// <summary>
@@ -211,15 +226,16 @@ public class Architecture
         _streamer.Expect(KEYWORDS); // of
         EntityName = _streamer.Current?.Value ?? string.Empty;
         _streamer.Expect(IDENTIFIERS);
-        _streamer.Expect(KEYWORDS); // is
+        ConsumeHeaderIs();
 
         progress.ReportPhase(0.3f, "Found architecture", ProcessingPhase.ParsingArchitecture, $"{Name} of {EntityName}");
 
         // Pass TypeRegistry to VariableSyntetizer for custom type parsing
         progress.ReportPhase(0.4f, "Parsing signals and types", ProcessingPhase.ParsingSignals);
-        VariableSyntetizer syntetizer = new(_streamer, [.._ports, .._generics], IsSignal: true, TypeRegistry: CustomTypes);
+        VariableSyntetizer syntetizer = new(_streamer, [.._ports, .._generics, .. EntityDeclarations], IsSignal: true, TypeRegistry: CustomTypes);
         syntetizer.Syntetize(cancellationToken);
         _signals = syntetizer.Variables;
+        _signals.UnionWith(EntityDeclarations);
 
         progress.ReportPhase(0.6f, $"Parsed {_signals.Count} signal(s)", ProcessingPhase.ParsingSignals);
 
@@ -243,7 +259,7 @@ public class Architecture
         }
 #endif
 
-        _streamer.Expect(KEYWORDS); // begin
+        syntetizer.ConsumeBegin("architecture");
         progress.ReportPhase(0.8f, "Synthesizing behavior", ProcessingPhase.SynthesizingBehavior);
         SyntetizeBehaviour(cancellationToken);
         progress.ReportPhase(1f, $"Architecture complete ({Tasks.Count} tasks)", ProcessingPhase.ParsingArchitecture, Name);
@@ -286,7 +302,7 @@ public class Architecture
                 throw new InvalidOperationException($"Architecture parsing exceeded {MAX_ITERATIONS} iterations - possible infinite loop");
             }
 
-            SyntetizeOneStatement(cancellationToken);
+            ReadConcurrentStatement(cancellationToken);
         }
     }
 
@@ -299,6 +315,20 @@ public class Architecture
     /// the shared backing set), which block-local signals are merged into so nested
     /// constructs see them.
     /// </summary>
+    /// <summary>
+    /// One concurrent statement; a statement with no possible meaning does nothing and the rest of
+    /// the architecture is read (rule 26, I5: <see cref="Repositories.BrokenStatement"/>).
+    /// </summary>
+    private void ReadConcurrentStatement(CancellationToken cancellationToken)
+    {
+        int start = _streamer.Position;
+        try { SyntetizeOneStatement(cancellationToken); }
+        catch (Exception e) when (e is ParserException or TokenStream.StreamerException)
+        {
+            Repositories.BrokenStatement.Skip(_streamer, start, e);
+        }
+    }
+
     private void SyntetizeOneStatement(CancellationToken cancellationToken)
     {
         // Scope for every sub-construct. Set by SyntetizeBehaviour before the loop;
@@ -315,6 +345,7 @@ public class Architecture
                 if (_streamer.Current?.Value == ":")
                 {
                     _streamer.MoveNext(); // consume ':'
+                    ConcurrentStatements.SkipPostponedOfAssignment(_streamer);   // `lbl : postponed y <= d;` reads as `lbl : y <= d;` (C1)
                     // Now check what follows the label
                     if (_streamer.Current?.Type == KEYWORDS)
                     {
@@ -352,8 +383,9 @@ public class Architecture
                                 // input port, type/width mismatch) must surface; only a
                                 // synthesis-complexity failure is blackboxed.
                                 catch (ParserException) { throw; }
-                                catch
+                                catch (Exception e) when (e is not OperationCanceledException)
                                 {
+                                    LeftOut("the generate", label, e);
                                     SkipGenerateBody(label);
                                 }
                                 return;
@@ -368,8 +400,9 @@ public class Architecture
                                 // A genuine validation rejection must surface; only a
                                 // synthesis-complexity failure is blackboxed.
                                 catch (ParserException) { throw; }
-                                catch
+                                catch (Exception e) when (e is not OperationCanceledException)
                                 {
+                                    LeftOut("the generate", label, e);
                                     SkipGenerateBody(label);
                                 }
                                 return;
@@ -377,6 +410,9 @@ public class Architecture
                                 // Case generate (VHDL-2008, G80): the simulator elaborates it to the
                                 // chosen alternative (GenerateUnroller); this analysis pass has no
                                 // model for it, so it is blackboxed like a failing for/if generate.
+                                SkipDiagnosticLog.Instance.AddInfo("VHD-CASE-GENERATE", label,
+                                    $"case-generate \"{label}\" is elaborated by the simulator (it runs the chosen alternative); this view of the architecture (synthesis, flow) leaves it out",
+                                    _streamer.Previous?.SourceLine ?? 0);
                                 while (_streamer.Current != null && !_streamer.Current.Value.Equals("generate", StringComparison.OrdinalIgnoreCase))
                                     _streamer.MoveNext();
                                 _streamer.MoveNext(); // the header's 'generate'
@@ -402,9 +438,10 @@ public class Architecture
                                         Instances.Add(entityInstance);
                                     }
                                 }
-                                catch
+                                catch (Exception e) when (e is not OperationCanceledException)
                                 {
-                                    SkipToSemicolon();
+                                    LeftOut("the instance", label, e);
+                                    _streamer.SkipPastSemicolon();
                                 }
                                 return;
                             default:
@@ -440,9 +477,10 @@ public class Architecture
                                 Instances.Add(instance);
                             }
                         }
-                        catch
+                        catch (Exception e) when (e is not OperationCanceledException)
                         {
-                            SkipToSemicolon();
+                            LeftOut("the instance", label, e);
+                            _streamer.SkipPastSemicolon();
                         }
                         return;
                     }
@@ -457,6 +495,7 @@ public class Architecture
             if (_streamer.Current?.Type == KEYWORDS)
             {
                 // FOR COMPLEX BEHAVIOURS
+                if (ConcurrentStatements.SkipPostponedOfAssignment(_streamer)) { SyntetizeOneStatement(cancellationToken); return; }
                 switch (_streamer.Current.Value.ToLower())
                 {
                     case "process":
@@ -557,7 +596,7 @@ public class Architecture
                 cancellationToken.ThrowIfCancellationRequested();
                 if (++iterations > MAX_ITERATIONS)
                     throw new InvalidOperationException($"Block '{label}' parsing exceeded {MAX_ITERATIONS} iterations - possible infinite loop");
-                SyntetizeOneStatement(cancellationToken);
+                ReadConcurrentStatement(cancellationToken);
             }
 
             _blockStack.Pop();
@@ -570,11 +609,25 @@ public class Architecture
             if (pushed) _blockStack.Pop();
             throw;
         }
-        catch
+        catch (Exception e)
         {
             if (pushed) _blockStack.Pop();
+            LeftOut("the block", label, e);
             SkipBlockBody(label);
         }
+    }
+
+    /// <summary>
+    /// Regla 25 (v3.2.5 I6): a construct this view of the architecture could not read is left out
+    /// with a warning that says which one, where and why — never silently. (GHDL may accept it: a
+    /// limitation of Kmila, not an error of the design.)
+    /// </summary>
+    private void LeftOut(string what, string label, Exception e)
+    {
+        int line = e is ISourcePosition { Line: > 0 } at ? at.Line : _streamer.Current?.SourceLine ?? 0;
+        string reason = e is ParserException { Reason.Length: > 0 } p ? p.Reason : e.Message;
+        SkipDiagnosticLog.Instance.AddWarning("VHD-LEFT-OUT", label,
+            $"Kmila could not read {what} \"{label}\" ({reason}); it is left out of this design", line);
     }
 
     /// <summary>
@@ -870,9 +923,6 @@ public class Architecture
         return instance;
     }
 
-    /// <summary>
-    /// Parses a generic map: ( GenericName => Value, ... )
-    /// </summary>
     /// <summary>The associations between the <c>(</c> at <paramref name="open"/> and the stream's position (after the closing <c>)</c>), as written.</summary>
     private List<string> AssociationsFrom(int open)
     {
@@ -880,168 +930,26 @@ public class Architecture
         return [.. VhdlText.TopLevelSplit(inner, ",").Select(a => a.Trim()).Where(a => a.Length > 0)];
     }
 
-    private void ParseGenericMap(ComponentInstance instance)
+    /// <summary>A <c>generic map</c>'s associations, as written (<see cref="ComponentInstance.GenericAssociations"/>).</summary>
+    private void ParseGenericMap(ComponentInstance instance) => ReadAssociationList(instance.GenericAssociations);
+
+    /// <summary>A <c>port map</c>'s associations, as written (<see cref="ComponentInstance.PortAssociations"/>).</summary>
+    private void ParsePortMap(ComponentInstance instance) => ReadAssociationList(instance.PortAssociations);
+
+    /// <summary>
+    /// Reads the parenthesized association list at the stream's position (nested parentheses
+    /// included) into <paramref name="into"/> and leaves the stream after its closing <c>)</c>;
+    /// nothing when the stream is not at <c>(</c>.
+    /// </summary>
+    private void ReadAssociationList(List<string> into)
     {
         if (_streamer.Current?.Value != "(")
             return;
         int open = _streamer.Position;
-        try { ParseGenericMapCore(instance); }
-        finally { instance.GenericAssociations.AddRange(AssociationsFrom(open)); }
-    }
-
-    private void ParseGenericMapCore(ComponentInstance instance)
-    {
-
-        _streamer.MoveNext(); // consume '('
-
-        int parenDepth = 1;
-        string currentGeneric = string.Empty;
-        string currentValue = string.Empty;
-        bool afterArrow = false;
-
-        while (_streamer.Current != null && parenDepth > 0)
-        {
-            string val = _streamer.Current.Value;
-
-            if (val == "(")
-            {
-                parenDepth++;
-                if (afterArrow)
-                    currentValue += val + " ";
-            }
-            else if (val == ")")
-            {
-                parenDepth--;
-                if (parenDepth > 0 && afterArrow)
-                    currentValue += val + " ";
-                else if (parenDepth == 0)
-                {
-                    // End of generic map - save current mapping
-                    if (!string.IsNullOrEmpty(currentGeneric))
-                    {
-                        instance.GenericMap[currentGeneric.Trim()] = currentValue.Trim();
-                    }
-                }
-            }
-            else if (val == "=>")
-            {
-                afterArrow = true;
-            }
-            else if (val == "," && parenDepth == 1)
-            {
-                // Save current mapping and start new one
-                if (!string.IsNullOrEmpty(currentGeneric))
-                {
-                    instance.GenericMap[currentGeneric.Trim()] = currentValue.Trim();
-                }
-                currentGeneric = string.Empty;
-                currentValue = string.Empty;
-                afterArrow = false;
-            }
-            else
-            {
-                if (afterArrow)
-                    currentValue += val + " ";
-                else
-                    currentGeneric += val + " ";
-            }
-
-            _streamer.MoveNext();
-        }
-    }
-
-    /// <summary>
-    /// Parses a port map: ( PortName => SignalName, ... )
-    /// </summary>
-    private void ParsePortMap(ComponentInstance instance)
-    {
-        if (_streamer.Current?.Value != "(")
-            return;
-        int open = _streamer.Position;
-        try { ParsePortMapCore(instance); }
-        finally { instance.PortAssociations.AddRange(AssociationsFrom(open)); }
-    }
-
-    private void ParsePortMapCore(ComponentInstance instance)
-    {
-
-        _streamer.MoveNext(); // consume '('
-
-        int parenDepth = 1;
-        string currentPort = string.Empty;
-        string currentSignal = string.Empty;
-        bool afterArrow = false;
-
-        while (_streamer.Current != null && parenDepth > 0)
-        {
-            string val = _streamer.Current.Value;
-
-            if (val == "(")
-            {
-                parenDepth++;
-                if (afterArrow)
-                    currentSignal += val + " ";
-            }
-            else if (val == ")")
-            {
-                parenDepth--;
-                if (parenDepth > 0 && afterArrow)
-                    currentSignal += val + " ";
-                else if (parenDepth == 0)
-                {
-                    // End of port map - save current mapping
-                    if (!string.IsNullOrEmpty(currentPort))
-                    {
-                        instance.PortMap[currentPort.Trim()] = currentSignal.Trim();
-                    }
-                }
-            }
-            else if (val == "=>")
-            {
-                afterArrow = true;
-            }
-            else if (val == "," && parenDepth == 1)
-            {
-                // Save current mapping and start new one
-                if (!string.IsNullOrEmpty(currentPort))
-                {
-                    instance.PortMap[currentPort.Trim()] = currentSignal.Trim();
-                }
-                currentPort = string.Empty;
-                currentSignal = string.Empty;
-                afterArrow = false;
-            }
-            else
-            {
-                if (afterArrow)
-                    currentSignal += val + " ";
-                else
-                    currentPort += val + " ";
-            }
-
-            _streamer.MoveNext();
-        }
-    }
-
-    /// <summary>
-    /// Skips tokens until semicolon is found.
-    /// </summary>
-    private void SkipToSemicolon()
-    {
-        int parenDepth = 0;
-        while (_streamer.Current != null)
-        {
-            if (_streamer.Current.Value == "(")
-                parenDepth++;
-            else if (_streamer.Current.Value == ")")
-                parenDepth--;
-            else if (_streamer.Current.Value == ";" && parenDepth == 0)
-            {
-                _streamer.MoveNext(); // consume ';'
-                break;
-            }
-            _streamer.MoveNext();
-        }
+        _streamer.MoveNext();
+        for (int depth = 1; _streamer.Current != null && depth > 0; _streamer.MoveNext())
+            depth += _streamer.Current.Value switch { "(" => 1, ")" => -1, _ => 0 };
+        into.AddRange(AssociationsFrom(open));
     }
 
     /// <summary>

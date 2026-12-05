@@ -20,7 +20,7 @@ public static class ConcurrentStatements
     {
         var assert = new AssertStatement(scope, stream);
         assert.Syntetize();
-        return Process.Implicit(scope, assert, [assert.ConditionString], label);
+        return Process.Implicit(scope, assert, assert.Condition is { } condition ? [condition] : [], label);
     }
 
     /// <summary>
@@ -33,13 +33,13 @@ public static class ConcurrentStatements
         {
             var call = new ProcedureCallStatement(scope, stream);
             call.Syntetize();
-            return Process.Implicit(scope, call, call.Arguments, label);
+            return Process.Implicit(scope, call, call.InputReads ?? [], label);
         }
         var st = SimpleStatement.Read(stream, StatementRegion.Concurrent);
         if (!st.IsCall)
             throw new ParserException($"procedure call expected after label '{label}'", st.First);
-        return Process.Implicit(scope, StandardProcedures.Resolve(st, scope),
-            st.CallArguments().Select(a => string.Join(' ', a.Select(t => t.Value))), label);
+        var standard = StandardProcedures.Resolve(st, scope);
+        return Process.Implicit(scope, standard, standard is TextioCall textio ? textio.ReadItems : [], label);
     }
 
     /// <summary>
@@ -47,6 +47,21 @@ public static class ConcurrentStatements
     /// procedure call: a name, an optional argument list, then <c>;</c>.
     /// </summary>
     public static bool IsProcedureCall(TokenStream stream) => SimpleStatement.PeekAfterTarget(stream)?.Value == ";";
+
+    /// <summary>
+    /// C1 (v3.2.5 I7): <c>postponed</c> before a concurrent assignment or procedure call (legal VHDL).
+    /// Kmila runs postponed statements as ordinary ones, as it already runs postponed processes:
+    /// the word is consumed and the statement is read as usual. False (nothing consumed) for
+    /// <c>postponed process</c>/<c>assert</c> and anything that is not <c>postponed</c>.
+    /// </summary>
+    public static bool SkipPostponedOfAssignment(TokenStream stream)
+    {
+        if (!EndClause.Is(stream.Current, "postponed")) return false;
+        var next = stream.Peek();
+        if (next is null || EndClause.Is(next, "process") || EndClause.Is(next, "assert")) return false;
+        stream.MoveNext();
+        return true;
+    }
 
     /// <summary>
     /// <c>[postponed] process …</c> or a concurrent <c>[postponed] assert …;</c>
@@ -77,6 +92,6 @@ public static class ConcurrentStatements
         if (operation.Contains("when", StringComparison.OrdinalIgnoreCase)
             && ConditionalAssignment.TryParse(operation, scope, line) is { } conditional)
             return conditional;
-        return new Operation(operation, scope, sourceLine: line, isAssignmentStatement: true);
+        return new Operation(operation, scope, sourceLine: line, validate: true);
     }
 }

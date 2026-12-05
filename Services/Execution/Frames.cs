@@ -33,6 +33,9 @@ internal sealed class LoopFrame : Frame
     /// <summary>A <c>for</c> loop's current value and last value.</summary>
     public long Current, Last;
 
+    /// <summary>A <c>for</c> loop's direction, fixed on entry (a range each call gives has its object's).</summary>
+    public bool Ascending = true;
+
     /// <summary>Iterations since the process last suspended (a runaway loop guard).</summary>
     public int Spins;
 
