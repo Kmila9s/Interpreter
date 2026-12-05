@@ -34,6 +34,7 @@ public sealed partial class TimeExpr
         // `10ns` (no space) reads as `10 ns`: GHDL rejects the glued form, the meaning is clear (rule 26).
         string spaced = GluedUnit().Replace(text, "$1 $2");
         try { return new TimeExpr(ExpressionCompiler.Compile(spaced, scope ?? [], line)); }
+        // Not a compilable expression: null is the contract; every caller reports it with the delay text and line (WaitForStatement, Waveform).
         catch (ParserException) { return null; }
     }
 
@@ -54,6 +55,7 @@ public sealed partial class TimeExpr
         fs = 0;
         Variable result;
         try { result = _expr.EvaluateResult(); }
+        // Cannot be evaluated now (e.g. an object without a value yet): false is the contract; the callers raise the error with the delay text and line.
         catch (SimulationRuntimeException) { return false; }
         if (!PhysicalTime.IsTime(result)) return false;
         switch (result.Value)

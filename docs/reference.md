@@ -204,8 +204,12 @@ IR Namespace (Interpreter.Ir) - the language-neutral design the engine runs (Fas
 ├── IrExpr                  - A compiled expression: postfix operands/operators bound once,
 │                             evaluated against current values (v3.2.2); the single evaluator
 ├── IrPath                  - A part of a port (v(3), v(7 downto 4), p.lo) resolved once (v3.2.3)
-├── SignalStore             - Internal, per design: IrSignal ↔ the cell holding its value (by
-│                             reference; replaced IrBinding in v3.2.3); Write, SignalOf, ResolvePort
+├── DesignCells             - Owner of a design's runnable objects: IrSignal.Index, slot of each
+│                             object (v3.2.5); SignalOf, ResolvePort
+├── SignalStore             - Per run (v3.2.5): one cell per object index, created by
+│                             DeltaCycleEngine.Initialize(design, RunSeed); Read/Write as IrValue
+├── EvalContext             - Per run: store + strict rule, ambient only inside the engine's
+│                             synchronous segments (replaced RunRules in v3.2.5)
 ├── Statements/             - IrStatement and its kinds, each runs itself on the executor (v3.2.3):
 │                             IrAssign, IrIf/IrBranch, IrCase, IrLoop, IrLoopControl, IrWait,
 │                             IrReturn, IrCall, IrAction (report/assert/null/textio/end)
@@ -1440,6 +1444,37 @@ while (_streamer.Current != null)
 ---
 
 ## 10. Changelog
+
+### Version 3.2.5 (2026-12-05) — packed values, per-run store, permissive execution, IEEE 2008 verbatim
+
+Bench VCDs unchanged (hashes identical to `2026-11-24-v320`, per-delta history identical).
+
+*   **`IrValue`:** a neutral immutable value with a packed `LogicVector` (0/1/X/Z
+    planes, 9-value table). Operators and standard functions evaluate on `IrValue`
+    (golden tables, 113 787 results); scheduler, drivers, history, VCD, attributes
+    and the engine edges (`Read`, `Deposit(IrSignal, IrValue, IrPath?)`) hold `IrValue`.
+*   **Per-run store:** `SignalStore` has one cell per object index (`DesignCells`,
+    `IrSignal.Index`) and is created by `DeltaCycleEngine.Initialize(design, RunSeed)`;
+    `Variable` no longer holds cells (`BindCell`/`BoundCell` removed; `Ir.Slots` is the
+    single resolver). Running a compiled design again starts from its declared values.
+    `EvalContext` replaces `RunRules`.
+*   **Subprograms:** one body per subprogram, compiled once; the activation applies the
+    actual's range to each unconstrained formal and restores it afterwards; per-thread
+    current activation instead of global slot binding. **G141:** a literal/aggregate
+    passed to an unconstrained formal is `(0 to n-1)`, as in GHDL.
+*   **Sensitivity from the IR:** concurrent assignments, concurrent `assert`, calls
+    without `wait` and `process (all)` read their sensitivity from the compiled pieces
+    (`IrStatement.ReadItems`, `IrReads`); `ImplicitSensitivity` and its regexes are gone.
+    `IrAssign` keeps each branch compiled; `IrCase` memoizes the chosen branch.
+*   **Permissive execution (rule 26):** code with a clear intent runs and warns that GHDL
+    rejects it; broken text yields `'U'` with a warning; strict mode reports errors.
+*   **IEEE 2008 verbatim:** `math_real`, `math_complex`, `fixed_float_types`, `fixed_pkg`,
+    `float_pkg`, `numeric_std_unsigned`, `numeric_bit(_unsigned)`, `std_logic_textio`;
+    generic packages, negative index ranges, user operators, `real` (VCD `real 64`),
+    `TimeExpr` folded into `IrExpr`.
+*   **Synthesis:** `CONCAT` cell, k-LUT mapping (`LutMapper`, checked against yosys in CI).
+*   Gaps fixed: G104, G110, G119, G120-out, G121, G124, G125b/c, G126–G134, G137, G138,
+    G141, G143. Open: G139, G140, G142.
 
 ### Version 3.2.4 (2026-11-30) — synthesis, resources and flow over a descriptive IR; clear errors
 
