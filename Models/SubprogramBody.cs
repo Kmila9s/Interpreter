@@ -12,7 +12,7 @@ namespace Interpreter.Models;
 /// (v3.2.2) against <i>slots</i>: one object per formal, per local and per <c>for</c>
 /// parameter of the body. The compiled statements read and write the slots; each call runs
 /// with its own <see cref="Activation"/>, whose cells the slots forward to
-/// (<see cref="Variable.BindCell"/>) — so a call never re-parses text, recursion has a frame
+/// (<see cref="Variable.SlotOwner"/>) — so a call never re-parses text, recursion has a frame
 /// per level, and two processes inside the same procedure keep their own values.
 /// </summary>
 public sealed class SubprogramBody

@@ -17,14 +17,20 @@ internal sealed class DesignCells
     // The port cells, as the scope a port path resolves in (VHDL: by name, case-insensitive).
     private readonly HashSet<Variable> _portScope;
 
-    internal DesignCells(IReadOnlyDictionary<IrSignal, Variable> cells, IEnumerable<IrSignal> ports, IEnumerable<IrSignal> objects)
+    internal DesignCells(IReadOnlyDictionary<IrSignal, Variable> cells, IEnumerable<IrSignal> ports, IEnumerable<IrSignal> objects, bool runnable = true)
     {
         _signals = [.. cells.Keys];
         _cells = [.. _signals.Select(s => cells[s])];
         for (int i = 0; i < _signals.Length; i++) _signals[i].Index = i;
+        // A design that runs owns its objects: while a run executes, their values are in its store (v3.2.5 D9).
+        if (runnable)
+            for (int i = 0; i < _cells.Length; i++) (_cells[i].SlotOwner, _cells[i].SlotIndex) = (this, i);
         _portScope = [.. ports.Select(Cell)];
         Objects = [.. objects];
     }
+
+    /// <summary>The number of objects (the store's size).</summary>
+    public int Count => _cells.Length;
 
     /// <summary>The ports and body objects (<see cref="IrDesign.Objects"/>), in order: what a run registers, settles and traces.</summary>
     public IReadOnlyList<IrSignal> Objects { get; }

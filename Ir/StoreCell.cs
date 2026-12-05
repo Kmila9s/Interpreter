@@ -46,5 +46,5 @@ internal sealed class StoreCell(object value, IrTypeKind kind, IReadOnlyList<str
 
     /// <summary>The packed value of <paramref name="v"/>: its run cell's, or its own value read with its type.</summary>
     public static IrValue PackedOf(Variable v) =>
-        v.Cell.BoundCell is StoreCell cell ? cell.Packed : IrValues.Of(v.Cell.Value, Vhdl.VhdlTypes.KindOf(v.Cell), v.Cell.EnumLiterals);
+        v.Cell.ValueCell is StoreCell cell ? cell.Packed : IrValues.Of(v.Cell.Value, Vhdl.VhdlTypes.KindOf(v.Cell), v.Cell.EnumLiterals);
 }

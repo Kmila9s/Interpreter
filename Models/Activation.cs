@@ -28,10 +28,8 @@ public sealed class Activation
     /// <summary>The activation current on this thread (the executor saves and restores it around a run).</summary>
     internal static Activation? Current { get => t_current; set => t_current = value; }
 
-    static Activation() => Variable.SlotResolver = Resolve;
-
-    // A slot's cell: in the innermost activation of its body, from the current one outward.
-    private static IValueCell? Resolve(Variable slot)
+    /// <summary>A slot's cell: in the innermost activation of its body, from the current one outward (null outside any).</summary>
+    internal static IValueCell? ResolveSlot(Variable slot)
     {
         for (var a = t_current; a is not null; a = a._outer)
             if (ReferenceEquals(a.Body, slot.SlotOwner)) return a._cells[slot.SlotIndex];

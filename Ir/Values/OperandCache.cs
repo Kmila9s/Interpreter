@@ -20,7 +20,7 @@ internal sealed class OperandCache(Signedness? arith = null)
     {
         // An object of the run's store: its cell keeps the packed value, shared by every expression
         // that reads it (converted once per change, not once per expression; v3.2.5 D4).
-        if (v.Cell.BoundCell is StoreCell cell)
+        if (v.Cell.ValueCell is StoreCell cell)
         {
             object held = cell.Value;
             var shape = _form;

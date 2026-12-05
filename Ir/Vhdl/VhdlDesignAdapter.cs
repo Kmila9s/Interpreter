@@ -58,7 +58,7 @@ public static class VhdlDesignAdapter
             Name = name,
             Ports = portList,
             Generics = [.. generics.Where(g => g is not null).Select(g => Lower(g, IrObjectKind.Generic))],
-            Cells = new DesignCells(cells, portList, portList),
+            Cells = new DesignCells(cells, portList, portList, runnable: false),
             Scope = scope,
             HasBody = false,
         };
@@ -87,7 +87,7 @@ public static class VhdlDesignAdapter
                 Ports = ports,
                 Generics = generics,
                 LineMap = lineMap,
-                Cells = new DesignCells(cells, ports, ports),
+                Cells = new DesignCells(cells, ports, ports, runnable: false),
                 Scope = scope,
                 HasBody = false,
             };
