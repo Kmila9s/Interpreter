@@ -18,6 +18,19 @@ internal sealed class OperandCache(Signedness? arith = null)
     /// <summary>The value and form of <paramref name="v"/> now.</summary>
     public (IrValue Value, OperandForm Form) Read(Variable v)
     {
+        // An object of the run's store: its cell keeps the packed value, shared by every expression
+        // that reads it (converted once per change, not once per expression; v3.2.5 D4).
+        if (v.Cell.BoundCell is StoreCell cell)
+        {
+            object held = cell.Value;
+            var shape = _form;
+            if (shape is null || shape.Type != v.Type || shape.Size != v.Size || !ReferenceEquals(shape.TypeMark, v.TypeMark)
+                || shape.IsStub != v.IsStub || !ReferenceEquals(shape.EnumLiterals, v.EnumLiterals) || shape.Boxed != BoxedShapes.Of(held)
+                || !ReferenceEquals(shape.Name, v.Name))
+                _form = shape = arith is { } a ? OperandForm.Of(v, a) : OperandForm.Of(v);
+            // The cell packs with the object's type; the form's kind is the same rule (VhdlTypes.KindOf).
+            return (shape.Kind == cell.Kind ? cell.Packed : IrValues.Of(held, shape.Kind, v.EnumLiterals), shape);
+        }
         object value = v.Value;
         var form = _form;
         if (form is null || form.Type != v.Type || form.Size != v.Size || !ReferenceEquals(form.TypeMark, v.TypeMark)

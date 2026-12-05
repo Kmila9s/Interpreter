@@ -94,7 +94,6 @@ public class SimulationRunner : IDisposable
             throw new InvalidOperationException("Simulation is already running.");
 
         _isRunning = true;
-        RunRules.Strict = config.Strict;
         Error = null;
         Failure = null;
         _isPaused = false;
@@ -119,7 +118,7 @@ public class SimulationRunner : IDisposable
 
             // Register signals before applying clock initial states / time-0 stimuli, so
             // the U→initial transition is seen (rising_edge(clk) at time 0, bug #15).
-            _engine = new DeltaCycleEngine();
+            _engine = new DeltaCycleEngine { Strict = config.Strict };
             _engine.Initialize(design, RunSeed.Of(config));
 
             // The runner's cancel also breaks a long delta-cycle loop inside the engine.

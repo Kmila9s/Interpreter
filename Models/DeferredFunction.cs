@@ -145,9 +145,10 @@ public class DeferredFunction
             case int n:
                 return Services.StandardFunctions.IntLiteral(n);
             // A name not in scope when the call was built may be declared by now (the set is the
-            // scope's): EvaluateFunction looks it up on every call, so this does too.
+            // scope's): it is looked up until found, then kept (v3.2.5 D4: no lookup per call).
             case string s when s.Length > 0 && char.IsLetter(s[0]) && Variables.TryGetValue(new Variable { Name = s }, out var named):
             {
+                _arguments[i] = named;
                 var (value, f) = (_argReads[i] ??= new Ir.Values.OperandCache()).Read(named);
                 return new(value, f, named, null, false);
             }

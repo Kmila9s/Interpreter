@@ -43,6 +43,17 @@ public class DeltaCycleEngine : IDisposable
 
     /// <summary>The objects that hold the design's values (its ports and body objects are the run's signals).</summary>
     private SignalStore _store = null!;
+    // The run's evaluation context (store, scheduler, rules): ambient while a synchronous segment runs (D4).
+    private Ir.Values.EvalContext? _context;
+
+    /// <summary>
+    /// True for a strict run (rule 26): the run stops where GHDL stops (a width mismatch is GHDL's
+    /// «bound check failure»); false runs permissively. Set before <see cref="Initialize"/>.
+    /// </summary>
+    public bool Strict { get; set; }
+
+    // The run's context while the engine executes or writes (a segment without awaits; no-op before Initialize).
+    private Ir.Values.EvalContext.Scope EnterRun() => _context?.Enter() ?? default;
 
     /// <summary>The signals written from outside the design at the current instant (<see cref="Deposit"/>) that changed.</summary>
     private readonly HashSet<IrSignal> _deposited = new();
@@ -381,6 +392,7 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     public void Deposit(IrSignal signal, IrValue value, IrPath? part = null)
     {
+        using var run = EnterRun();
         var cell = _store.Cell(signal);
         var oldBoxed = cell.Value;
         var old = _store.Read(signal);
@@ -412,6 +424,7 @@ public class DeltaCycleEngine : IDisposable
             throw new InvalidOperationException(
                 $"design '{design.Name}' has no architecture: nothing to simulate (add an architecture, or simulate a unit that has one)");
         _store = InitialValueSeeder.Seed(design, seed ?? RunSeed.Declared);
+        _context = new Ir.Values.EvalContext(_store, _signalScheduler, Strict);
         SignalAttributeHandler.Instance.Attach(_store);
 
         // F-G-08 (2026-07-15): opt-out of history recording via env var to
@@ -507,39 +520,7 @@ public class DeltaCycleEngine : IDisposable
         if (EndRequest is not null) return;
 
         await PauseGateAsync();
-        _currentDelta = 0;
-        SignalAttributeHandler.Instance.EnterTime(_nowFs);
-
-        // Transactions maturing at this time update their signals before any
-        // process resumes (LRM §14.7.5.3): a process woken now reads them. The
-        // changes count as this time's external events below, with the deposits.
-        var changedSignals = new HashSet<IrSignal>(_deposited);
-        _deposited.Clear();
-        if (_nowFs > 0 && _signalScheduler.HasPendingUpdates)
-        {
-            changedSignals.UnionWith(CommitDelta());
-            _currentDelta++;
-        }
-
-        // F-G-13 MVP (2026-07-18): run the wait-driven processes due now. Their
-        // signal writes enter SignalScheduler and propagate through the delta
-        // cycles below just like any other write.
-        DrainReadyProcessWakes();
-        if (EndRequest is not null) return;
-
-        if (_nowFs == 0 && _currentDelta == 0)
-        {
-            // Time 0: every sensitivity-driven unit runs once, so initial values propagate.
-            _runAll = true;
-        }
-        else if (changedSignals.Count > 0)
-        {
-            // External (clock, stimulus) and matured changes wake the units sensitive to
-            // them; a process blocked in `wait on`/`wait until` on an input also wakes.
-            Wake(changedSignals);
-            if (WakeConditionBlockedProcesses(changedSignals)) DrainReadyProcessWakes();
-            if (EndRequest is not null) return;
-        }
+        if (!RunInstantStart()) return;
 
         // Run delta cycles until stable
         bool hasMoreWork;
@@ -585,6 +566,51 @@ public class DeltaCycleEngine : IDisposable
         SignalAttributeHandler.Instance.ClearEventsAtInstantEnd();
     }
 
+    /// <summary>
+    /// The start of an instant, before its delta cycles: matured transactions and deposits, the
+    /// wait-driven processes due now, and the units the external changes wake. False when the
+    /// design ended the simulation. Runs with the run's context (no awaits inside).
+    /// </summary>
+    private bool RunInstantStart()
+    {
+        using var run = EnterRun();
+        _currentDelta = 0;
+        SignalAttributeHandler.Instance.EnterTime(_nowFs);
+
+        // Transactions maturing at this time update their signals before any
+        // process resumes (LRM §14.7.5.3): a process woken now reads them. The
+        // changes count as this time's external events below, with the deposits.
+        var changedSignals = new HashSet<IrSignal>(_deposited);
+        _deposited.Clear();
+        if (_nowFs > 0 && _signalScheduler.HasPendingUpdates)
+        {
+            changedSignals.UnionWith(CommitDelta());
+            _currentDelta++;
+        }
+
+        // F-G-13 MVP (2026-07-18): run the wait-driven processes due now. Their
+        // signal writes enter SignalScheduler and propagate through the delta
+        // cycles below just like any other write.
+        DrainReadyProcessWakes();
+        if (EndRequest is not null) return false;
+
+        if (_nowFs == 0 && _currentDelta == 0)
+        {
+            // Time 0: every sensitivity-driven unit runs once, so initial values propagate.
+            _runAll = true;
+        }
+        else if (changedSignals.Count > 0)
+        {
+            // External (clock, stimulus) and matured changes wake the units sensitive to
+            // them; a process blocked in `wait on`/`wait until` on an input also wakes.
+            Wake(changedSignals);
+            if (WakeConditionBlockedProcesses(changedSignals)) DrainReadyProcessWakes();
+            if (EndRequest is not null) return false;
+        }
+
+        return true;
+    }
+
     /// <summary>Marks the sensitivity-driven units an event on <paramref name="changedSignals"/> wakes.</summary>
     private void Wake(IReadOnlyCollection<IrSignal> changedSignals)
     {
@@ -623,6 +649,7 @@ public class DeltaCycleEngine : IDisposable
         // A pause (a breakpoint hit in the previous delta's frame, or the user) holds the
         // run here, between deltas: the instant's remaining deltas run after Resume.
         await PauseGateAsync();
+        using var run = EnterRun();
 
         // The sensitivity-driven units an event woke (every one at time 0, and the
         // ones that read 'stable/now on every delta), in declaration order.

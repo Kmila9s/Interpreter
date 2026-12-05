@@ -23,6 +23,9 @@ internal sealed class StoreCell(object value, IrTypeKind kind, IReadOnlyList<str
         set { _value = value; _packedValid = false; }
     }
 
+    /// <summary>The type the value packs with.</summary>
+    public IrTypeKind Kind => kind;
+
     /// <summary>The value as an <see cref="IrValue"/> (the same text as <see cref="Value"/>).</summary>
     public IrValue Packed
     {

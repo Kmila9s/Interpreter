@@ -261,7 +261,7 @@ public partial class Operator
         {
             // GHDL stops the simulation (an assertion of STD_LOGIC_1164); the strict run does too.
             // Otherwise the shorter operand is extended with '0' on the left (rule 26, I4j).
-            if (RunRules.Strict)
+            if (Ir.Values.EvalContext.StrictRun)
                 throw new SimulationRuntimeException(
                     $"arguments of overloaded '{OperatorName}' operator are not of the same length: '{lf.Name}' has {size1} bits, '{rf.Name}' has {size2} bits");
             int width = Math.Max(size1, size2);

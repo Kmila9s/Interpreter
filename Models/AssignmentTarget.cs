@@ -152,13 +152,13 @@ public sealed partial class AssignmentTarget
             && value is string bits && bits.Length != b.Size && bits.Length > 0 && StdLogic.IsVector(bits))
         {
             string ghdl = $"bound check failure: \"{b.Name}\" is {b.Size} bits wide, assigned a {bits.Length}-bit value \"{bits}\"";
-            if (Services.RunRules.Strict) throw new SimulationRuntimeException(ghdl);
+            if (Ir.Values.EvalContext.StrictRun) throw new SimulationRuntimeException(ghdl);
             string fitted = VectorIndexing.Fit(bits, b.Size);
             WidthNotice(ghdl, fitted);
             return fitted;
         }
         // Rule 26: a vector into a std_logic/bit object keeps its rightmost (least significant) bit.
-        if (!Services.RunRules.Strict && b.Type is Constants.DATATYPES.STD_LOGIC or Constants.DATATYPES.BIT
+        if (!Ir.Values.EvalContext.StrictRun && b.Type is Constants.DATATYPES.STD_LOGIC or Constants.DATATYPES.BIT
             && b.Size <= 1 && b.Layout is null && b.ElementSize == 0 && b.ArrayLength == 0
             && value is string several && several.Length > 1 && StdLogic.IsVector(several))
             return several[^1..];
