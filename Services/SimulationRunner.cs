@@ -81,7 +81,7 @@ public class SimulationRunner : IDisposable
         var at = new SimTime(endFs ?? durationFs, 0);
         foreach (var signal in design.Objects)
         {
-            if (endFs is null) engine.History.RecordChange(signal, at, engine.Read(signal)!);
+            if (endFs is null) engine.History.RecordChange(signal, at, engine.Read(signal));
             else if (engine.History.LastValue(signal) is { } last) engine.History.RecordChange(signal, at, last);
         }
         return engine.EndRequest?.FailureMessage?.Format(designFile);

@@ -38,6 +38,9 @@ internal sealed class SignalStore
     /// <inheritdoc cref="DesignCells.Cell"/>
     public Variable Cell(IrSignal signal) => _cells.Cell(signal);
 
+    /// <summary>The value <paramref name="signal"/> holds now.</summary>
+    public IrValue Read(IrSignal signal) => StoreCell.PackedOf(Cell(signal));
+
     /// <inheritdoc cref="DesignCells.SignalOf"/>
     public IrSignal? SignalOf(Variable cell) => _cells.SignalOf(cell);
 

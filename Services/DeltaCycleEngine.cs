@@ -369,7 +369,7 @@ public class DeltaCycleEngine : IDisposable
     public int CurrentDelta => _currentDelta;
 
     /// <summary>The current value of <paramref name="signal"/>.</summary>
-    public object? Read(IrSignal signal) => _store.Cell(signal).Value;
+    public IrValue Read(IrSignal signal) => _store.Read(signal);
 
     /// <summary>
     /// Writes <paramref name="value"/> to <paramref name="signal"/> (or to its <paramref name="part"/>)
@@ -382,17 +382,19 @@ public class DeltaCycleEngine : IDisposable
     public void Deposit(IrSignal signal, string value, IrPath? part = null)
     {
         var cell = _store.Cell(signal);
-        var old = cell.Value;
+        var oldBoxed = cell.Value;
+        var old = _store.Read(signal);
         _store.Write(signal, value, part, _signalScheduler);
         var at = new SimTime(_nowFs, 0);
-        _signalHistory.RecordChange(signal, at, cell.Value);
-        if (Equals(old, cell.Value)) return;
+        var now = _store.Read(signal);
+        _signalHistory.RecordChange(signal, at, now);
+        if (old == now) return;
         _deposited.Add(signal);
-        SignalAttributeHandler.Instance.OnDeposit(signal, old, at);
+        SignalAttributeHandler.Instance.OnDeposit(signal, oldBoxed, at);
     }
 
     /// <summary>A clock edge from outside the design: <paramref name="clock"/> goes to the other level.</summary>
-    public void ToggleClock(IrSignal clock) => Deposit(clock, Read(clock)?.ToString() == "1" ? "0" : "1");
+    public void ToggleClock(IrSignal clock) => Deposit(clock, Read(clock).ToString() == "1" ? "0" : "1");
 
     /// <summary>
     /// Initializes the engine with a new run of <paramref name="design"/>: its own store, started
@@ -426,7 +428,7 @@ public class DeltaCycleEngine : IDisposable
         }
 
         // Register all signals with the history recorder
-        foreach (var signal in _store.Objects) _signalHistory.RegisterSignal(signal, _store.Cell(signal).Value);
+        foreach (var signal in _store.Objects) _signalHistory.RegisterSignal(signal, _store.Read(signal));
 
         // A wait-driven process first runs at time 0; a sensitivity-driven unit runs on
         // the events of its sensitivity (all of them at time 0).
@@ -680,14 +682,15 @@ public class DeltaCycleEngine : IDisposable
         var oldValues = new Dictionary<IrSignal, object?>(oldValuesThisDelta.Count);
         var lines = new Dictionary<IrSignal, int>(changedWithLines.Count);
         // Phase B: the new values, for the per-frame event a live replay subscribes to.
-        var values = OnFrameEmitted != null ? new Dictionary<IrSignal, object?>(changedWithLines.Count) : null;
+        var values = OnFrameEmitted != null ? new Dictionary<IrSignal, IrValue>(changedWithLines.Count) : null;
         foreach (var (cell, line) in changedWithLines)
         {
             if (_store.SignalOf(cell) is not { } signal) continue;
-            _signalHistory.RecordChange(signal, timeMoment, cell.Value, line);
+            var value = _store.Read(signal);
+            _signalHistory.RecordChange(signal, timeMoment, value, line);
             lines[signal] = line;
             oldValues[signal] = oldValuesThisDelta.GetValueOrDefault(cell);
-            if (values != null) values[signal] = cell.Value;
+            if (values != null) values[signal] = value;
         }
         SignalAttributeHandler.Instance.OnDeltaCommit(oldValues, timeMoment);
 
@@ -959,7 +962,7 @@ public sealed class FrameEmittedArgs
     public IReadOnlyList<IrSignal> ChangedSignals { get; }
 
     /// <summary>The value each of <see cref="ChangedSignals"/> took (snapshot).</summary>
-    public IReadOnlyDictionary<IrSignal, object?> Values { get; }
+    public IReadOnlyDictionary<IrSignal, IrValue> Values { get; }
 
     /// <summary>
     /// Phase B+ Deep AST (2026-05-19): per-signal 1-based source line of the
@@ -980,7 +983,7 @@ public sealed class FrameEmittedArgs
     /// <param name="sourceLines">Per-signal source lines.</param>
     /// <param name="values">The value each changed signal took.</param>
     public FrameEmittedArgs(ulong fs, int delta, IReadOnlyList<IrSignal> changed,
-        IReadOnlyDictionary<IrSignal, int> sourceLines, IReadOnlyDictionary<IrSignal, object?> values)
+        IReadOnlyDictionary<IrSignal, int> sourceLines, IReadOnlyDictionary<IrSignal, IrValue> values)
     {
         Fs = fs;
         Delta = delta;

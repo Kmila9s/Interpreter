@@ -149,7 +149,11 @@ public class SignalAttributeHandler
     public bool IsFallingEdge(Variable signal) => IsEdge(signal, '1', '0');
 
     private bool IsEdge(Variable signal, char from, char to) =>
-        GetEvent(signal) && Level(signal.Value) == to && Level(GetLastValue(signal)) == from;
+        GetEvent(signal) && Level(StoreCell.PackedOf(signal)) == to && Level(GetLastValue(signal)) == from;
+
+    // The current value, packed: a std_logic reads its level without text (v3.2.5 D2).
+    private static char Level(IrValue value) =>
+        value.Kind == IrValueKind.Logic ? StdLogic.ToX01(value.LogicChar) : Level((object)value.ToString());
 
     private static char Level(object? value)
     {
