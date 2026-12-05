@@ -117,12 +117,10 @@ public class SimulationRunner : IDisposable
                 .GroupBy(s => s.AtFs)
                 .ToDictionary(g => g.Key, g => g.ToList());
 
-            InitialValueSeeder.Prepare(config);
-
             // Register signals before applying clock initial states / time-0 stimuli, so
             // the U→initial transition is seen (rising_edge(clk) at time 0, bug #15).
             _engine = new DeltaCycleEngine();
-            _engine.Initialize(design);
+            _engine.Initialize(design, RunSeed.Of(config));
 
             // The runner's cancel also breaks a long delta-cycle loop inside the engine.
             _cts.Token.Register(() => _engine?.Stop());

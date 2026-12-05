@@ -42,8 +42,8 @@ public sealed class IrDesign
     /// <summary>Where the lines of an elaborated design come from (G82); null for a design as written.</summary>
     public ElaborationLineMap? LineMap { get; init; }
 
-    /// <summary>The objects that hold the run's values (the engine's store).</summary>
-    internal SignalStore Store { get; init; } = null!;
+    /// <summary>The parsed object behind each of its signals (adapter A7, until D9): what each run's <see cref="SignalStore"/> binds.</summary>
+    internal DesignCells Cells { get; init; } = null!;
 
     /// <summary>Where the design's objects resolve when its statements are described (v3.2.4 D).</summary>
     internal IrScope Scope { get; init; } = new();
@@ -57,5 +57,5 @@ public sealed class IrDesign
     /// do not apply to it.
     /// </summary>
     public IrPortRef? ResolvePort(string path) =>
-        Store.ResolvePort(path) is var (port, target) ? new IrPortRef(port, target.IsPartial ? new IrPath(path, target) : null) : null;
+        Cells.ResolvePort(path) is var (port, target) ? new IrPortRef(port, target.IsPartial ? new IrPath(path, target) : null) : null;
 }

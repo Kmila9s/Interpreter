@@ -343,16 +343,13 @@ class Program
             // The design in its neutral form; its objects are what the run settles and traces.
             var design = Interpreter.Ir.Vhdl.VhdlDesignAdapter.From(entity);
 
-            // This developer runner has no stimulus: inputs start at 0 (didactic policy).
-            InitialValueSeeder.Seed(design, InitialValuePolicy.Didactic, [], []);
+            // Create delta cycle engine. This developer runner has no stimulus: inputs start at 0 (didactic policy).
+            var engine = new DeltaCycleEngine();
+            engine.Initialize(design, new RunSeed(InitialValuePolicy.Didactic));
             Console.WriteLine("Setting up input signals:");
             foreach (var input in design.Ports.Where(p => p.PortMode == Interpreter.Ir.IrPortMode.In))
-                Console.WriteLine($"  {input.Name} = {design.Store.Cell(input).Value}");
+                Console.WriteLine($"  {input.Name} = {engine.Read(input)}");
             Console.WriteLine();
-
-            // Create delta cycle engine
-            var engine = new DeltaCycleEngine();
-            engine.Initialize(design);
 
             Console.WriteLine("Running simulation...");
 

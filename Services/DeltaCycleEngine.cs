@@ -395,15 +395,16 @@ public class DeltaCycleEngine : IDisposable
     public void ToggleClock(IrSignal clock) => Deposit(clock, Read(clock)?.ToString() == "1" ? "0" : "1");
 
     /// <summary>
-    /// Initializes the engine with <paramref name="design"/>: its objects (ports and body
-    /// signals) and its concurrent units, in declaration order.
+    /// Initializes the engine with a new run of <paramref name="design"/>: its own store, started
+    /// from the declared values under <paramref name="seed"/> (<see cref="RunSeed.Declared"/> when
+    /// null), then its objects (ports and body signals) and its concurrent units, in declaration order.
     /// </summary>
-    public void Initialize(IrDesign design)
+    public void Initialize(IrDesign design, RunSeed? seed = null)
     {
         if (!design.HasBody)
             throw new InvalidOperationException(
                 $"design '{design.Name}' has no architecture: nothing to simulate (add an architecture, or simulate a unit that has one)");
-        _store = design.Store;
+        _store = InitialValueSeeder.Seed(design, seed ?? RunSeed.Declared);
         SignalAttributeHandler.Instance.Attach(_store);
 
         // F-G-08 (2026-07-15): opt-out of history recording via env var to

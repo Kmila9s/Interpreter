@@ -27,32 +27,19 @@ public static class InitialValueSeeder
     }
 
     /// <summary>
-    /// Before a run: applies <paramref name="config"/>'s policy to its design (clocks and stimulated
-    /// ports are left to their driver), then sets the port initial values.
+    /// Starts a run of <paramref name="design"/>: a new store (every object at its declared value),
+    /// then <paramref name="seed"/>'s policy (driven objects are left to their driver) and its
+    /// initial values — values from before time 0, so no event.
     /// </summary>
-    public static void Prepare(SimulationConfig config) =>
-        Seed(config.Design, config.InitialValues,
-            config.Clocks.Select(c => c.Signal).Concat(config.Stimuli.Select(s => s.Signal)),
-            config.PortInitials.Select(i => (i.Signal, i.Value, i.Part)));
-
-    /// <summary>
-    /// Before a run: applies <paramref name="policy"/> to <paramref name="design"/>'s objects
-    /// (<paramref name="driven"/> ones are left to their driver), then sets
-    /// <paramref name="initials"/> — values from before time 0, so no event.
-    /// </summary>
-    public static void Seed(Ir.IrDesign design, InitialValuePolicy policy, IEnumerable<Ir.IrSignal> driven,
-        IEnumerable<(Ir.IrSignal Signal, string Value, Ir.IrPath? Part)> initials)
+    internal static Ir.SignalStore Seed(Ir.IrDesign design, RunSeed seed)
     {
-        // Every run starts from the declared values, then the policy and the initials apply.
-        design.Store.StartRun(design.Objects.Concat(design.Processes.SelectMany(p => p.Variables)));
+        var objects = design.Objects.Concat(design.Processes.SelectMany(p => p.Variables)).ToList();
+        var store = Ir.SignalStore.Start(design.Cells, objects);
         Models.TextioFiles.StartRun();
-        Apply(policy, ObjectsOf(design), new HashSet<Variable>(driven.Select(design.Store.Cell)));
-        foreach (var (signal, value, part) in initials) design.Store.Write(signal, value, part, scheduler: null);
+        Apply(seed.Policy, objects.Select(store.Cell), new HashSet<Variable>(seed.Driven.Select(store.Cell)));
+        foreach (var (signal, value, part) in seed.Initials) store.Write(signal, value, part, scheduler: null);
+        return store;
     }
-
-    /// <summary>The objects of <paramref name="design"/> a policy seeds: ports, body objects and process variables.</summary>
-    private static IEnumerable<Variable> ObjectsOf(Ir.IrDesign design) =>
-        design.Objects.Concat(design.Processes.SelectMany(p => p.Variables)).Select(design.Store.Cell);
 
     /// <summary>The didactic start value of <paramref name="v"/>, or null to keep its declared one.</summary>
     private static object? DidacticValue(Variable v)

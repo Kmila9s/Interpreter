@@ -120,6 +120,12 @@ public sealed class IrSignal
     /// </summary>
     public string? StaticValue { get; init; }
 
+    /// <summary>
+    /// Its number among the objects of its design (dense, from 0, in the order the front-end lowered
+    /// them): where a run keeps its value. -1 for a signal no design holds (a hand-built one).
+    /// </summary>
+    public int Index { get; internal set; } = -1;
+
     /// <inheritdoc />
     public override string ToString() => $"{Kind} {Name} : {Type}[{Width}]";
 }

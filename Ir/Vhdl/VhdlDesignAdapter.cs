@@ -11,7 +11,7 @@ namespace Interpreter.Ir.Vhdl;
 /// language-neutral <see cref="IrDesign"/>: one <see cref="IrSignal"/> per port, generic,
 /// body object and process variable, and one <see cref="IrProcess"/> per concurrent unit
 /// (generates unrolled), with its sensitivity. The parsed objects stay the run's value cells,
-/// held by the design's <see cref="SignalStore"/> (until v3.2.5).
+/// held by each run's <see cref="SignalStore"/> (through <see cref="DesignCells"/> until v3.2.5 D9).
 /// </summary>
 public static class VhdlDesignAdapter
 {
@@ -54,7 +54,7 @@ public static class VhdlDesignAdapter
             Name = name,
             Ports = portList,
             Generics = [.. generics.Where(g => g is not null).Select(g => Lower(g, IrObjectKind.Generic))],
-            Store = new SignalStore(cells, portList, portList),
+            Cells = new DesignCells(cells, portList, portList),
             Scope = scope,
             HasBody = false,
         };
@@ -82,21 +82,20 @@ public static class VhdlDesignAdapter
                 Ports = ports,
                 Generics = generics,
                 LineMap = lineMap,
-                Store = new SignalStore(cells, ports, ports),
+                Cells = new DesignCells(cells, ports, ports),
                 Scope = scope,
                 HasBody = false,
             };
         // An alias of an object is not an object of its own (G138): its references read and write the target.
         var signals = arch.Signals.Where(s => s.AliasOf is null).Select(s => Lower(s, s.IsConstant ? IrObjectKind.Constant : IrObjectKind.Signal)).ToList();
 
-        var store = new SignalStore(cells, ports, ports.Concat(signals));
         // Sensitivity lists name objects of the architecture scope (compared by name, as VHDL does).
         var byName = new Dictionary<Variable, IrSignal>();
         foreach (var signal in ports.Concat(signals)) byName.TryAdd(cells[signal], signal);
         List<IrSignal> Named(IEnumerable<Variable> read) =>
             [.. read.Select(v => byName.GetValueOrDefault(v)).OfType<IrSignal>().Distinct()];
 
-        HashSet<Variable> objectCells = [.. store.Objects.Select(store.Cell)];
+        HashSet<Variable> objectCells = [.. ports.Concat(signals).Select(s => cells[s])];
         // The names a statement reads: the objects, and the aliases that stand for them (G138).
         HashSet<Variable> readable = [.. objectCells, .. arch.Signals.Where(s => s.AliasOf is not null)];
         var processes = GenerateBlock.Flatten(arch.Tasks)
@@ -113,7 +112,8 @@ public static class VhdlDesignAdapter
             Signals = signals,
             Processes = processes,
             LineMap = lineMap,
-            Store = store,
+            // Built last: the process variables are lowered with the processes.
+            Cells = new DesignCells(cells, ports, ports.Concat(signals)),
             Scope = scope,
             BodyName = arch.Name,
             Instances = [.. arch.Instances.Select(i => new IrInstance(i, scope, visible))],

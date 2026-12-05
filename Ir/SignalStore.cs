@@ -1,56 +1,45 @@
-using Interpreter.Models;
 using Parser.Models;
 
 namespace Interpreter.Ir;
 
 /// <summary>
-/// The objects that hold a design's values during a run, by <see cref="IrSignal"/> (v3.2.3):
-/// until the packed storage of v3.2.5 they are the parsed objects. The engine and the run
-/// read and write through it — the App only sees <see cref="IrSignal"/>s and the engine's
-/// <c>Read</c>/<c>Deposit</c>.
+/// The values of one run of a design (v3.2.5 D1): every run starts its own store
+/// (<see cref="Start"/>), so «Run again» starts from the declared values. Until D9 each parsed
+/// object forwards its value to a cell of this run (<see cref="StoreCell"/>, adapter A6); the
+/// engine and the run read and write through the store — the App only sees
+/// <see cref="IrSignal"/>s and the engine's <c>Read</c>/<c>Deposit</c>.
 /// </summary>
 internal sealed class SignalStore
 {
-    private readonly Dictionary<IrSignal, Variable> _cells;
-    private readonly Dictionary<Variable, IrSignal> _signals = new(ReferenceEqualityComparer.Instance);
-    // The port cells, as the scope a port path resolves in (VHDL: by name, case-insensitive).
-    private readonly HashSet<Variable> _portScope;
+    private readonly DesignCells _cells;
 
-    internal SignalStore(Dictionary<IrSignal, Variable> cells, IEnumerable<IrSignal> ports, IEnumerable<IrSignal> objects)
-    {
-        _cells = cells;
-        _portScope = [.. ports.Select(p => cells[p])];
-        Objects = [.. objects];
-    }
-
-    /// <summary>The ports and body objects (<see cref="IrDesign.Objects"/>), in order: what a run registers, settles and traces.</summary>
-    public IReadOnlyList<IrSignal> Objects { get; }
-
-    /// <summary>The object that holds <paramref name="signal"/>'s value.</summary>
-    public Variable Cell(IrSignal signal) => _cells[signal];
-
-    /// <summary>The signal whose value <paramref name="cell"/> holds (a subprogram slot: its actual's), or null.</summary>
-    public IrSignal? SignalOf(Variable cell)
-    {
-        if (_signals.Count == 0)
-            foreach (var (signal, held) in _cells) _signals.TryAdd(held, signal);
-        return _signals.GetValueOrDefault(cell.Cell);
-    }
+    private SignalStore(DesignCells cells) => _cells = cells;
 
     /// <summary>
-    /// Starts a run (v3.2.5 D1): each of <paramref name="objects"/> forwards its value to a new
-    /// cell of this run's store holding its declared value — the object's own, which nothing
-    /// writes while it is bound — so «Run again» starts from the declared values without a copy.
+    /// Starts a run of <paramref name="cells"/>: each of <paramref name="objects"/> forwards its value
+    /// to a new cell holding its declared value — the object's own, which nothing writes while it is
+    /// bound.
     /// </summary>
-    public void StartRun(IEnumerable<IrSignal> objects)
+    public static SignalStore Start(DesignCells cells, IEnumerable<IrSignal> objects)
     {
+        var store = new SignalStore(cells);
         var seen = new HashSet<Variable>(ReferenceEqualityComparer.Instance);
-        foreach (var cell in objects.Select(Cell).Where(seen.Add))
+        foreach (var cell in objects.Select(cells.Cell).Where(seen.Add))
         {
             cell.BindCell(null);
             cell.BindCell(new StoreCell(cell.Value));
         }
+        return store;
     }
+
+    /// <inheritdoc cref="DesignCells.Objects"/>
+    public IReadOnlyList<IrSignal> Objects => _cells.Objects;
+
+    /// <inheritdoc cref="DesignCells.Cell"/>
+    public Variable Cell(IrSignal signal) => _cells.Cell(signal);
+
+    /// <inheritdoc cref="DesignCells.SignalOf"/>
+    public IrSignal? SignalOf(Variable cell) => _cells.SignalOf(cell);
 
     /// <summary>
     /// Writes <paramref name="value"/> to <paramref name="signal"/> (or to its <paramref name="part"/>)
@@ -67,12 +56,4 @@ internal sealed class SignalStore
         else if (part is not null) part.Target.WriteNow(value);
         else Cell(signal).Value = value;
     }
-
-    /// <summary>
-    /// The part of a port that <paramref name="path"/> names (index, slice or field
-    /// selectors, VHDL syntax) and the port; null when no port has that name or the
-    /// selectors do not apply.
-    /// </summary>
-    internal (IrSignal Port, AssignmentTarget Target)? ResolvePort(string path) =>
-        AssignmentTarget.Resolve(path, _portScope) is { } target && SignalOf(target.Base) is { } port ? (port, target) : null;
 }
