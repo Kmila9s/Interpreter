@@ -20,27 +20,28 @@ internal sealed class OperandCache(Signedness? arith = null)
     {
         // An object of the run's store: its cell keeps the packed value, shared by every expression
         // that reads it (converted once per change, not once per expression; v3.2.5 D4).
-        if (v.Cell.ValueCell is StoreCell cell)
+        if (StoreCell.Of(v) is { } cell)
         {
             object held = cell.Value;
-            var shape = _form;
-            if (shape is null || shape.Type != v.Type || shape.Size != v.Size || !ReferenceEquals(shape.TypeMark, v.TypeMark)
-                || shape.IsStub != v.IsStub || !ReferenceEquals(shape.EnumLiterals, v.EnumLiterals) || shape.Boxed != BoxedShapes.Of(held)
-                || !ReferenceEquals(shape.Name, v.Name))
-                _form = shape = arith is { } a ? OperandForm.Of(v, a) : OperandForm.Of(v);
+            var shape = FormOf(v, held);
             // The cell packs with the object's type; the form's kind is the same rule (VhdlTypes.KindOf).
             return (shape.Kind == cell.Kind ? cell.Packed : IrValues.Of(held, shape.Kind, v.EnumLiterals), shape);
         }
         object value = v.Value;
-        var form = _form;
-        if (form is null || form.Type != v.Type || form.Size != v.Size || !ReferenceEquals(form.TypeMark, v.TypeMark)
-            || form.IsStub != v.IsStub || !ReferenceEquals(form.EnumLiterals, v.EnumLiterals) || form.Boxed != BoxedShapes.Of(value)
-            || !ReferenceEquals(form.Name, v.Name))
-            _form = form = arith is { } fixedArith ? OperandForm.Of(v, fixedArith) : OperandForm.Of(v);
-        else if (ReferenceEquals(value, _value) && value is not System.ValueType)
+        bool kept = _form is { } previous && IsFormOf(previous, v, value);
+        var form = FormOf(v, value);
+        if (kept && ReferenceEquals(value, _value) && value is not System.ValueType)
             return (_packed, form);
         _value = value;
         _packed = IrValues.Of(value, form.Kind, v.EnumLiterals);
         return (_packed, form);
     }
+
+    // The form of v holding value: the cached one while it still applies, else built again (one rule for both paths).
+    private OperandForm FormOf(Variable v, object value) =>
+        _form is { } form && IsFormOf(form, v, value) ? form : _form = arith is { } a ? OperandForm.Of(v, a) : OperandForm.Of(v);
+
+    private static bool IsFormOf(OperandForm form, Variable v, object value) =>
+        form.Type == v.Type && form.Size == v.Size && ReferenceEquals(form.TypeMark, v.TypeMark) && form.IsStub == v.IsStub
+        && ReferenceEquals(form.EnumLiterals, v.EnumLiterals) && form.Boxed == BoxedShapes.Of(value) && ReferenceEquals(form.Name, v.Name);
 }

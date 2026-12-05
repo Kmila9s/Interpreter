@@ -4,9 +4,9 @@ using Parser.Models;
 namespace Interpreter.Ir;
 
 /// <summary>
-/// The parsed object behind each <see cref="IrSignal"/> of a design (v3.2.5 D1, plan v325CD adapter
-/// A7, removed in D9): what a run's <see cref="SignalStore"/> binds to its cells, and where a port
-/// path resolves. Static: it never holds a run's values. Each signal is numbered here
+/// The parsed object behind each <see cref="IrSignal"/> of a design (v3.2.5 D1): the owner of a
+/// runnable design's objects (each finds its cell in the run's <see cref="SignalStore"/> by its
+/// index, D9), and where a port path resolves. Static: it never holds a run's values. Each signal is numbered here
 /// (<see cref="IrSignal.Index"/>), in the order the front-end lowered it.
 /// </summary>
 internal sealed class DesignCells

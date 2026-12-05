@@ -8,7 +8,7 @@ namespace Interpreter.Ir.Values;
 /// time step it is the <see cref="Ambient"/> context (adapter A1 until the evaluator takes it
 /// explicitly); outside any run there is none, and evaluation is permissive.
 /// </summary>
-internal sealed class EvalContext(SignalStore store, Services.SignalScheduler? scheduler, bool strict)
+internal sealed class EvalContext(SignalStore store, bool strict)
 {
     [ThreadStatic] private static EvalContext? t_ambient;
 
@@ -20,9 +20,6 @@ internal sealed class EvalContext(SignalStore store, Services.SignalScheduler? s
 
     /// <summary>The run's values.</summary>
     public SignalStore Store { get; } = store;
-
-    /// <summary>The run's drivers and pending transactions (null while a store is only being seeded).</summary>
-    public Services.SignalScheduler? Scheduler { get; } = scheduler;
 
     /// <summary>True for a strict run.</summary>
     public bool Strict { get; } = strict;

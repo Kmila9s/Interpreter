@@ -220,8 +220,12 @@ public sealed class IrAssign : IrStatement
                 if (branch.Op is { } op) items.AddRange(op.ReadItems);
             }
             // A branch target is the statement's own (one target for every branch).
-            if (Assignment is ConditionalAssignment c) items.AddRange(IrReads.TargetIndexes(c.Destination));
-            if (Assignment is SelectedAssignment s) items.AddRange(IrReads.TargetIndexes(s.Destination));
+            items.AddRange(IrReads.TargetIndexes(Assignment switch
+            {
+                ConditionalAssignment c => c.Destination,
+                SelectedAssignment s => s.Destination,
+                _ => null,
+            }));
             return items;
         }
     }

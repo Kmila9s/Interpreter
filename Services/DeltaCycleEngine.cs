@@ -424,7 +424,7 @@ public class DeltaCycleEngine : IDisposable
             throw new InvalidOperationException(
                 $"design '{design.Name}' has no architecture: nothing to simulate (add an architecture, or simulate a unit that has one)");
         _store = InitialValueSeeder.Seed(design, seed ?? RunSeed.Declared);
-        _context = new Ir.Values.EvalContext(_store, _signalScheduler, Strict);
+        _context = new Ir.Values.EvalContext(_store, Strict);
         using var run = EnterRun();   // the objects read their cells while the processes are set up
         SignalAttributeHandler.Instance.Attach(_store);
 

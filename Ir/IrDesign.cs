@@ -48,7 +48,7 @@ public sealed class IrDesign
     /// <summary>Where the lines of an elaborated design come from (G82); null for a design as written.</summary>
     public ElaborationLineMap? LineMap { get; init; }
 
-    /// <summary>The parsed object behind each of its signals (adapter A7, until D9): what each run's <see cref="SignalStore"/> binds.</summary>
+    /// <summary>The parsed object behind each of its signals, numbered: each run's <see cref="SignalStore"/> holds their values by that number.</summary>
     internal DesignCells Cells { get; init; } = null!;
 
     /// <summary>Where the design's objects resolve when its statements are described (v3.2.4 D).</summary>

@@ -7,8 +7,9 @@ namespace Interpreter.Models;
 /// a copy of the actual's value for a variable or constant formal (LRM copy-in), the actual
 /// signal itself for a signal formal, each local re-initialised from its declaration, each
 /// <c>for</c> parameter — and the copy-out of <c>out</c>/<c>inout</c> variable formals to their
-/// actuals when it ends. Entering points the slots at its cells; leaving points them back at
-/// the cells they had (the caller's, in a recursion), so every level has its own values.
+/// actuals when it ends. While it is the current activation of its thread its body's slots find
+/// their cells in it (<see cref="ResolveSlot"/>); leaving makes the previous one current again (the
+/// caller's, in a recursion), so every level has its own values.
 /// </summary>
 public sealed class Activation
 {
@@ -63,13 +64,13 @@ public sealed class Activation
     internal static Variable CopyIn(SubprogramBody body, int index, object? value, Variable? shaped = null)
     {
         // A formal whose range each call gives takes it from the formal shaped by this call's actual (v3.2.5 D7).
-        var cell = SubprogramBody.Writable(shaped is not null && body.Formals[index].FormalRangePerCall ? shaped : body.Formals[index]);
+        var cell = SubprogramBody.Writable(shaped ?? body.Formals[index]);
         if (value is not null) cell.Value = value;
         return cell;
     }
 
     /// <summary>
-    /// Starts the call: the slots forward to this call's cells, and each local whose range is
+    /// Starts the call: it becomes the current activation (the slots find its cells), and each local whose range is
     /// written with the parameters takes its range now (LRM 14.4.2: elaborated at each call).
     /// </summary>
     public void Enter()
@@ -97,7 +98,7 @@ public sealed class Activation
                 var (local, left, right, downto, ascending) = Body.LocalRanges[range];
                 int at = Body.Formals.Count + local;
                 Elaborate(_cells[at], Bound(left), Bound(right), ascending is null ? downto : !Truth.Of(ascending.Evaluate()));
-                _slotShapes[range] = Shape(_slots[at]);
+                _shapes[range] = Shape(_slots[at]);
                 Apply(_slots[at], Shape(_cells[at]));
                 range++;
             }
@@ -116,7 +117,6 @@ public sealed class Activation
     private (int? Left, int? Right, bool Downto, int Size, int Length)[]? _shapes;
     // The same for the formals whose range each call gives (v3.2.5 D7).
     private (int? Left, int? Right, bool Downto, int Size, int Length)[]? _formalShapes;
-    private (int? Left, int? Right, bool Downto, int Size, int Length)[] _slotShapes => _shapes!;
 
     private static (int?, int?, bool, int, int) Shape(Variable v) =>
         (v.LeftBound, v.RightBound, v.IsDownto, v.Size, v.ArrayLength);
@@ -147,7 +147,7 @@ public sealed class Activation
         cell.Size = count * unit;
     }
 
-    /// <summary>Resumes the call after a <c>wait</c>: the slots forward to its cells again.</summary>
+    /// <summary>Resumes the call after a <c>wait</c>: it is the current activation again.</summary>
     public void Reinstate()
     {
         // The parts of signals first, read in the caller's scope (outer calls are already reinstated).
@@ -162,7 +162,7 @@ public sealed class Activation
     }
 
     /// <summary>
-    /// Ends the call: the slots forward to the cells they had when it started, then each
+    /// Ends the call: the activation current when it started is current again, then each
     /// <c>out</c>/<c>inout</c> variable formal is copied to its actual (resolved in the caller).
     /// </summary>
     public void Leave(int line)
@@ -173,7 +173,7 @@ public sealed class Activation
     }
 
     /// <summary>
-    /// The call ends because of an error: the slots point at the caller's cells again,
+    /// The call ends because of an error: the caller's activation is current again,
     /// with no copy-out (the error ends the statement that made the call).
     /// </summary>
     public void Unbind()

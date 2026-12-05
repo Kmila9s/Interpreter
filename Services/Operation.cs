@@ -49,7 +49,6 @@ public class Operation : IOperation, IAssignment {
     public HashSet<Variable> Variables { get; private set; }
 
 
-
     private string _rawData = string.Empty;
 
     // The target and the value as written, split once at the assignment operator.
@@ -207,7 +206,6 @@ public class Operation : IOperation, IAssignment {
         }
     }
 
-
     /// <summary>
     /// Evaluates the expression (assignment right-hand side or condition)
     /// against its operands' current values and returns the result without
@@ -217,7 +215,6 @@ public class Operation : IOperation, IAssignment {
 
     /// <summary><see cref="Evaluate"/> with the result's type, width and type mark.</summary>
     public Variable EvaluateResult() => Expr.EvaluateResult(Result?.Name);
-
 
 
 
@@ -259,7 +256,6 @@ public class Operation : IOperation, IAssignment {
     public object Execute(Variable leftSideOperator, Variable rightSideOperator) => throw new NotImplementedException();
     
 
-
     /// <summary>The target as written (the text before the assignment operator).</summary>
     internal string TargetText => _lhs;
 
@@ -291,7 +287,6 @@ public class Operation : IOperation, IAssignment {
 
     /// <summary>The assignment's right-hand side as written (waveform included), split once by the constructor.</summary>
     private string RawRhs => _rhs;
-
 
     /// <summary>
     /// The objects this assignment writes: the target's object, every element of an

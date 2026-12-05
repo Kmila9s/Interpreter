@@ -3,12 +3,11 @@ using Parser.Models;
 namespace Interpreter.Ir;
 
 /// <summary>
-/// One object's value in a run's store (v3.2.5 D1, plan v325CD A6): the parsed object forwards
-/// its value here while the run lasts, so the next run starts again from the declared value
-/// (the object's own, never written while bound). Holds the value the engine wrote as the object
-/// the parsed readers expect, and its packed form (<see cref="Packed"/>, v3.2.5 D2): computed
-/// once from the object, or given by the scheduler that already has it. Removed in D9, when the
-/// store holds the packed values alone.
+/// One object's value in a run's store (v3.2.5 D1, D9): while the run executes, the object reads
+/// and writes it here, so the next run starts again from the declared value (the object's own).
+/// Holds the value the engine wrote as the object the parsed readers expect, and its packed form
+/// (<see cref="Packed"/>, v3.2.5 D2): computed once from the object, or given by the scheduler that
+/// already has it. The object form goes when every reader takes packed values (residue of D9).
 /// </summary>
 internal sealed class StoreCell(object value, IrTypeKind kind, IReadOnlyList<string>? enumLiterals) : IValueCell
 {
@@ -44,7 +43,22 @@ internal sealed class StoreCell(object value, IrTypeKind kind, IReadOnlyList<str
         _packedValid = true;
     }
 
-    /// <summary>The packed value of <paramref name="v"/>: its run cell's, or its own value read with its type.</summary>
-    public static IrValue PackedOf(Variable v) =>
-        v.Cell.ValueCell is StoreCell cell ? cell.Packed : IrValues.Of(v.Cell.Value, Vhdl.VhdlTypes.KindOf(v.Cell), v.Cell.EnumLiterals);
+    /// <summary>
+    /// The run's store cell that holds <paramref name="v"/>'s value now — following a signal formal to its
+    /// actual —, resolved once; null when the value is not in a store (a subprogram's own cell, or none).
+    /// </summary>
+    public static StoreCell? Of(Variable v)
+    {
+        var cell = v.ValueCell;
+        while (cell is Variable alias) cell = alias.ValueCell;
+        return cell as StoreCell;
+    }
+
+    /// <summary>The packed value of <paramref name="v"/>: its run cell's, or its value read with its type.</summary>
+    public static IrValue PackedOf(Variable v)
+    {
+        if (Of(v) is { } cell) return cell.Packed;
+        var held = v.Cell;
+        return IrValues.Of(held.Value, Vhdl.VhdlTypes.KindOf(held), held.EnumLiterals);
+    }
 }

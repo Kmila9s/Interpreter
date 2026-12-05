@@ -89,7 +89,6 @@ public class ConditionalAssignment : ISControl, IAssignment
     /// </summary>
     public List<ConditionalBranch> Branches { get; private set; } = new();
 
-
     /// <summary>
     /// Initializes a new instance with an explicit target, whole (<c>y</c>) or
     /// part (<c>y(0)</c>, <c>v(3 downto 2)</c>).
@@ -108,7 +107,6 @@ public class ConditionalAssignment : ISControl, IAssignment
 
     /// <summary>The assignment of <paramref name="branch"/>, compiled now if the analysis could not check it (see <see cref="BranchTarget{TBranch}.Prepared"/>).</summary>
     internal Operation Prepared(ConditionalBranch branch) => _target.Prepared(branch, branch.ValueExpression);
-
 
     /// <summary>Nothing to read: <see cref="TryParse"/> builds the statement from its text.</summary>
     public void Syntetize() { }

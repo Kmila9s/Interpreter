@@ -37,7 +37,7 @@ public static class InitialValueSeeder
         var store = Ir.SignalStore.Start(design.Cells, objects);
         Models.TextioFiles.StartRun();
         // The objects write their cells in this store while it is seeded (no run executes yet).
-        using var seeding = new Ir.Values.EvalContext(store, null, strict: false).Enter();
+        using var seeding = new Ir.Values.EvalContext(store, strict: false).Enter();
         Apply(seed.Policy, objects.Select(store.Cell), new HashSet<Variable>(seed.Driven.Select(store.Cell)));
         foreach (var (signal, value, part) in seed.Initials) store.Write(signal, value, part, scheduler: null);
         return store;

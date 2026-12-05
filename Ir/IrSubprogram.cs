@@ -16,8 +16,8 @@ public sealed record IrParameter(IrSignal Signal, IrPortMode Mode, IrParameterCl
 
 /// <summary>
 /// A function or procedure body in the IR (v3.2.4 D): its formals, locals and statements, for
-/// synthesis (inlining) and analysis (which calls may wait). One per compiled body: a
-/// subprogram whose formals take their shape from the call has one per shape.
+/// synthesis (inlining) and analysis (which calls may wait). One per compiled body: the
+/// one that runs, and those compiled to describe calls with known shapes (<see cref="Models.SubprogramBody.Shaped"/>).
 /// </summary>
 public sealed class IrSubprogram
 {

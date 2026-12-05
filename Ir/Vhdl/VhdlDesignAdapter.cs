@@ -11,7 +11,7 @@ namespace Interpreter.Ir.Vhdl;
 /// language-neutral <see cref="IrDesign"/>: one <see cref="IrSignal"/> per port, generic,
 /// body object and process variable, and one <see cref="IrProcess"/> per concurrent unit
 /// (generates unrolled), with its sensitivity. The parsed objects stay the run's value cells,
-/// held by each run's <see cref="SignalStore"/> (through <see cref="DesignCells"/> until v3.2.5 D9).
+/// held by each run's <see cref="SignalStore"/>, by the number <see cref="DesignCells"/> gives each object.
 /// </summary>
 public static class VhdlDesignAdapter
 {

@@ -96,7 +96,6 @@ public class SelectedAssignment : ISControl, IAssignment
     /// </summary>
     public List<SelectionChoice> Choices { get; private set; } = new();
 
-
     /// <summary>
     /// Initializes a new instance of the <see cref="SelectedAssignment"/> class.
     /// </summary>
@@ -125,10 +124,6 @@ public class SelectedAssignment : ISControl, IAssignment
         CompileSelector();
     }
 
-    /// <summary>
-    /// Assigns the value of the choice the selector's value picks, through
-    /// <paramref name="scheduler"/> like a plain assignment (immediate without one).
-    /// </summary>
     /// <summary>True when the target names a declared object (or an aggregate of them): an assignment to anything else does nothing.</summary>
     internal bool TargetDeclared => _target.IsDeclared;
 

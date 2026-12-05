@@ -9,8 +9,7 @@ namespace Interpreter.Models;
 /// that expression (never frozen into a value when parsed). Its association list is bound
 /// once (<see cref="ParameterAssociation"/>: positional, named, defaults) and each actual
 /// compiled once; each evaluation reads the actuals' current values (copy-in) and runs the
-/// function's <see cref="SubprogramBody"/> — compiled once per shape of its unconstrained
-/// formals — in a fresh <see cref="Activation"/> (v3.2.2), so recursion and nested calls keep
+/// function's <see cref="SubprogramBody"/> — compiled once — in a fresh <see cref="Activation"/> (v3.2.2), so recursion and nested calls keep
 /// their own formals and locals.
 /// </summary>
 public class DeferredUserFunction
@@ -40,9 +39,6 @@ public class DeferredUserFunction
 
     /// <summary>The compiled actuals: in formal order (null = no actual) with a declaration, as written without one.</summary>
     internal IReadOnlyList<Ir.IrExpr?> Actuals => _args;
-
-    /// <summary>The body compiled for this call's formals, or null (compiled per shape when called).</summary>
-    internal SubprogramBody? Body => _body;
 
     /// <summary>
     /// The body the IR describes for this call (synthesis, flow): the subprogram's when no formal takes its
@@ -129,7 +125,6 @@ public class DeferredUserFunction
         _args = [.. operands];
         _body = SubprogramBody.For(definition, variables);
     }
-
 
     /// <summary>
     /// Evaluates each actual now (copy-in), runs the function's compiled body in a fresh

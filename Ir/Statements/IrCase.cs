@@ -87,10 +87,7 @@ public sealed class IrCase : IrStatement
             return Selection.SelectorValue() is { } text ? Selection.SelectBranch(text) : -1;
         if (_memo is { } memo && memo.Selector == selector) return memo.Picked;
         // The selector's text, from the value just read (an expression is evaluated once).
-        string value = Selection.HasExpressionSelector
-            ? selector.ToString().Replace("\"", "").Replace("'", "").Trim()
-            : CaseChoice.Clean(selector.ToString());
-        int picked = Selection.SelectBranch(value);
+        int picked = Selection.SelectBranch(CaseChoice.Clean(selector.ToString()));
         _memo = new Memo(selector, picked);
         return picked;
     }

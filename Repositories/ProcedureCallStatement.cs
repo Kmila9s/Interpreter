@@ -18,7 +18,7 @@ namespace Interpreter.Repositories;
 /// </code>
 /// Its association list is bound once, when it is read (<see cref="ParameterAssociation"/>,
 /// defaults included), and its actuals compiled. Each execution runs the procedure's
-/// <see cref="SubprogramBody"/> — compiled once per shape — with a fresh
+/// <see cref="SubprogramBody"/> — compiled once — with a fresh
 /// <see cref="Activation"/> (v3.2.2): no text is substituted or re-parsed, a signal formal is
 /// its actual signal, a variable formal a copy (copied back for <c>out</c>/<c>inout</c>).
 /// <see cref="Activate"/> binds a call; the executor runs the body (<see cref="Ir.IrCall"/>),
@@ -74,9 +74,6 @@ public class ProcedureCallStatement : ISControl
     /// <summary>The called procedure, when it has a body.</summary>
     internal FunctionDefinition? Definition => _definition;
 
-    /// <summary>The body compiled for this call's formals, or null (compiled per shape when called, or no body).</summary>
-    internal SubprogramBody? Body => _body;
-
     /// <summary>
     /// The body the IR describes for this call (synthesis, flow): compiled for the shapes of its actuals
     /// when they are known before running, as the simulation's single body has none (v3.2.5 D7); null
@@ -99,7 +96,6 @@ public class ProcedureCallStatement : ISControl
                 return true;
         return false;
     }
-
 
     /// <summary>The actual object of formal <paramref name="i"/> (a whole signal for a signal formal, else an object actual), or null.</summary>
     internal Variable? ActualObject(int i) => i < _signalActuals.Length ? _signalActuals[i] ?? _actualObjects[i] : null;
@@ -139,7 +135,6 @@ public class ProcedureCallStatement : ISControl
         }
         return new Activation(body, cells, _copyOut, _refreshed);
     }
-
 
     /// <summary>The formal <paramref name="index"/> shaped for this call (an unconstrained formal takes its actual's shape).</summary>
     private Variable FormalFor(int index, object? value)
@@ -199,7 +194,6 @@ public class ProcedureCallStatement : ISControl
         // An association that does not compile is an analysis error, as in GHDL (v3.2.4 E).
         if (definition is { IsFunction: false, HasBody: true }) Bind(definition);
     }
-
 
     private void AddAssociation(StringBuilder text)
     {

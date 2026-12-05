@@ -59,7 +59,7 @@ public static class VhdlWaitRules
 
     /// <summary>The body a call runs (its statements, and so its waits, do not depend on the actuals' shapes).</summary>
     private static SubprogramBody? CalleeBody(IrCall call) =>
-        call.Call.Body ?? (call.Call.Definition is { HasBody: true } definition ? SubprogramBody.For(definition, call.Call.Scope) : null);
+        call.Call.Definition is { HasBody: true } definition ? SubprogramBody.For(definition, call.Call.Scope) : null;
 
     /// <summary>Where a wait reached through calls is, for messages: <c>line N</c>, with the file when it is another.</summary>
     internal static string WaitLocation(WaitSite site) =>

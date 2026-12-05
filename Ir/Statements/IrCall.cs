@@ -16,8 +16,8 @@ public sealed class IrCall(ProcedureCallStatement call) : IrStatement
     public string Name => Call.ProcedureName;
 
     /// <summary>
-    /// The procedure's body, or null when it has none (declared only, a library procedure) or
-    /// it is compiled per call shape and was not compiled yet.
+    /// The procedure's body as described for this call (with its actuals' shapes), or null when it
+    /// has none (declared only, a library procedure) or an actual's shape is known only while running.
     /// </summary>
     public IrSubprogram? Callee => Call.DescribedBody?.View(BoundScope);
 

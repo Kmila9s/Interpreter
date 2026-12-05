@@ -239,7 +239,7 @@ public class SignalScheduler
     private static IrValue Write(SignalDrivers signal, IrValue packed, object? boxed)
     {
         signal.Signal.Value = boxed!;
-        if (signal.Signal.Cell.ValueCell is StoreCell cell)
+        if (StoreCell.Of(signal.Signal) is { } cell)
         {
             cell.Packs(boxed!, packed);
             return cell.Packed;

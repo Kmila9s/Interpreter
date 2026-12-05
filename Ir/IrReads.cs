@@ -102,7 +102,6 @@ internal static class IrReads
     public static IEnumerable<Variable> SignalsIn(IrExpr expression, HashSet<Variable> scope) =>
         InScope(Objects(expression.Postfix), scope);
 
-    /// <summary>The non-constant objects of <paramref name="scope"/> among <paramref name="reads"/> (by name, as declared there).</summary>
     /// <summary>
     /// The signals of <paramref name="scope"/> that <paramref name="items"/> read (constants are not signals),
     /// an alias standing for its target (G138): an implicit sensitivity (LRM 10.2, 11; v3.2.5 D5/D6).
@@ -110,7 +109,8 @@ internal static class IrReads
     public static IEnumerable<Variable> Signals(IEnumerable<object> items, HashSet<Variable> scope) =>
         InScope(Objects(items), scope).Select(v => ObjectAliases.Target(v, scope)).Distinct(ReferenceEqualityComparer.Instance).Cast<Variable>();
 
-    public static IEnumerable<Variable> InScope(IEnumerable<Variable> reads, HashSet<Variable> scope) =>
+    // The non-constant objects of scope among reads (by name, as declared there).
+    private static IEnumerable<Variable> InScope(IEnumerable<Variable> reads, HashSet<Variable> scope) =>
         reads
             .Select(v => scope.TryGetValue(v, out var held) ? held : null)
             .OfType<Variable>().Where(v => !v.IsConstant).Distinct(ReferenceEqualityComparer.Instance).Cast<Variable>();
