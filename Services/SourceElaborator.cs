@@ -76,11 +76,11 @@ public sealed partial class SourceElaborator
         DesignLibrary.Scan(files).ResolveTop(entry)?.Entity.Name;
 
     /// <summary>
-    /// Reads the design units of one file (<paramref name="text"/>, named <paramref name="file"/>)
-    /// so the notices of its configuration specifications and declarations (C13: a binding
-    /// indication GHDL rejects) are logged while the file is analysed.
+    /// The notices of the design units of <paramref name="files"/> (C13: a binding indication GHDL
+    /// rejects), each with its file and line. The library is read once per load: the elaboration and
+    /// the top resolution reuse it (<see cref="DesignLibrary.Scan"/>).
     /// </summary>
-    public static void AnalyzeDesignUnits(string file, string text) => DesignLibrary.FromSources([(file, text)]);
+    public static IReadOnlyList<SkipDiagnostic> DesignUnitNotices(IReadOnlyList<string> files) => DesignLibrary.Scan(files).Notices;
 
     /// <summary>
     /// Design units of other files that <paramref name="source"/> needs to parse on

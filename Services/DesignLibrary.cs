@@ -108,6 +108,12 @@ internal sealed class DesignLibrary
     /// <summary>Entities named by architectures whose entity was not analysed (in these sources).</summary>
     public HashSet<string> ForeignEntities { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// What the analysis of these sources logged (C13: a binding indication GHDL rejects), each with its
+    /// file and line. Kept with the library because a cached <see cref="Scan"/> does not log it again.
+    /// </summary>
+    public IReadOnlyList<SkipDiagnostic> Notices { get; private set; } = [];
+
     private static readonly object CacheLock = new();
     private static (string Key, DesignLibrary Library)? _lastScan;
 
@@ -156,11 +162,14 @@ internal sealed class DesignLibrary
     public static DesignLibrary FromSources(IReadOnlyList<(string File, string Text)> sources)
     {
         var lib = new DesignLibrary();
+        var log = SkipDiagnosticLog.Instance.Entries;
+        int from = log.Count;
         var stripped = sources.Select(s => (s.File, Text: VhdlText.StripLineComments(s.Text))).ToList();
         // Two passes so an architecture finds its entity in any file (G21).
         foreach (var (file, text) in stripped) lib.AddEntities(file, text);
         for (int i = 0; i < stripped.Count; i++) lib.AddArchitectures(stripped[i].File, stripped[i].Text, i);
         foreach (var (file, text) in stripped) lib.AddConfigurations(file, text);
+        lib.Notices = log.Skip(from).ToList();
         return lib;
     }
 
