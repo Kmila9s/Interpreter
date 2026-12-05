@@ -18,8 +18,8 @@ public static partial class GenericPackages
     private sealed record Generic(string Name, IReadOnlyList<GenericConstant> Generics, string Declarations, string? Body,
         string Context, string BodyContext, int Line);
 
-    /// <summary>One generic constant: <c>WIDTH : natural [:= 8]</c>.</summary>
-    private sealed record GenericConstant(string Name, string Type, string? Default);
+    /// <summary>One generic constant: <c>WIDTH : natural [:= 8]</c>; or a generic package (<see cref="IsPackage"/>).</summary>
+    private sealed record GenericConstant(string Name, string Type, string? Default, bool IsPackage = false);
 
     private static readonly Dictionary<string, Generic> _catalog = new(StringComparer.OrdinalIgnoreCase);
 
@@ -80,11 +80,14 @@ public static partial class GenericPackages
         string scan = VhdlText.MaskStringLiterals(VhdlText.BlankLineComments(text));
         string code = VhdlText.BlankLineComments(text);
         var found = new Found([], [], [], new(StringComparer.OrdinalIgnoreCase));
+        // The generic clauses: a generic package there (`package fixed_pkg is new … generic map (<>)`) is a formal, not an instance.
+        var clauses = new List<(int Open, int Close)>();
         foreach (Match m in GenericHeadRe().Matches(scan))
         {
             string name = m.Groups["name"].Value;
             int open = m.Index + m.Length - 1;
             int close = MatchingClose(scan, open);
+            if (close > 0) clauses.Add((open, close));
             int semi = close < 0 ? -1 : scan.IndexOf(';', close);
             var end = semi < 0 ? null : PackageEndRe(name).Match(scan, semi + 1);
             if (end is not { Success: true })
@@ -112,6 +115,7 @@ public static partial class GenericPackages
         }
         foreach (Match m in InstanceRe().Matches(scan))
         {
+            if (clauses.Any(c => m.Index > c.Open && m.Index < c.Close)) continue;
             int at = m.Index + m.Length;
             string? map = null;
             var generic = GenericMapRe().Match(scan, at);
@@ -145,7 +149,7 @@ public static partial class GenericPackages
         var text = new StringBuilder();
         text.Append(g.Context.Trim()).Append('\n');
         text.Append($"package {instance.Name} is\n");
-        foreach (var c in g.Generics) text.Append($"  constant {c.Name} : {c.Type} := {values[c.Name]};\n");
+        foreach (var c in g.Generics.Where(c => !c.IsPackage)) text.Append($"  constant {c.Name} : {c.Type} := {values[c.Name]};\n");
         text.Append(g.Declarations.Trim()).Append($"\nend package {instance.Name};\n");
         if (g.Body is { } body)
         {
@@ -175,7 +179,7 @@ public static partial class GenericPackages
             if (SelectedNameRe().Match(actual) is { Success: true } selected) actual = selected.Groups["name"].Value;
             values[formal] = actual.Equals("open", StringComparison.OrdinalIgnoreCase) ? g.Generics.First(c => c.Name.Equals(formal, StringComparison.OrdinalIgnoreCase)).Default ?? actual : actual;
         }
-        foreach (var c in g.Generics)
+        foreach (var c in g.Generics.Where(c => !c.IsPackage))
             if (!values.ContainsKey(c.Name))
                 values[c.Name] = c.Default ?? throw new ParserException(
                     $"the generic \"{c.Name}\" of package \"{g.Name}\" has no value in the instance \"{instance.Name}\" and no default",
@@ -191,6 +195,13 @@ public static partial class GenericPackages
         {
             string decl = Regex.Replace(item.Trim(), @"^constant\s+", "", RegexOptions.IgnoreCase);
             if (decl.Length == 0) continue;
+            // A generic package (`package fixed_pkg is new IEEE.fixed_generic_pkg generic map (<>)`, float_pkg's): its actual
+            // is a package of the design, used by its own name inside (`use fixed_pkg.all`); it declares no constant.
+            if (Regex.Match(decl, @"^package\s+(?<name>\w+)\s+is\s+new\b", RegexOptions.IgnoreCase) is { Success: true } formal)
+            {
+                generics.Add(new GenericConstant(formal.Groups["name"].Value, "package", null, IsPackage: true));
+                continue;
+            }
             int colon = decl.IndexOf(':');
             if (colon < 0 || Regex.IsMatch(decl, @"^(type|function|procedure|impure|pure|package)\b", RegexOptions.IgnoreCase))
                 throw new ParserException(

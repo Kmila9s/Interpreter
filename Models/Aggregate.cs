@@ -247,6 +247,9 @@ public sealed class Aggregate : IDeferredOperand
     {
         if (text.Equals("others", StringComparison.OrdinalIgnoreCase)) return new OthersChoice();
         if (shape?.Layout is not null) return new NameChoice(text);
+        // `fr'range => '0'` (C24b): the object's range, its bounds read where the aggregate is evaluated.
+        if (RangeAttribute.Match(text) is { } range)
+            return new IndexChoice(IndexValue.Parse(range.Left, scope), IndexValue.Parse(range.Right, scope));
         var (left, right, _) = AssignmentTarget.SplitRange(text);
         return new IndexChoice(IndexValue.Parse(left, scope), right is null ? null : IndexValue.Parse(right, scope));
     }

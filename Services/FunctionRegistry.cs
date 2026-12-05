@@ -36,7 +36,19 @@ public sealed class FunctionRegistry
     {
         if (string.IsNullOrEmpty(def.Name)) return;
         _byName[def.Name] = def;
+        // Every subprogram of the name with a body (a body after its declaration replaces it): a call picks among them
+        // (break_number of float_pkg has two, C24b).
+        if (!def.HasBody) return;
+        var list = _overloads.TryGetValue(def.Name, out var known) ? known : _overloads[def.Name] = [];
+        int same = list.FindIndex(f => f.GetSignature().Equals(def.GetSignature(), StringComparison.OrdinalIgnoreCase));
+        if (same >= 0) list[same] = def; else list.Add(def);
     }
+
+    private readonly Dictionary<string, List<FunctionDefinition>> _overloads = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The subprograms with a body registered under <paramref name="name"/> (its overloads).</summary>
+    public IReadOnlyList<FunctionDefinition> Overloads(string name) =>
+        _overloads.TryGetValue(name, out var list) ? list : [];
 
     /// <summary>Look up a previously-registered signature, or null.</summary>
     public FunctionDefinition? Get(string name)
@@ -60,6 +72,7 @@ public sealed class FunctionRegistry
             .Where(kv => !string.IsNullOrEmpty(kv.Value.PackageName))
             .ToArray();
         _byName.Clear();
+        _overloads.Clear();
         foreach (var kv in keep) _byName[kv.Key] = kv.Value;
     }
 
@@ -67,5 +80,9 @@ public sealed class FunctionRegistry
     /// Drops every entry, including IEEE seeds. Used when the host is
     /// resetting the loader (typically tests).
     /// </summary>
-    public void ClearAll() => _byName.Clear();
+    public void ClearAll()
+    {
+        _byName.Clear();
+        _overloads.Clear();
+    }
 }

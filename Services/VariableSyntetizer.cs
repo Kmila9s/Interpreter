@@ -1167,7 +1167,10 @@ public class VariableSyntetizer : ISControl
         }
         if (nestedSubprogram)
         {
-            var whole = new VariableSyntetizer(_streamer, scope, TypeRegistry: types) { _subprogramRegion = true };
+            // A nested subprogram of a package's subprogram (float_pkg's Nextafter declares its own "=" and ">",
+            // C24b) is the package's too: its file, and no caller's objects in sight.
+            var whole = new VariableSyntetizer(_streamer, scope, TypeRegistry: types)
+                { _subprogramRegion = true, _packageMember = _packageMember, _sourceFile = _sourceFile };
             whole.Syntetize(_currentCt);
             return [.. whole.Variables];
         }

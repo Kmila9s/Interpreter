@@ -63,7 +63,8 @@ public static partial class StandardFunctions
     public static DATATYPES ResultType(string functionName, IReadOnlyList<object> args) => functionName.ToLowerInvariant() switch
     {
         "rising_edge" or "falling_edge" or "is_x" or "std_match" or "endfile" => DATATYPES.BOOLEAN,
-        "to_integer" or "conv_integer" or "clog2" or "integer" or "natural" or "positive" or "real" or "minimum" or "maximum" => DATATYPES.INTEGER,
+        "to_integer" or "conv_integer" or "clog2" or "integer" or "natural" or "positive" or "real" or "minimum" or "maximum"
+            or "find_leftmost" or "find_rightmost" => DATATYPES.INTEGER,
         "to_x01" or "to_x01z" or "to_ux01" when args.Count > 0 && args[0] is Variable { Type: DATATYPES.STD_LOGIC } => DATATYPES.STD_LOGIC,
         "to_stdulogic" => DATATYPES.STD_LOGIC,
         "to_bit" => DATATYPES.BIT,
@@ -139,7 +140,32 @@ public static partial class StandardFunctions
         "integer", "natural", "positive", "real", "floor", "ceil", "round", "sqrt",
         // VHDL-2008 std.standard: the predefined minimum and maximum of two scalars (fixed_pkg's mins, C24b).
         "minimum", "maximum",
+        // numeric_std 2008: the index of the leftmost/rightmost element ?= Y (float_pkg's normalize, C24b).
+        "find_leftmost", "find_rightmost",
     };
+
+    /// <summary>
+    /// numeric_std 2008 <c>find_leftmost</c>/<c>find_rightmost (ARG : UNSIGNED|SIGNED; Y : STD_ULOGIC)</c>: the index of the
+    /// first element of <paramref name="bits"/>, from the left or from the right, that <c>?=</c> <paramref name="y"/>; -1 when
+    /// none. The indices are those of <paramref name="arg"/>'s range when it has one, else <c>(length-1 downto 0)</c>. The single
+    /// implementation both call paths use.
+    /// </summary>
+    internal static int FindMost(string functionName, string bits, char y, Variable? arg)
+    {
+        bool declared = arg is { HasDeclaredRange: true };
+        int left = declared ? arg!.LeftBound!.Value : bits.Length - 1;
+        bool downto = !declared || arg!.IsDownto;
+        bool leftmost = functionName.Equals("find_leftmost", StringComparison.OrdinalIgnoreCase);
+        for (int k = 0; k < bits.Length; k++)
+        {
+            int at = leftmost ? k : bits.Length - 1 - k;
+            if (StdLogic.MatchEq(bits[at], y) == '1') return downto ? left - at : left + at;
+        }
+        return -1;
+    }
+
+    // The std_ulogic of a literal argument (`'1'`, or its bare character).
+    private static char LogicOf(string text) => text.Trim('\'') is { Length: > 0 } c ? c[0] : 'U';
 
     /// <summary>
     /// <c>minimum</c>/<c>maximum</c> of two numbers (VHDL-2008, LRM 9.2.9 predefined for scalar types): an integer when
@@ -402,6 +428,13 @@ public static partial class StandardFunctions
 
             case "to_01":
                 return arguments.Length >= 1 ? StdLogic.To01(GetStringValue(arguments[0], variables)) : "";
+
+            case "find_leftmost":
+            case "find_rightmost":
+                return arguments.Length >= 2
+                    ? FindMost(functionName, Operator.StripLiteralQuotes(GetStringValue(arguments[0], variables)),
+                        LogicOf(GetStringValue(arguments[1], variables)), arguments[0] as Variable)
+                    : -1;
 
             case "is_x":
                 return arguments.Length >= 1 && StdLogic.IsX(GetStringValue(arguments[0], variables));

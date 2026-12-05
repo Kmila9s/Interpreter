@@ -16,10 +16,20 @@ internal static class OverloadResolution
     /// <summary>The function <paramref name="name"/> called with <paramref name="actuals"/> means; null when it is not declared.</summary>
     /// <param name="expected">The type the call's value goes to (an assignment's target), which picks among overloads that
     /// differ only in their result (<c>saturate</c> of ufixed and of sfixed, C24b); null when unknown.</param>
-    public static FunctionDefinition? Resolve(string name, IReadOnlyList<string> actuals, HashSet<Variable> scope, int line, Variable? expected = null)
+    public static FunctionDefinition? Resolve(string name, IReadOnlyList<string> actuals, HashSet<Variable> scope, int line, Variable? expected = null) =>
+        Resolve(name, PackageRegistry.Instance.Overloads(name), PackageRegistry.Instance.GetFunction(name), actuals, scope, line, expected);
+
+    /// <summary>The procedure <paramref name="name"/> called with <paramref name="actuals"/> means, among its overloads (float_pkg's break_number, C24b).</summary>
+    public static FunctionDefinition? ResolveProcedure(string name, IReadOnlyList<string> actuals, HashSet<Variable> scope, int line)
     {
-        var candidates = PackageRegistry.Instance.Overloads(name);
-        if (candidates.Count <= 1) return PackageRegistry.Instance.GetFunction(name);
+        var candidates = FunctionRegistry.Instance.Overloads(name).Where(f => !f.IsFunction).ToList();
+        return Resolve(name, candidates, FunctionRegistry.Instance.Get(name), actuals, scope, line, null);
+    }
+
+    private static FunctionDefinition? Resolve(string name, IReadOnlyList<FunctionDefinition> candidates, FunctionDefinition? declared,
+        IReadOnlyList<string> actuals, HashSet<Variable> scope, int line, Variable? expected)
+    {
+        if (candidates.Count <= 1) return declared;
         // Named association (`resize(x, left_index => 3, right_index => -4)`, C24b): the overloads with those formals.
         if (actuals.Any(a => a.Contains("=>", StringComparison.Ordinal)))
         {
@@ -34,7 +44,7 @@ internal static class OverloadResolution
                 var typed = named.Where(c => positional.Select((k, i) => !OfParameter(c.Parameters[i]).Excludes(k)).All(ok => ok)).ToList();
                 if (typed.Count >= 1) return typed[0];
             }
-            return PackageRegistry.Instance.GetFunction(name);
+            return declared;
         }
         var kinds = actuals.Select(a => KindOf(ExpressionCompiler.Compile(a, scope, line))).ToList();
         var matches = candidates.Where(c => Accepts(c, kinds)).ToList();
@@ -180,6 +190,11 @@ internal static class OverloadResolution
     {
         if (expr.Postfix.Length == 0) return Static.Unknown;
         if (expr.Postfix[^1] is Operator { OperatorType: OperatorType.COMPARATION }) return new(Kind.Boolean);
+        // A concatenation (`"0" & SIGNED(x)`, short_divide of float_pkg, C24b): the type of an operand that has one;
+        // its first operand may be a literal of no family, which would match any vector overload.
+        if (expr.Postfix[^1] is Operator { OperatorName: "&" })
+            return expr.Postfix.Where(p => p is not Operator).Select(KindOfItem)
+                .FirstOrDefault(k => k.Kind == Kind.Vector && k.Record is not null, new Static(Kind.Vector));
         // A sign (`-to_s(x)`, WithUnarySigns' zero then the operand): the operand's type.
         return KindOfItem(expr.Postfix is [SignZero, var operand, ..] ? operand : expr.Postfix[0]);
     }

@@ -403,7 +403,9 @@ internal sealed class ExpressionCompiler
                     _data[_currentSyntetizeIndex + 1] == "(")
                 {
                     // Could be standard function, user-defined function, or array access
-                    if (StandardFunctions.IsStandardFunction(currentItem))
+                    // An object in scope hides a function of the same name (LRM 12.3: float_pkg's formal `arg`
+                    // against math_complex's ARG, C24b): `arg(2 downto 0)` is a slice of it, not a call.
+                    if (!Variables.Contains(currentItem) && StandardFunctions.IsStandardFunction(currentItem))
                     {
                         var funcResult = ParseFunctionCall(currentItem);
                         if (funcResult.success)
@@ -898,7 +900,8 @@ internal sealed class ExpressionCompiler
                 // re-check `parenDepth > 0` against the next token.
                 bool nextIsParen = _currentSyntetizeIndex + 1 < _data.Length
                                 && _data[_currentSyntetizeIndex + 1] == "(";
-                bool isKnownFn = nextIsParen && _variableRegex.IsMatch(token)
+                // An object in scope hides a function of its name (`arg(2 downto 0)` vs math_complex's ARG, C24b).
+                bool isKnownFn = nextIsParen && _variableRegex.IsMatch(token) && !Variables.Contains(token)
                               && (StandardFunctions.IsStandardFunction(token)
                                || Services.FunctionRegistry.Instance.IsKnown(token));
                 if (isKnownFn)
@@ -946,6 +949,16 @@ internal sealed class ExpressionCompiler
                     {
                         argBuffer.Add(idxArg);
                         continue; // index already past the inner ')'
+                    }
+                    // An element or slice with an index computed while running (`arg(-1 - i)`,
+                    // `arg(w-1 downto 0)`, `w` a constant of each call: float_pkg, C24b): compiled like an
+                    // operand outside a call; before, the object went whole and its `( … )` was left over.
+                    int open = _currentSyntetizeIndex + 1, close = MatchingClose(open);
+                    if (close > open)
+                    {
+                        argBuffer.Add(Compile(string.Join(" ", _data[_currentSyntetizeIndex..(close + 1)]), Variables, SourceLine));
+                        _currentSyntetizeIndex = close + 1;
+                        continue;
                     }
                 }
 
@@ -1040,6 +1053,9 @@ internal sealed class ExpressionCompiler
             Models.DeferredFunction df => df.Evaluate(),
             Models.DeferredIndex di => di.Evaluate(),
             Models.DynamicIndex dyn => dyn.Evaluate(),
+            // A lone attribute argument (`resize(expon, exp'length)`, `exp` ranged at each call: float_pkg's
+            // normalize, C24b) is read now, as inside an expression; before, its text was the value.
+            Models.DeferredAttribute attribute => attribute.Evaluate(),
             Models.IDeferredOperand deferred => deferred.Evaluate(),
             IrExpr de => de.EvaluateResult(),
             int i => new Variable("__ArgInt", i, Constants.DATATYPES.INTEGER),
@@ -1444,9 +1460,11 @@ internal sealed class ExpressionCompiler
                 else if (depth == 0 && (t.Equals("downto", StringComparison.OrdinalIgnoreCase) || t.Equals("to", StringComparison.OrdinalIgnoreCase)))
                 {
                     // A right bound that is not one integer literal, or a left bound with an attribute
-                    // (`x(x'high - W downto 0)`), is computed.
+                    // (`x(x'high - W downto 0)`) or not static (`arg(w-1 downto 0)`, `w` a subprogram
+                    // constant computed at each call: float_pkg, C24b), is computed.
                     computedSlice = !(end - k - 1 == 1 && int.TryParse(_data[k + 1], out _))
-                        || _data[(open + 1)..k].Any(t => t.Contains('\''));
+                        || _data[(open + 1)..k].Any(t => t.Contains('\''))
+                        || Models.IndexValue.Parse(string.Join(" ", _data[(open + 1)..k]), Variables).StaticValue is null;
                     break;
                 }
             }

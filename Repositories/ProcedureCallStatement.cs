@@ -138,11 +138,15 @@ public class ProcedureCallStatement : ISControl
         return parameter.CreateVariable(actual?.Value ?? value, actual);
     }
 
-    /// <summary>True when an unconstrained formal's shape comes from an actual that is not an object (known only from its value).</summary>
+    /// <summary>
+    /// True when an unconstrained formal's shape is known only while running: from an actual that is not an object
+    /// (only its value), or from a local whose range each call computes (<c>lresize</c> of float_pkg's add, C24b).
+    /// </summary>
     private bool NeedsRuntimeShape()
     {
         for (int i = 0; i < _definition!.Parameters.Count; i++)
-            if (_definition.Parameters[i].IsUnconstrained && _signalActuals[i] is null && _actualObjects[i] is null && _valueActuals[i] is not null)
+            if (_definition.Parameters[i].IsUnconstrained && _signalActuals[i] is null
+                && (_actualObjects[i] is null ? _valueActuals[i] is not null : _actualObjects[i]!.CallRange is not null))
                 return true;
         return false;
     }
@@ -192,7 +196,8 @@ public class ProcedureCallStatement : ISControl
         if (_streamer.Current?.Value == ";") _streamer.MoveNext();
 
         Arguments = [.. ParameterAssociation.ActualTexts(_associations)];
-        var definition = FunctionRegistry.Instance.Get(ProcedureName);
+        // Among its overloads, by its actuals (float_pkg's break_number, C24b).
+        var definition = Services.OverloadResolution.ResolveProcedure(ProcedureName, _associations, _variables, _line);
         // An association that does not compile is an analysis error, as in GHDL (v3.2.4 E).
         if (definition is { IsFunction: false, HasBody: true }) Bind(definition);
     }

@@ -73,7 +73,8 @@ public static partial class StandardFunctions
     private static DATATYPES ResultTypeOf(string functionName, ReadOnlySpan<Arg> args) => functionName.ToLowerInvariant() switch
     {
         "rising_edge" or "falling_edge" or "is_x" or "std_match" or "endfile" => DATATYPES.BOOLEAN,
-        "to_integer" or "conv_integer" or "clog2" or "integer" or "natural" or "positive" or "real" or "minimum" or "maximum" => DATATYPES.INTEGER,
+        "to_integer" or "conv_integer" or "clog2" or "integer" or "natural" or "positive" or "real" or "minimum" or "maximum"
+            or "find_leftmost" or "find_rightmost" => DATATYPES.INTEGER,
         "to_x01" or "to_x01z" or "to_ux01" when args.Length > 0 && args[0].IsVariable && args[0].Form!.Type == DATATYPES.STD_LOGIC => DATATYPES.STD_LOGIC,
         "to_stdulogic" => DATATYPES.STD_LOGIC,
         "to_bit" => DATATYPES.BIT,
@@ -208,6 +209,10 @@ public static partial class StandardFunctions
 
             case "to_01":
                 return args.Length >= 1 ? StdLogic.To01(Str(args[0])) : "";
+
+            case "find_leftmost":
+            case "find_rightmost":
+                return args.Length >= 2 ? FindMost(functionName, Bits(ValueOf(args[0]).Value), LogicOf(Str(args[1])), args[0].Object) : -1;
 
             case "is_x":
                 return args.Length >= 1 && StdLogic.IsX(Str(args[0]));
