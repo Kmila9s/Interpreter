@@ -27,6 +27,12 @@ public sealed class IrDesign
     /// <summary>The objects declared in the body: signals and constants.</summary>
     public IReadOnlyList<IrSignal> Signals { get; init; } = [];
 
+    /// <summary>
+    /// The id of the HDL the design is written in (<c>vhdl</c>, the front-end's language id): the
+    /// front-end that reads values for it (stimuli, initial values; v3.2.5 D3).
+    /// </summary>
+    public required string Language { get; init; }
+
     /// <summary>The body's name (the VHDL architecture); null for a design described by its interface only.</summary>
     public string? BodyName { get; init; }
 

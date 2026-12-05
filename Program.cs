@@ -366,12 +366,12 @@ class Program
                 {
                     // Rising edge
                     engine.AdvanceTime((ulong)(cycle * 2) * StepFs);
-                    engine.Deposit(clk, "1");
+                    engine.Deposit(clk, Interpreter.Ir.IrValue.Logic('1'));
                     await engine.RunTimeStepAsync();
 
                     // Falling edge
                     engine.AdvanceTime((ulong)(cycle * 2 + 1) * StepFs);
-                    engine.Deposit(clk, "0");
+                    engine.Deposit(clk, Interpreter.Ir.IrValue.Logic('0'));
                     await engine.RunTimeStepAsync();
                 }
                 else

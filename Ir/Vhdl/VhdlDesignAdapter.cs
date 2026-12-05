@@ -15,6 +15,9 @@ namespace Interpreter.Ir.Vhdl;
 /// </summary>
 public static class VhdlDesignAdapter
 {
+    /// <summary>The language id of the designs this adapter lowers (<see cref="IrDesign.Language"/>; the front-end's <c>HdlLanguages.Vhdl.Id</c>).</summary>
+    public const string LanguageId = "vhdl";
+
     // One description per design unit: every reader (the engine, the stimulus builder, synthesis,
     // the flow diagrams) shares it, so expressions bind to one scope (v3.2.4 D).
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Entity, IrDesign> Described = new();
@@ -51,6 +54,7 @@ public static class VhdlDesignAdapter
         var portList = ports.Where(p => p is not null).Select(p => Lower(p, IrObjectKind.Port)).ToList();
         return new IrDesign
         {
+            Language = LanguageId,
             Name = name,
             Ports = portList,
             Generics = [.. generics.Where(g => g is not null).Select(g => Lower(g, IrObjectKind.Generic))],
@@ -78,6 +82,7 @@ public static class VhdlDesignAdapter
         if (arch is null)
             return new IrDesign
             {
+                Language = LanguageId,
                 Name = entity.Name,
                 Ports = ports,
                 Generics = generics,
@@ -106,6 +111,7 @@ public static class VhdlDesignAdapter
 
         return new IrDesign
         {
+            Language = LanguageId,
             Name = entity.Name,
             Ports = ports,
             Generics = generics,

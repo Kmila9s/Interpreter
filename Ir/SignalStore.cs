@@ -49,8 +49,10 @@ internal sealed class SignalStore
     /// from outside the design: an <c>inout</c> port through <paramref name="scheduler"/>'s external
     /// driver (its value is the resolution with the design's own drivers), anything else at once.
     /// </summary>
-    public void Write(IrSignal signal, string value, IrPath? part, Services.SignalScheduler? scheduler)
+    public void Write(IrSignal signal, IrValue packed, IrPath? part, Services.SignalScheduler? scheduler)
     {
+        // The parsed objects take the value's text until D9 (what a stimulus always wrote).
+        string value = packed.ToString();
         if (scheduler is not null && signal.PortMode == IrPortMode.InOut)
         {
             if (part is not null) part.Target.DriveExternal(scheduler, value);

@@ -94,10 +94,8 @@ public class StimulusEvent
     /// <summary>The port to change.</summary>
     public required Ir.IrSignal Signal { get; init; }
 
-    /// <summary>
-    /// The value to set (as string, matching VHDL signal assignment format).
-    /// </summary>
-    public required string Value { get; init; }
+    /// <summary>The value to set, read from its text by the design's front-end (<c>IHdlFrontend.ParseValue</c>, v3.2.5 D3).</summary>
+    public required Ir.IrValue Value { get; init; }
 
     /// <summary>The part of <see cref="Signal"/> driven (<c>p.lo</c>, <c>v(3)</c>; see <see cref="Ir.IrDesign.ResolvePort"/>), or null for the whole port.</summary>
     public Ir.IrPath? Part { get; init; }

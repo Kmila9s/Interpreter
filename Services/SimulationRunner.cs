@@ -164,7 +164,7 @@ public class SimulationRunner : IDisposable
                 foreach (var clk in config.Clocks)
                 {
                     if (now == 0)
-                        _engine.Deposit(clk.Signal, clk.InitialHigh ? "1" : "0");
+                        _engine.Deposit(clk.Signal, Ir.IrValue.Logic(clk.InitialHigh ? '1' : '0'));
                     else if (clk.HalfPeriodFs > 0 && now % clk.HalfPeriodFs == 0)
                         _engine.ToggleClock(clk.Signal);
                 }

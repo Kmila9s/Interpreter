@@ -379,7 +379,7 @@ public class DeltaCycleEngine : IDisposable
     /// attributes see it and the processes sensitive to it wake (v3.2.3: explicit, no
     /// per-instant scan of every signal).
     /// </summary>
-    public void Deposit(IrSignal signal, string value, IrPath? part = null)
+    public void Deposit(IrSignal signal, IrValue value, IrPath? part = null)
     {
         var cell = _store.Cell(signal);
         var oldBoxed = cell.Value;
@@ -394,7 +394,12 @@ public class DeltaCycleEngine : IDisposable
     }
 
     /// <summary>A clock edge from outside the design: <paramref name="clock"/> goes to the other level.</summary>
-    public void ToggleClock(IrSignal clock) => Deposit(clock, Read(clock).ToString() == "1" ? "0" : "1");
+    public void ToggleClock(IrSignal clock)
+    {
+        var level = Read(clock);
+        bool high = level.Kind == IrValueKind.Logic ? level.LogicChar == '1' : level.ToString() == "1";
+        Deposit(clock, IrValue.Logic(high ? '0' : '1'));
+    }
 
     /// <summary>
     /// Initializes the engine with a new run of <paramref name="design"/>: its own store, started
