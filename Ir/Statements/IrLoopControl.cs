@@ -29,7 +29,7 @@ public sealed class IrLoopControl : IrStatement
 
     internal override Flow Execute(Executor x)
     {
-        if (Condition is { } c && !Truth.Of(c.Evaluate())) return Flow.Next;
+        if (Condition is { } c && !c.Holds()) return Flow.Next;
         return IsExit ? Flow.Exit(Label) : Flow.NextIteration(Label);
     }
 }

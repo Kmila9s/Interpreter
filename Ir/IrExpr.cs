@@ -121,6 +121,17 @@ public sealed class IrExpr
     public object Evaluate() => EvaluateResult().Value!;
 
     /// <summary>
+    /// The truth of the expression now, as a condition (<see cref="Truth"/>): an expression with an operator
+    /// is read packed, without the temporary <see cref="EvaluateResult"/> builds (v3.2.6 R1).
+    /// </summary>
+    internal bool Holds()
+    {
+        if (Infix is not null || Postfix.Length == 1) return Truth.Of(EvaluateResult().Value);
+        try { return Truth.Of(EvaluateValue(null, out _)); }
+        catch (SimulationRuntimeException e) { throw e.At(SourceLine); }
+    }
+
+    /// <summary>
     /// The current value with its type, width and type mark; <paramref name="target"/> names the
     /// assigned object in a malformed-expression error.
     /// </summary>

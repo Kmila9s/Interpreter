@@ -118,8 +118,8 @@ public partial class Operator
         OperatorType == OperatorType.ARITH_OPERATION && own.Type is DATATYPES.STD_LOGIC or DATATYPES.BIT && other.Type is DATATYPES.INTEGER or DATATYPES.NATURAL;
 
     private IrValue Natural(IrValue v, OperandForm own, OperandForm other) =>
-        LogicAsBoolean(own, other) ? IrValues.Of(Truth.Of(Box(v, own)), IrTypeKind.Boolean)
-        : LogicAsInteger(own, other) ? IrValues.Of(Truth.Of(Box(v, own)) ? 1 : 0, IrTypeKind.Integer)
+        LogicAsBoolean(own, other) ? IrValues.Of(Truth.Of(v), IrTypeKind.Boolean)
+        : LogicAsInteger(own, other) ? IrValues.Of(Truth.Of(v) ? 1 : 0, IrTypeKind.Integer)
         : v;
 
     private OperandForm NaturalForm(OperandForm own, OperandForm other) =>
@@ -279,7 +279,7 @@ public partial class Operator
 
     private object BooleanLogic(IrValue l, IrValue r)
     {
-        bool b1 = Truth.Of(Box(l, null)), b2 = Truth.Of(Box(r, null));
+        bool b1 = Truth.Of(l), b2 = Truth.Of(r);
         return _op switch
         {
             "and" => b1 && b2,

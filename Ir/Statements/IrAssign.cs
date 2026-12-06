@@ -240,7 +240,7 @@ public sealed class IrAssign : IrStatement
             case ConditionalAssignment c:
                 if (!c.TargetDeclared) return null;
                 foreach (var branch in _branches)
-                    if (branch.IsDefault || branch.Condition is { } condition && Truth.Of(condition.Evaluate()))
+                    if (branch.IsDefault || branch.Condition is { } condition && condition.Holds())
                         return branch;
                 return null;
             case SelectedAssignment s:

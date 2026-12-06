@@ -33,7 +33,7 @@ public sealed class IrIf : IrStatement
     {
         foreach (var branch in Branches)
         {
-            if (!branch.IsElse && (branch.Condition is null || !Truth.Of(branch.Condition.Evaluate()))) continue;
+            if (!branch.IsElse && (branch.Condition is null || !branch.Condition.Holds())) continue;
             x.ConditionTaken(branch.ConditionLine);
             x.PushBlock(branch.Body);
             break;

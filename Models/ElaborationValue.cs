@@ -19,15 +19,21 @@ internal static class ElaborationValue
         Of(ExpressionCompiler.Compile(text, scope, line), text, line, what, requireStatic);
 
     /// <summary><see cref="Of(string, HashSet{Variable}, int, string, bool)"/> of an expression already compiled from <paramref name="text"/>.</summary>
-    public static Variable Of(Ir.IrExpr expression, string text, int line, string what, bool requireStatic = true)
+    public static Variable Of(Ir.IrExpr expression, string text, int line, string what, bool requireStatic = true) =>
+        Checked(expression, text, line, what, requireStatic).EvaluateResult();
+
+    /// <summary>
+    /// <paramref name="expression"/>, after reporting (as GHDL rejects it) a read of an object that changes where
+    /// VHDL needs a static value; Kmila elaborates with the value the object has then (rule 26).
+    /// </summary>
+    private static Ir.IrExpr Checked(Ir.IrExpr expression, string text, int line, string what, bool requireStatic)
     {
         if (requireStatic && ChangingObject(expression.Postfix) is { } read)
-            // GHDL rejects it; Kmila elaborates with the value the object has then (rule 26).
             Services.SkipDiagnosticLog.Instance.AddConformance("GHDL-NOT-STATIC", read.Name,
                 $"{what} must be a static expression: '{text}' reads {(read.IsPort ? "port" : "the signal or variable")} \"{read.Name}\" " +
                 "(only literals, constants, generics and generate parameters, LRM 11.8)",
                 $"elaborates it with the value \"{read.Name}\" has before the simulation starts (its initial value)", line);
-        return expression.EvaluateResult();
+        return expression;
     }
 
     /// <summary>The integer value of <paramref name="text"/> (see <see cref="Of"/>).</summary>
@@ -49,7 +55,7 @@ internal static class ElaborationValue
 
     /// <summary>The truth of <paramref name="text"/> (see <see cref="Of"/>).</summary>
     public static bool Bool(string text, HashSet<Variable> scope, int line, string what) =>
-        Truth.Of(Of(text, scope, line, what).Value);
+        Checked(ExpressionCompiler.Compile(text, scope, line), text, line, what, requireStatic: true).Holds();
 
     /// <summary>The first object of <paramref name="postfix"/> whose value changes while simulating (a signal, a variable, a port).</summary>
     private static Variable? ChangingObject(IEnumerable<object> postfix)

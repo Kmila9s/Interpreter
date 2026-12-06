@@ -134,7 +134,7 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
             // Empty condition (`assert;`) treated as false so it fires — an
             // unconditional testbench signal. Uncommon but defined by LRM. A
             // condition that did not compile fires too.
-            conditionHolds = _condition is { } condition && Truth.Of(condition.Evaluate());
+            conditionHolds = _condition is { } condition && condition.Holds();
         }
         catch (Exception e) when (e is not (SimulationRuntimeException or Services.Execution.FunctionEndedRun))
         {

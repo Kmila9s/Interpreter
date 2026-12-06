@@ -20,6 +20,18 @@ public static class Truth
         _ => false,
     };
 
+    /// <summary>
+    /// True when the packed <paramref name="value"/> holds (v3.2.6 R1): a boolean is itself, a number is
+    /// false, anything else is read by its text (a <c>std_ulogic</c> through <c>??</c>) — the reading
+    /// <see cref="Of(object?)"/> gives its boxed form.
+    /// </summary>
+    public static bool Of(Ir.IrValue value) => value.Kind switch
+    {
+        Ir.IrValueKind.Boolean => value.Bool,
+        Ir.IrValueKind.None or Ir.IrValueKind.Integer or Ir.IrValueKind.Real or Ir.IrValueKind.Time => false,
+        _ => OfText(value.ToString()),
+    };
+
     private static bool OfText(string s)
     {
         if (bool.TryParse(s, out bool b)) return b;
