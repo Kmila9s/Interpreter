@@ -39,10 +39,8 @@ public class SignalScheduler
         /// <summary>True when due in the next delta (zero delay, or matured).</summary>
         public bool Now;
         public (int Start, int Width)? Span;
-        /// <summary>The value (for a part, its characters), packed (v3.2.5 D2).</summary>
+        /// <summary>The value (for a part, its characters), packed (v3.2.5 D2; the only form since v3.2.6 R2).</summary>
         public IrValue Value;
-        /// <summary>The same value as the object the assignment produced: what the parsed readers see.</summary>
-        public object Boxed = string.Empty;
         public int Line;
         public long Seq;
     }
@@ -51,10 +49,8 @@ public class SignalScheduler
     private sealed class Driver
     {
         public required object Owner;
-        /// <summary>The driving value, packed (v3.2.5 D2).</summary>
+        /// <summary>The driving value, packed (v3.2.5 D2; the only form since v3.2.6 R2).</summary>
         public IrValue Value;
-        /// <summary>The same driving value as an object: the one the last whole write produced, or the text of a part write.</summary>
-        public object? Boxed;
         /// <summary>The positions (characters of the value) this driver drives; null = the whole signal.</summary>
         public bool[]? Covers;
         /// <summary>Pending transactions in time order (the ones due now first, in statement order).</summary>
@@ -70,12 +66,18 @@ public class SignalScheduler
         public bool? Resolved;
         /// <summary>The signal's value before any driver existed: a new driver's initial driving value.</summary>
         public IrValue Initial;
-        public object? InitialBoxed;
         /// <summary>The signal's type: how a driving value packs.</summary>
         public IrTypeKind Kind;
 
         /// <summary><paramref name="value"/> packed as a value of this signal.</summary>
         public IrValue Pack(object? value) => IrValues.Of(value, Kind, Signal.EnumLiterals);
+
+        /// <summary>
+        /// An assigned <paramref name="value"/> packed as a driving value: the whole signal's (an
+        /// <c>(others => c)</c> taking the signal's width), or a part's characters.
+        /// </summary>
+        public IrValue PackAssigned(object? value, bool part) =>
+            Pack(part || value is null ? value : HdlLiteral.ExpandOthers(value, Signal.Size));
     }
 
     /// <summary>Owner of writes made outside any process (tests, legacy callers).</summary>
@@ -164,8 +166,7 @@ public class SignalScheduler
                     Now = e.AfterFs <= 0,
                     AtFs = e.AfterFs <= 0 ? _nowFs : _nowFs + (ulong)e.AfterFs,
                     Span = span,
-                    Value = signal.Pack(e.Value),
-                    Boxed = e.Value,
+                    Value = signal.PackAssigned(e.Value, span is not null),
                     Line = CallSiteLine ?? sourceLine,
                     Seq = ++_seq,
                 };
@@ -197,9 +198,8 @@ public class SignalScheduler
         {
             var signal = SignalOf(target);
             var driver = DriverOf(signal, ExternalOwner, span, wholeDriver: false, line: 0);
-            Drive(signal, driver, span, value);
-            var (packed, boxed) = Resolved(signal);
-            Write(signal, packed, boxed);
+            Drive(signal, driver, span, signal.PackAssigned(value, span is not null));
+            Write(signal, Resolved(signal));
         }
     }
 
@@ -209,7 +209,6 @@ public class SignalScheduler
             _signals[target] = signal = new SignalDrivers
             {
                 Signal = target,
-                InitialBoxed = target.Value,
                 Initial = StoreCell.PackedOf(target),
                 Kind = Ir.Vhdl.VhdlTypes.KindOf(target),
             };
@@ -218,34 +217,26 @@ public class SignalScheduler
 
     /// <summary>
     /// Sets <paramref name="driver"/>'s driving value from a write of <paramref name="value"/> to
-    /// <paramref name="span"/> (null: the whole signal, the object kept as the assignment produced it).
+    /// <paramref name="span"/> (null: the whole signal).
     /// </summary>
-    private static void Drive(SignalDrivers signal, Driver driver, (int Start, int Width)? span, object? value, IrValue? packed = null)
-    {
-        if (span is { } part)
-        {
-            string text = VectorIndexing.Write(signal.Signal, driver.Boxed?.ToString() ?? string.Empty, part, value?.ToString() ?? string.Empty);
-            driver.Boxed = text;
-            driver.Value = signal.Pack(text);
-            return;
-        }
-        object whole = HdlLiteral.ExpandOthers(value!, signal.Signal.Size);
-        driver.Boxed = whole;
-        driver.Value = packed is { } p && ReferenceEquals(whole, value) ? p : signal.Pack(whole);
-    }
+    private static void Drive(SignalDrivers signal, Driver driver, (int Start, int Width)? span, IrValue value) =>
+        driver.Value = span is { } part
+            ? signal.Pack(VectorIndexing.Write(signal.Signal, driver.Value.ToString(), part, value.ToString()))
+            : value;
 
     /// <summary>
-    /// Writes the resolved value to the signal's object and returns its packed value as held
-    /// (the object's setter may fit it to the declared shape).
+    /// Writes the resolved value to the signal's run cell (v3.2.6 R2: packed, the object readers box it when
+    /// they read) and returns it as held.
     /// </summary>
-    private static IrValue Write(SignalDrivers signal, IrValue packed, object? boxed)
+    private static IrValue Write(SignalDrivers signal, IrValue packed)
     {
-        signal.Signal.Value = boxed!;
         if (StoreCell.Of(signal.Signal) is { } cell)
         {
-            cell.Packs(boxed!, packed);
-            return cell.Packed;
+            cell.Write(packed);
+            return packed;
         }
+        // An object outside a run's store (a test's own scheduler): its setter fits the value to its shape.
+        signal.Signal.Value = Operator.Box(packed, null)!;
         return StoreCell.PackedOf(signal.Signal);
     }
 
@@ -284,7 +275,7 @@ public class SignalScheduler
             bool partial = span is not null && !wholeDriver;
             if (!resolved && signal.Drivers.Count > 0 && (!partial || signal.Drivers.Exists(d => d.Covers is null)))
                 throw SeveralSources(signal, line);
-            driver = new Driver { Owner = owner, Value = signal.Initial, Boxed = signal.InitialBoxed };
+            driver = new Driver { Owner = owner, Value = signal.Initial };
             if (partial) driver.Covers = new bool[Width(signal.Signal)];
             signal.Drivers.Add(driver);
         }
@@ -396,15 +387,15 @@ public class SignalScheduler
                     while (n < w.Count && w[n].Now)
                     {
                         var t = w[n++];
-                        Drive(signal, driver, t.Span, t.Boxed, t.Value);
+                        Drive(signal, driver, t.Span, t.Value);
                         if (t.Line > 0) line = t.Line;
                     }
                     if (n > 0) w.RemoveRange(0, n);
                 }
                 object? beforeBoxed = signal.Signal.Value;
                 var before = StoreCell.PackedOf(signal.Signal);
-                var (after, afterBoxed) = Resolved(signal);
-                if (before != after && before != Write(signal, after, afterBoxed))
+                var after = Resolved(signal);
+                if (before != after && before != Write(signal, after))
                 {
                     changed[signal.Signal] = line;
                     oldValues[signal.Signal] = beforeBoxed;
@@ -422,16 +413,16 @@ public class SignalScheduler
     /// when that driver covers it whole, else per position the resolution of the
     /// drivers covering it (positions no driver covers keep their value).
     /// </summary>
-    private static (IrValue Packed, object? Boxed) Resolved(SignalDrivers signal)
+    private static IrValue Resolved(SignalDrivers signal)
     {
         var drivers = signal.Drivers;
-        if (drivers.Count == 1 && drivers[0].Covers is null) return (drivers[0].Value, drivers[0].Boxed);
-        string current = signal.Signal.Value?.ToString() ?? string.Empty;
+        if (drivers.Count == 1 && drivers[0].Covers is null) return drivers[0].Value;
+        string current = StoreCell.PackedOf(signal.Signal).ToString();
         var result = current.ToCharArray();
         var driven = new bool[result.Length];
         foreach (var d in drivers)
         {
-            string value = d.Boxed?.ToString() ?? string.Empty;
+            string value = d.Value.ToString();
             int n = Math.Min(value.Length, result.Length);
             for (int i = 0; i < n; i++)
             {
@@ -440,8 +431,7 @@ public class SignalScheduler
                 driven[i] = true;
             }
         }
-        string resolved = new(result);
-        return (signal.Pack(resolved), resolved);
+        return signal.Pack(new string(result));
     }
 
     /// <summary>
