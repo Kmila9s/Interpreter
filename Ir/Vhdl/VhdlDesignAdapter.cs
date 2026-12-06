@@ -96,10 +96,12 @@ public static class VhdlDesignAdapter
         var signals = arch.Signals.Where(s => s.AliasOf is null).Select(s => Lower(s, s.IsConstant ? IrObjectKind.Constant : IrObjectKind.Signal)).ToList();
         // The implicit signals the statements read (`S'delayed(T)`, LRM 16.2.3, G145) are signals of the design,
         // each driven by its equivalent process (`R <= transport S after T`), a concurrent unit like any other.
-        var tasks = GenerateBlock.Flatten(arch.Tasks).ToList();
-        var implicitSignals = tasks.SelectMany(ImplicitSignalsRead).Distinct().ToList();
+        // A concurrent assignment is lowered once, here: its body gives both what it reads and its unit.
+        var tasks = GenerateBlock.Flatten(arch.Tasks).Select(t => (Task: t, Body: t is IAssignment ? VhdlStatementLowering.Lower([t]) : null)).ToList();
+        var implicitSignals = tasks.SelectMany(t => IrWalk.Descendants(t.Body ?? (t.Task as Process)?.Statements ?? []))
+            .SelectMany(s => IrReads.Objects(s.ReadItems)).OfType<ImplicitSignal>().Distinct().ToList();
         signals.AddRange(implicitSignals.Select(r => Lower(r, IrObjectKind.Signal)));
-        tasks.AddRange(implicitSignals.Select(r => r.Driver));
+        tasks.AddRange(implicitSignals.Select(r => (Task: (object)r.Driver, Body: (IReadOnlyList<IrStatement>?)null)));
 
         // Sensitivity lists name objects of the architecture scope (compared by name, as VHDL does).
         var byName = new Dictionary<Variable, IrSignal>();
@@ -111,7 +113,7 @@ public static class VhdlDesignAdapter
         // The names a statement reads: the objects, and the aliases that stand for them (G138).
         HashSet<Variable> readable = [.. objectCells, .. arch.Signals.Where(s => s.AliasOf is not null)];
         var processes = tasks
-            .Select(task => ProcessOf(task, readable, Named, Lower))
+            .Select(t => ProcessOf(t.Task, t.Body, readable, Named, Lower))
             .ToList();
         foreach (var process in processes) IrBind.Body(process.Body, scope);
         HashSet<Variable> visible = [.. objectCells, .. generics.Select(g => cells[g])];
@@ -133,19 +135,14 @@ public static class VhdlDesignAdapter
         };
     }
 
-    /// <summary>The implicit signals (<c>S'delayed(T)</c>) the statements of <paramref name="task"/> read.</summary>
-    private static IEnumerable<ImplicitSignal> ImplicitSignalsRead(object task) => task switch
-    {
-        Process p => IrWalk.Descendants(p.Statements).SelectMany(s => IrReads.Objects(s.ReadItems)).OfType<ImplicitSignal>(),
-        IAssignment => IrReads.Objects(VhdlStatementLowering.Lower([task]).SelectMany(s => s.ReadItems)).OfType<ImplicitSignal>(),
-        _ => [],
-    };
-
     /// <summary>The signals read by the actuals of <paramref name="call"/>'s <c>in</c> and <c>inout</c> formals (LRM 11.4).</summary>
     private static IEnumerable<Variable> InputSignals(ProcedureCallStatement call) => IrReads.Signals(call.InputReads ?? [], call.Scope);
 
-    /// <summary>The concurrent unit <paramref name="task"/> (a process or a concurrent statement).</summary>
-    private static IrProcess ProcessOf(object task, HashSet<Variable> objects,
+    /// <summary>
+    /// The concurrent unit <paramref name="task"/> (a process or a concurrent statement); <paramref name="lowered"/>
+    /// is the body of a concurrent assignment, already lowered.
+    /// </summary>
+    private static IrProcess ProcessOf(object task, IReadOnlyList<IrStatement>? lowered, HashSet<Variable> objects,
         Func<IEnumerable<Variable>, List<IrSignal>> named, Func<Variable, IrObjectKind, IrSignal> lower)
     {
         switch (task)
@@ -187,7 +184,7 @@ public static class VhdlDesignAdapter
             {
                 // A concurrent assignment is sensitive to what it reads (LRM 11.6), from its compiled
                 // pieces (v3.2.5 D5); reading the time (now, 'stable…) it runs every delta.
-                var body = VhdlStatementLowering.Lower([task]);
+                var body = lowered ?? VhdlStatementLowering.Lower([task]);
                 var items = ((IrAssign)body[0]).ReadItems.ToList();
                 bool everyDelta = IrReads.ReadsTime(items);
                 return new IrProcess
