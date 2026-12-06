@@ -152,7 +152,7 @@ Utility / Singleton Services
 ├── OperationDetector       - Operation type classification
 ├── StandardFunctions       - IEEE standard library functions (static)
 ├── SignalAttributeHandler  - Signal attribute tracking (singleton)
-├── SignalScheduler         - Delta cycle signal update scheduling
+├── SignalScheduler         - Delta cycle signal update scheduling (drivers and transactions hold packed IrValues only, v3.2.6 R2)
 ├── DeltaCycleEngine        - Delta cycle simulation coordinator (IDisposable)
 ├── SignalHistory           - Signal value recording for waveforms
 ├── PackageRegistry         - Package constants/functions/procedures (singleton)
@@ -193,7 +193,7 @@ Models
 
 IR Namespace (Interpreter.Ir) - the language-neutral design the engine runs (Fase 2, v3.2.1)
 ├── IrDesign                - Name, Ports, Generics, Signals (body signals/constants), Processes,
-│                             LineMap; Objects (ports ∪ body objects); ResolvePort("v(3)")
+│                             LineMap; Objects (ports ∪ body objects)
 ├── IrSignal                - One object as data: Name, Kind (port/generic/signal/constant/variable),
 │                             PortMode, Type (logic, vector, bit, boolean, integer, enum, record,
 │                             array, character, string), Width, Range, Signed, Layout, EnumLiterals
@@ -205,15 +205,19 @@ IR Namespace (Interpreter.Ir) - the language-neutral design the engine runs (Fas
 │                             evaluated against current values (v3.2.2); the single evaluator
 ├── IrPath                  - A part of a port (v(3), v(7 downto 4), p.lo) resolved once (v3.2.3)
 ├── DesignCells             - Owner of a design's runnable objects: IrSignal.Index, slot of each
-│                             object (v3.2.5); SignalOf, ResolvePort
+│                             object (v3.2.5); SignalOf
 ├── SignalStore             - Per run (v3.2.5): one cell per object index, created by
-│                             DeltaCycleEngine.Initialize(design, RunSeed); Read/Write as IrValue
+│                             DeltaCycleEngine.Initialize(design, RunSeed); Read/Write as IrValue;
+│                             a StoreCell holds the value as last written (packed by the scheduler,
+│                             StoreCell.Write; boxed only when a parsed reader asks, v3.2.6 R2)
 ├── EvalContext             - Per run: store + strict rule, ambient only inside the engine's
 │                             synchronous segments (replaced RunRules in v3.2.5)
 ├── Statements/             - IrStatement and its kinds, each runs itself on the executor (v3.2.3):
 │                             IrAssign, IrIf/IrBranch, IrCase, IrLoop, IrLoopControl, IrWait,
 │                             IrReturn, IrCall, IrAction (report/assert/null/textio/end)
 ├── Vhdl/VhdlStatementLowering - Lowers the parsed statements to IrStatement (v3.2.3)
+├── Vhdl/VhdlPorts          - A port path in VHDL syntax ("v(3)", "p.lo") resolved against a design's
+│                             ports (v3.2.6 A; the UI/CLI/API reach it as IHdlFrontend.ResolvePort)
 └── Vhdl/VhdlDesignAdapter  - Lowers an Entity + architecture to IrDesign (the VHDL front-end's
                               Lower; Kmila.Frontend exposes it as ParsedUnit.IrOf / DesignResult.Ir)
 
@@ -292,9 +296,9 @@ Placeholder
 *   **`VariableSyntetizer.cs`**: Parses variable/signal/port/generic/constant declarations with custom type support
 
 **Simulation Engine:**
-*   **`DeltaCycleEngine.cs`**: Coordinates the delta cycles over the IR: runs each unit's `ProcessState` on the executor, commits the drivers, records history and attributes, wakes by `IrSignal`. Time is a `SimTime` (fs, delta). Writes from outside the design go through `Deposit(IrSignal, value, IrPath?)` / `ToggleClock`, reads through `Read(IrSignal)` (v3.2.3). Live-replay hooks: `OnFrameEmitted(FrameEmittedArgs)` (per-delta changed signals + their source lines), `Pause()`/`Resume()`/`StepOneDelta()`, `History`, and — 2026-05-27 — `OnConditionEvaluated(int line)` which fires when an `if`/`elsif` branch is taken or a `case` arm matches, so breakpoints can pause on a condition line that has no signal assignment.
+*   **`DeltaCycleEngine.cs`**: Coordinates the delta cycles over the IR: runs each unit's `ProcessState` on the executor, commits the drivers, records history and attributes, wakes by `IrSignal`. Time is a `SimTime` (fs, delta). Writes from outside the design go through `Deposit(IrSignal, value, IrPath?)` / `ToggleClock`, reads through `Read(IrSignal)` (v3.2.3). `NextEventFs` is the one definition of the design's next instant (a driver's transaction or a timed wake) and `RunUntilAsync(fs)` runs every such instant before `fs` at its exact time (v3.2.6 A); `RunInstantAsync(fs, writes)` is one instant of a driver that writes from outside (the design's instants before it, then the writes and the step, unless the design ended the run): Visual Run (10 ns frames) and the development runner call it, and `SimulationRunner` reads `NextEventFs`, so no delay is rounded to their own instants. Live-replay hooks: `OnFrameEmitted(FrameEmittedArgs)` (per-delta changed signals + their source lines), `Pause()`/`Resume()`/`StepOneDelta()`, `History`, and — 2026-05-27 — `OnConditionEvaluated(int line)` which fires when an `if`/`elsif` branch is taken or a `case` arm matches, so breakpoints can pause on a condition line that has no signal assignment.
 *   **`SignalScheduler.cs`**: Manages signal update scheduling for current and future delta cycles (`after` clause support)
-*   **`SignalHistory.cs`**: Records each `IrSignal`'s changes at their `SimTime` (fs, delta) for waveform export (VCD, CSV, Text); the VCD reads its metadata from the IR. v3.2.3 replaced the packed `tick*1000+delta` key, which aliased a commit at delta 1000 with the next tick and overflowed past ~9.2 s at 1 fs.
+*   **`SignalHistory.cs`**: Records each `IrSignal`'s changes at their `SimTime` (fs, delta) for waveform export (VCD, CSV, Text); the VCD reads its metadata from the IR and each column formats the packed `IrValue` by its kind (v3.2.6 R3). v3.2.3 replaced the packed `tick*1000+delta` key, which aliased a commit at delta 1000 with the next tick and overflowed past ~9.2 s at 1 fs.
 
 **Services and Registries:**
 *   **`StandardFunctions.cs`**: Implements IEEE standard library functions (edge detection, type conversions, vector operations)
