@@ -101,6 +101,12 @@ internal sealed class ExpressionCompiler
         if (ReservedNames.IsReserved(name))
             throw new ParserException($"'{name}' is a reserved word, not a name, in '{_text}'", SourceLine, 0, name);
         _undeclared.Add(name);   // reported once the text is known to be an expression (Compile)
+        return UnknownOfShape(name);
+    }
+
+    /// <summary>An all-'U' operand named <paramref name="name"/>, of the width of the expression's shape when known.</summary>
+    private Variable UnknownOfShape(string name)
+    {
         int width = _shape is { Type: Constants.DATATYPES.STD_LOGIC_VECTOR, Size: > 0 } s ? s.Size : 1;
         return width > 1
             ? new Variable(name, new string('U', width), Constants.DATATYPES.STD_LOGIC_VECTOR) { Size = width }
@@ -277,6 +283,24 @@ internal sealed class ExpressionCompiler
             // Handle aggregate expressions like (others => '0')
             if (currentItem.ToLower() == "others")
             {
+                // G144: `others` outside an aggregate choice (`x <= others(9 downto 0);`) is no
+                // primary at all (GHDL: «unexpected token 'others' in a primary»). Rule 26 (I5):
+                // no meaning to run — the expression reads 'U' and `kmila check` reports GHDL's error.
+                bool inAggregate = items.Count > 0 && items[^1] is Operator { OperatorName: "(" };
+                bool choice = _currentSyntetizeIndex + 1 < _data.Length && _data[_currentSyntetizeIndex + 1] == "=>";
+                if (!inAggregate || !choice)
+                {
+                    int next = _currentSyntetizeIndex + 1;
+                    int after = next < _data.Length && _data[next] == "(" && MatchingClose(next) is var close and >= 0 ? close + 1 : next;
+                    string written = string.Join(" ", _data[_currentSyntetizeIndex..after]);
+                    _currentSyntetizeIndex = after;
+                    SkipDiagnosticLog.Instance.AddConformance("GHDL-OTHERS-PRIMARY", "others",
+                        "unexpected token 'others' in a primary",
+                        $"reads 'U' for '{written}' ('others' only names the remaining choices of an aggregate, as in (others => '0'))",
+                        SourceLine);
+                    items.Add(UnknownOfShape("others"));
+                    continue;
+                }
                 // The leading `(` of the aggregate was already pushed onto
                 // `items` by a previous loop iteration that fell through to
                 // the generic operator path. ParseOthersAggregate consumes
