@@ -170,7 +170,8 @@ public sealed class ReportMessage
 
     private sealed class ObjectValue(Variable v) : Part
     {
-        public override string Text() => v.Value is string s ? s : v.Value?.ToString() ?? string.Empty;
+        // Its value packed, written by its text (v3.2.6 D8: never by the CLR type of an object).
+        public override string Text() => Ir.StoreCell.PackedOf(v).ToString();
 
         public override IEnumerable<object> Reads => [v];
     }
@@ -281,11 +282,12 @@ public sealed class ReportMessage
         public string Text(out bool indexed)
         {
             if (_error is not null) throw _error;
-            var value = _value!.EvaluateResult();
-            string raw = value.Value is bool b ? (b ? "true" : "false") : value.Value?.ToString() ?? string.Empty;
+            // The value packed: a boolean is written by its kind (VHDL's `true`), anything else by its text (v3.2.6 D8).
+            var value = _value!.EvaluateArgument(out _);
+            string raw = value.Kind == Ir.IrValueKind.Boolean ? (value.Bool ? "true" : "false") : value.ToString();
             string text = _type switch
             {
-                "time" => PhysicalTime.TryFs(value.Value, out long fs) ? PhysicalTime.Image(fs) : raw,
+                "time" => PhysicalTime.TryFs(raw, out long fs) ? PhysicalTime.Image(fs) : raw,
                 "std_logic" or "std_ulogic" or "bit" or "character" => $"'{raw.Trim('\'')}'",
                 "boolean" => raw.ToLowerInvariant(),
                 _ => raw,
