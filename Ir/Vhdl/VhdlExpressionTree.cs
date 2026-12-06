@@ -167,6 +167,8 @@ internal static class VhdlExpressionTree
         {
             if (a.Part is null && a.AttributeName is "length" or "left" or "right" or "high" or "low" or "ascending")
                 return RangeAttributeOf(a.Signal, a.AttributeName);
+            // `S'delayed(T)` is a read of its implicit signal (driven by its own equivalent process, G145).
+            if (a.Implicit is { } implicitSignal) return Object(implicitSignal);
             // Of an element or a slice (`clk_in(i)'event`): of that part.
             var signal = a.Part is { } part ? Index(part) : Object(a.Signal);
             var kind = a.AttributeName switch
@@ -175,6 +177,7 @@ internal static class VhdlExpressionTree
                 "active" => IrAttributeKind.Active,
                 "last_value" => IrAttributeKind.LastValue,
                 "stable" => IrAttributeKind.Stable,
+                "quiet" => IrAttributeKind.Quiet,
                 var other => throw new InvalidOperationException($"internal: attribute '{other}' of '{a.Signal.Name}' has no IR form"),
             };
             return kind == IrAttributeKind.LastValue

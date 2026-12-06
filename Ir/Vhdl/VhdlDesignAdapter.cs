@@ -1,4 +1,5 @@
 using Interpreter.Interfaces;
+using Interpreter.Models;
 using Interpreter.Repositories;
 using Interpreter.Services;
 using Parser.Models;
@@ -93,6 +94,12 @@ public static class VhdlDesignAdapter
             };
         // An alias of an object is not an object of its own (G138): its references read and write the target.
         var signals = arch.Signals.Where(s => s.AliasOf is null).Select(s => Lower(s, s.IsConstant ? IrObjectKind.Constant : IrObjectKind.Signal)).ToList();
+        // The implicit signals the statements read (`S'delayed(T)`, LRM 16.2.3, G145) are signals of the design,
+        // each driven by its equivalent process (`R <= transport S after T`), a concurrent unit like any other.
+        var tasks = GenerateBlock.Flatten(arch.Tasks).ToList();
+        var implicitSignals = tasks.SelectMany(ImplicitSignalsRead).Distinct().ToList();
+        signals.AddRange(implicitSignals.Select(r => Lower(r, IrObjectKind.Signal)));
+        tasks.AddRange(implicitSignals.Select(r => r.Driver));
 
         // Sensitivity lists name objects of the architecture scope (compared by name, as VHDL does).
         var byName = new Dictionary<Variable, IrSignal>();
@@ -103,7 +110,7 @@ public static class VhdlDesignAdapter
         HashSet<Variable> objectCells = [.. ports.Concat(signals).Select(s => cells[s])];
         // The names a statement reads: the objects, and the aliases that stand for them (G138).
         HashSet<Variable> readable = [.. objectCells, .. arch.Signals.Where(s => s.AliasOf is not null)];
-        var processes = GenerateBlock.Flatten(arch.Tasks)
+        var processes = tasks
             .Select(task => ProcessOf(task, readable, Named, Lower))
             .ToList();
         foreach (var process in processes) IrBind.Body(process.Body, scope);
@@ -125,6 +132,14 @@ public static class VhdlDesignAdapter
             Instances = [.. arch.Instances.Select(i => new IrInstance(i, scope, visible))],
         };
     }
+
+    /// <summary>The implicit signals (<c>S'delayed(T)</c>) the statements of <paramref name="task"/> read.</summary>
+    private static IEnumerable<ImplicitSignal> ImplicitSignalsRead(object task) => task switch
+    {
+        Process p => IrWalk.Descendants(p.Statements).SelectMany(s => IrReads.Objects(s.ReadItems)).OfType<ImplicitSignal>(),
+        IAssignment => IrReads.Objects(VhdlStatementLowering.Lower([task]).SelectMany(s => s.ReadItems)).OfType<ImplicitSignal>(),
+        _ => [],
+    };
 
     /// <summary>The signals read by the actuals of <paramref name="call"/>'s <c>in</c> and <c>inout</c> formals (LRM 11.4).</summary>
     private static IEnumerable<Variable> InputSignals(ProcedureCallStatement call) => IrReads.Signals(call.InputReads ?? [], call.Scope);

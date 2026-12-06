@@ -28,6 +28,7 @@ internal static class VhdlTypes
         Length = v.ElementSize > 0 ? v.ArrayLength : 0,
         StaticValue = kind is IrObjectKind.Constant or IrObjectKind.Generic ? v.Value?.ToString() : null,
         InitialValue = kind == IrObjectKind.Variable && v.Value is string or long or int or bool ? v.Value.ToString() : null,
+        IsImplicit = v is Models.ImplicitSignal,
     };
 
     /// <summary>The IR port mode of a VHDL port.</summary>

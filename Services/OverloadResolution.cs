@@ -222,11 +222,13 @@ internal static class OverloadResolution
             FieldRead r when r.Path.StaticFieldKind is FieldKind.Real => new(Kind.Real),   // `ztemp.re` of a complex (C24b)
             FieldRead r when r.Path.StaticShape is { } field => OfObject(field), // `a.re` (G135)
             TypeAttribute t => new(t.ScalarKind switch { "real" => Kind.Real, "integer" => Kind.Integer, _ => Kind.Unknown }), // `REAL'HIGH` (C24b)
+            // `S'delayed(T)`: a value of S's type (its implicit signal).
+            DeferredAttribute { Implicit: { } implicitSignal } => OfObject(implicitSignal),
             // `x'high` of a local sized at the call: an integer; `'event`, `'stable`: a boolean.
             DeferredAttribute a => new(a.AttributeName switch
             {
                 "length" or "left" or "right" or "high" or "low" => Kind.Integer,
-                "event" or "stable" or "active" => Kind.Boolean,
+                "event" or "stable" or "quiet" or "active" => Kind.Boolean,
                 _ => Kind.Unknown,
             }),
             string s when HdlLiteral.TryBits(s, out string bits) => new(bits.Length == 1 && s.StartsWith('\'') ? Kind.Logic : Kind.Vector),

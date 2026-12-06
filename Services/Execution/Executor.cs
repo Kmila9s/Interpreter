@@ -38,13 +38,18 @@ internal sealed class Executor
     // (branches taken, transactions) are its line — the parsed text's — not the body's.
     private CallFrame? _callSite;
 
+    // The process this executor runs (`process "stim"`), named in Kmila's own failures; null in a function body.
+    private readonly string? _owner;
+
     /// <summary>Creates an executor with an empty frame stack.</summary>
     /// <param name="scheduler">Where signal assignments go; null in a function body (every write immediate).</param>
     /// <param name="conditionTaken">Told the source line of each <c>if</c>/<c>case</c> branch taken (breakpoints).</param>
-    public Executor(SignalScheduler? scheduler, Action<int>? conditionTaken)
+    /// <param name="owner">The process it runs, as the user knows it; null in a function body.</param>
+    public Executor(SignalScheduler? scheduler, Action<int>? conditionTaken, string? owner = null)
     {
         Scheduler = scheduler;
         _conditionTaken = conditionTaken;
+        _owner = owner;
     }
 
     /// <summary>Where signal assignments go; null in a function body.</summary>
@@ -186,6 +191,7 @@ internal sealed class Executor
         }
         catch (FunctionEndedRun e) { Ended = e.End; return ended; }
         catch (SimulationRuntimeException e) when (!e.Located) { throw Locate(e); } // the wait may be in a body of another file
+        catch (Exception e) when (IsKmilaFailure(e)) { throw Internal(e); }
         finally { Activation.Current = current; }
     }
 
@@ -222,6 +228,36 @@ internal sealed class Executor
     {
         try { return Steps(); }
         catch (SimulationRuntimeException e) when (!e.Located) { throw Locate(e); }
+        catch (Exception e) when (IsKmilaFailure(e)) { throw Internal(e); }
+    }
+
+    /// <summary>
+    /// True for a failure of Kmila itself while a statement ran (not an error of the design, the end of the
+    /// run or a cancellation): it must say where (G145, rule 25). One an inner executor located (a function's)
+    /// is one too: it learns this executor's process.
+    /// </summary>
+    private static bool IsKmilaFailure(Exception e) => e is not (SimulationRuntimeException or Parser.Models.ParserException
+        or DeltaLimitExceededException or FunctionEndedRun or OperationCanceledException);
+
+    /// <summary>
+    /// <paramref name="failure"/> located at the statement that was running when it was thrown (the stack is
+    /// still intact: the top frame's last one), in the file of the subprogram body it ran in and in this
+    /// executor's process; an inner executor's located failure (a function's) only learns the process.
+    /// </summary>
+    private InternalRunException Internal(Exception failure)
+    {
+        if (failure is InternalRunException located) return located.In(_owner);
+        int line = 0;
+        string text = "(no statement)";
+        string? file = null;
+        if (_frames.Count > 0)
+        {
+            var top = _frames.Peek();
+            if (top.Pc > 0 && top.Pc <= top.Body.Count) { line = top.Body[top.Pc - 1].SourceLine; text = top.Body[top.Pc - 1].Text; }
+            foreach (var frame in _frames) // top first: the innermost call holds the failing statement
+                if (frame is CallFrame call) { file = call.Activation.Body.Definition.SourceFile; break; }
+        }
+        return new InternalRunException(failure, line, text, file, _owner);
     }
 
     /// <summary>

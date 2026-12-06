@@ -14,11 +14,17 @@ internal sealed class ProcessState
     public ProcessState(IrProcess unit, SignalScheduler scheduler, Action<int> conditionTaken)
     {
         Unit = unit;
-        Executor = new Executor(scheduler, conditionTaken);
+        Executor = new Executor(scheduler, conditionTaken, Describe(unit));
     }
 
     /// <summary>The unit it runs.</summary>
     public IrProcess Unit { get; }
+
+    /// <summary>The unit as the user knows it, for Kmila's own failures (G145): <c>process "stim"</c>, <c>the concurrent statement at line 13</c>.</summary>
+    private static string Describe(IrProcess unit) =>
+        unit.Label is { Length: > 0 } label ? $"process \"{label}\""
+        : unit.Origin == IrProcessOrigin.Equivalent ? $"the concurrent statement at line {unit.SourceLine}"
+        : $"the process at line {unit.SourceLine}";
 
     /// <summary>Runs it: its frames are where it is, kept while it waits.</summary>
     public Executor Executor { get; }

@@ -122,6 +122,8 @@ public enum IrAttributeKind
     LastValue,
     /// <summary><c>s'stable</c> or <c>s'stable(t)</c>: no change in the last <c>t</c>.</summary>
     Stable,
+    /// <summary><c>s'quiet</c> or <c>s'quiet(t)</c>: no transaction in the last <c>t</c> (Kmila reads it as <see cref="Stable"/>: no transaction model yet).</summary>
+    Quiet,
 }
 
 /// <summary>A signal attribute read while simulating; <paramref name="TimeFs"/> is the time of <c>'stable(t)</c>.</summary>

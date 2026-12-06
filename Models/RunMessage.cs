@@ -32,7 +32,8 @@ public sealed record RunMessage(string Text, string? Severity, ulong AtFs, int L
     /// <summary>
     /// A run failure as GHDL writes it: <c>file:line:@t:(error): reason</c> for an error of the
     /// design (an elaborated design's error names the file and line the user wrote, G82), or
-    /// <c>file:@t:(internal error): type: message</c> for Kmila's own failure. Never the stack:
+    /// <c>file:line:@t:(internal error): type: message — while running '…' in process "p"; …</c> for Kmila's own
+    /// failure (G145: located at the statement that was running; <c>file:@t:</c> only when no statement was). Never the stack:
     /// the host logs the exception.
     /// </summary>
     public static string Describe(Exception ex, string designFile, ulong atFs, Services.ElaborationLineMap? lines = null)
@@ -43,6 +44,7 @@ public sealed record RunMessage(string Text, string? Severity, ulong AtFs, int L
             SimulationRuntimeException e => new RunMessage(e.Reason, "error", atFs, e.Line, 0, e.File).Format(designFile),
             Parser.Models.ParserException e => new RunMessage(e.Reason, "error", atFs, e.Line, 0, e.File).Format(designFile),
             DeltaLimitExceededException e => new RunMessage(e.Message, "error", atFs).Format(designFile),
+            InternalRunException e => new RunMessage(e.Reason, "internal error", atFs, e.Line, 0, e.File).Format(designFile),
             _ => new RunMessage($"{located.GetType().Name}: {located.Message}", "internal error", atFs).Format(designFile),
         };
     }

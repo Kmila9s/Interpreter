@@ -661,7 +661,7 @@ internal sealed class ExpressionCompiler
         // as an integer). Without it, `to_unsigned(N, slot_cnt'length)`
         // tokens corrupted the surrounding function-call arg list and the
         // parser ran past `end architecture;` consuming tokens until EOF.
-        string[] validAttributes = ["event", "last_value", "stable", "active", "length", "high", "low", "left", "right", "ascending"];
+        string[] validAttributes = ["event", "last_value", "stable", "quiet", "delayed", "active", "length", "high", "low", "left", "right", "ascending"];
         if (!validAttributes.Contains(attributeName)) return (false, null!);
 
         // An object in scope, or a package constant (`TWO'length` in a package body, C24b).
@@ -670,19 +670,17 @@ internal sealed class ExpressionCompiler
         if (signal is null) return (false, null!);
 
         // Dynamic attributes: wrap in DeferredAttribute so Execute() re-evaluates.
-        if (attributeName is "event" or "last_value" or "stable" or "active")
+        if (attributeName is "event" or "last_value" or "stable" or "quiet" or "delayed" or "active")
         {
-            Constants.DATATYPES resultType = attributeName == "last_value"
+            Constants.DATATYPES resultType = attributeName is "last_value" or "delayed"
                 ? signal.Type
                 : Constants.DATATYPES.BOOLEAN;
 
-            // Peek ahead for `'stable(T)` argument. VECTORS_ATTRIBUTES tokens
-            // glue as `sig'stable`; the (T) part arrives as separate tokens.
-            long? timeArg = null;
-            if (attributeName == "stable")
-                timeArg = TryConsumeStableTimeArg();
+            // Peek ahead for the `(T)` of `'stable(T)`, `'quiet(T)`, `'delayed(T)`. VECTORS_ATTRIBUTES
+            // tokens glue as `sig'stable`; the (T) part arrives as separate tokens.
+            long? timeArg = attributeName is "stable" or "quiet" or "delayed" ? TryConsumeTimeArg(signalName, attributeName) : null;
 
-            return (true, new Models.DeferredAttribute(signal, attributeName, resultType, timeArg));
+            return (true, new Models.DeferredAttribute(signal, attributeName, resultType, timeArg, line: SourceLine));
         }
 
         // The range of a local elaborated at each call (`variable t : tbl_t(0 to n - 1)`) or of an unconstrained
@@ -742,46 +740,36 @@ internal sealed class ExpressionCompiler
         int start = _currentSyntetizeIndex;
         if (TryConsumeSliceArg(signal) is not { } part) { _currentSyntetizeIndex = start; return null; }
         // On the attribute token: `'stable(T)` reads its argument from here.
-        long? timeArg = name == "stable" ? TryConsumeStableTimeArg() : null;
+        long? timeArg = name == "stable" ? TryConsumeTimeArg(token, name) : null;
         _currentSyntetizeIndex++;
         return new Models.DeferredAttribute(signal, name, name == "last_value" ? part.Type : Constants.DATATYPES.BOOLEAN, timeArg, part);
     }
 
     /// <summary>
-    /// Tier 4.1: peek at tokens following a `'stable` attribute and consume
-    /// `(T)` if present, returning T in femtoseconds (what
-    /// <c>SignalAttributeHandler.GetStable(sig, fs)</c> compares with).
+    /// Consumes the <c>(T)</c> after <c>sig'stable</c>, <c>sig'quiet</c> or <c>sig'delayed</c> when present and
+    /// returns T in femtoseconds (what <c>SignalAttributeHandler.GetStable(sig, fs)</c> compares with, or the
+    /// delay of the implicit signal); null when no parenthesis follows. T is a static expression of type
+    /// <c>time</c> (LRM 16.2.3): a literal, a constant or generic, arithmetic over them (G149: only a literal
+    /// was read before); a bare integer is read as nanoseconds, as Kmila always did.
     /// </summary>
-    private long? TryConsumeStableTimeArg()
+    private long? TryConsumeTimeArg(string signalName, string attributeName)
     {
-        // Tokens after `sig'stable`: might be `(`, `10`, `ns`, `)` or none.
-        int nextIdx = _currentSyntetizeIndex + 1;
-        if (nextIdx >= _data.Length || _data[nextIdx] != "(") return null;
-
-        int close = MatchingClose(nextIdx);
+        int open = _currentSyntetizeIndex + 1;
+        if (open >= _data.Length || _data[open] != "(") return null;
+        int close = MatchingClose(open);
         if (close < 0) return null;
-
-        // Body between paren: expect `<number>` `<unit>` (2 tokens) or a
-        // single integer token. Anything else — abort and don't consume.
-        int bodyLen = close - nextIdx - 1;
+        string text = string.Join(' ', _data[(open + 1)..close]);
         long fs;
-        if (bodyLen == 2 && PhysicalTime.TryLiteral(_data[nextIdx + 1], _data[nextIdx + 2], out long literalFs))
-        {
-            fs = literalFs;
-        }
-        else if (bodyLen == 1 && long.TryParse(_data[nextIdx + 1], out var raw))
-        {
-            fs = raw * PhysicalTime.FsPerNs;  // bare integer — treated as ns
-        }
-        else
-        {
-            return null;
-        }
-
-        // Advance past the (T) — the outer loop already does one ++ for the
-        // attribute token itself, so we need to skip (bodyLen + 2) more.
-        _currentSyntetizeIndex += bodyLen + 2;
-
+        if (close - open == 2 && long.TryParse(_data[open + 1], out long ns))
+            fs = ns * PhysicalTime.FsPerNs;  // bare integer — treated as ns
+        else if (TimeExpr.Compile(text, Variables, SourceLine) is not { IsStatic: true } time || !time.TryEvaluateFs(out fs))
+            throw new ParserException(
+                $"the time of {signalName}'{attributeName}({text}) is not a static expression of type time (LRM 16.2.3): " +
+                "write a time literal, a constant or a generic (for example 2 ns or SETUP_TIME)", SourceLine, 0);
+        if (fs < 0)
+            throw new ParserException($"the time of {signalName}'{attributeName}({text}) is {PhysicalTime.Ghdl((ulong)(-fs))} below zero: it must not be negative (LRM 16.2.3)", SourceLine, 0);
+        // Past the `)`; the outer loop steps past it.
+        _currentSyntetizeIndex = close;
         return fs;
     }
 

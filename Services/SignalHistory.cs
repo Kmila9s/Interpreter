@@ -98,6 +98,7 @@ public class SignalHistory
     /// <summary>Registers <paramref name="signal"/> for tracking, with its initial <paramref name="value"/> at time 0.</summary>
     public void RegisterSignal(IrSignal signal, IrValue value)
     {
+        if (signal.IsImplicit) return; // an implicit signal (S'delayed) is not the user's: not recorded, as GHDL does not dump it
         lock (_lock)
         {
             if (_history.ContainsKey(signal)) return;
@@ -124,7 +125,7 @@ public class SignalHistory
     /// </summary>
     public void RecordChange(IrSignal signal, SimTime time, IrValue value, int sourceLine)
     {
-        if (!IsRecording) return;
+        if (!IsRecording || signal.IsImplicit) return;
 
         lock (_lock)
         {

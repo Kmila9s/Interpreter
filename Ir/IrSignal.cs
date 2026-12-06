@@ -128,6 +128,12 @@ public sealed class IrSignal
     public string? InitialValue { get; init; }
 
     /// <summary>
+    /// True for an implicit signal a front-end creates for an attribute (<c>S'delayed(T)</c>, LRM 16.2.3, v3.2.7 G145):
+    /// a signal of the design in every respect, but not one the user declared, so runs do not record it (GHDL does not dump it).
+    /// </summary>
+    public bool IsImplicit { get; init; }
+
+    /// <summary>
     /// Its number among the objects of its design (dense, from 0, in the order the front-end lowered
     /// them): where a run keeps its value. -1 for a signal no design holds (a hand-built one).
     /// </summary>

@@ -16,7 +16,8 @@ namespace Interpreter.Models;
 /// it was already wrapped in a <see cref="DeferredFunction"/>. This class
 /// closes that gap for the dynamic attributes.
 ///
-/// Scope: `'event`, `'last_value`, `'stable` (both no-arg and `(T)` forms).
+/// Scope: `'event`, `'last_value`, `'stable` and `'quiet` (both no-arg and `(T)` forms) and `'delayed(T)`,
+/// which reads its implicit signal (<see cref="Implicit"/>, v3.2.7 G145).
 /// Static integer-class attributes (`'length`, `'high`, `'low`, `'left`,
 /// `'right`) stay inline-evaluated since their value is fixed at declaration.
 /// </summary>
@@ -24,16 +25,19 @@ public class DeferredAttribute
 {
     /// <summary>The signal the attribute is bound to.</summary>
     public Variable Signal { get; }
-    /// <summary>Lower-case attribute name — "event" | "last_value" | "stable".</summary>
+    /// <summary>Lower-case attribute name — "event" | "last_value" | "stable" | "quiet" | "delayed" | "active" | a range attribute.</summary>
     public string AttributeName { get; }
     /// <summary>Result data type. BOOLEAN for event/stable; signal.Type for last_value.</summary>
     public DATATYPES ResultType { get; }
     /// <summary>
-    /// Time argument for `'stable(T)`, in femtoseconds, compared with the time since
-    /// the signal's last change by <see cref="SignalAttributeHandler.GetStable(Variable, long)"/>.
-    /// Null for no-arg forms.
+    /// Time argument for `'stable(T)`/`'quiet(T)`, in femtoseconds, compared with the time since
+    /// the signal's last change by <see cref="SignalAttributeHandler.GetStable(Variable, long)"/>;
+    /// the delay of `'delayed(T)`. Null for no-arg forms.
     /// </summary>
     public long? TimeArgFs { get; }
+
+    /// <summary>The implicit signal `'delayed(T)` reads (LRM 16.2.3); null for every other attribute.</summary>
+    public ImplicitSignal? Implicit { get; }
 
     /// <summary>
     /// The element or slice of <see cref="Signal"/> the attribute is of (<c>clk_in(i)'event</c>), or null
@@ -49,13 +53,15 @@ public class DeferredAttribute
     /// <param name="resultType">The data type of the attribute result.</param>
     /// <param name="timeArgFs">Optional time argument for 'stable(T), in fs; null for no-arg forms.</param>
     /// <param name="part">The element or slice the attribute is of; null for the whole signal.</param>
-    public DeferredAttribute(Variable signal, string attributeName, DATATYPES resultType, long? timeArgFs = null, DeferredIndex? part = null)
+    /// <param name="line">The 1-based line of the expression (where the implicit signal of `'delayed` reports).</param>
+    public DeferredAttribute(Variable signal, string attributeName, DATATYPES resultType, long? timeArgFs = null, DeferredIndex? part = null, int line = 0)
     {
         Signal = signal;
         Part = part;
         AttributeName = attributeName.ToLower();
         ResultType = resultType;
         TimeArgFs = timeArgFs;
+        if (AttributeName == "delayed") Implicit = new ImplicitSignal(signal, timeArgFs ?? 0, line);
     }
 
     /// <summary>
@@ -64,12 +70,17 @@ public class DeferredAttribute
     /// </summary>
     public Variable Evaluate()
     {
+        // `S'delayed(T)` is its implicit signal's value, with S's shape (its store cell, read now).
+        if (Implicit is not null) return Implicit.CloneShaped();
         var h = SignalAttributeHandler.Instance;
         object value = Part is { } part ? OfPart(h, part) : AttributeName switch
         {
             "event"      => h.GetEvent(Signal),
             "last_value" => h.GetLastValue(Signal),
             "stable"     => TimeArgFs is long fs ? h.GetStable(Signal, fs) : h.GetStable(Signal),
+            // No transaction model yet (as `'active`, which reads `'event`): quiet as long as stable (LRM 16.2.3 asks
+            // for no transaction; a transaction that keeps the value is not seen).
+            "quiet"      => TimeArgFs is long qfs ? h.GetStable(Signal, qfs) : h.GetStable(Signal),
             "active"     => h.GetActive(Signal),
             // The range of a local elaborated at each call (Variable.CallRange): read now.
             "length"     => Signal.HasDeclaredRange ? Math.Abs(Signal.LeftBound!.Value - Signal.RightBound!.Value) + 1 : Signal.ElementSize > 1 ? Signal.ArrayLength : Signal.Size,
