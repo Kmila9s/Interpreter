@@ -224,7 +224,8 @@ public class TypeDefinition
                 ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(element), ArrayLength))
                 : FieldCodec.ElementSlot(ElementShape, ElementSize) is { } slot
                     ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(slot), ArrayLength))
-                    : new string('U', TotalSize),
+                    : new string(ElementShape is { } shape ? FieldCodec.LogicLeft(shape)
+                        : TypeMarks.LogicLeft(BaseTypeName, BaseType, Services.PackageRegistry.Instance.NumericIsBit), TotalSize),
             TypeKind.Record => FieldCodec.DefaultBits(Layout!),
             TypeKind.Subtype => new string('U', TotalSize),
             _ => "U"

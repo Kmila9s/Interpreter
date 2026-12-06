@@ -141,7 +141,7 @@ public sealed class Activation
         cell.SetDeclaredRange(left, right, downto);
         if (cell.ElementSize > 1) cell.ArrayLength = count;
         string value = FieldCodec.ElementSlot(cell) is { } slot ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(slot), count))
-            : new string(cell.TypeMark is "bit_vector" or "boolean_vector" ? '0' : 'U', count * unit);
+            : new string(FieldCodec.LogicLeft(cell), count * unit);
         // The value first: the size setter shrinks an object whose value is still the one-character "U" to 1.
         cell.Value = value;
         cell.Size = count * unit;

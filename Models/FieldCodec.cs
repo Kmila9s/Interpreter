@@ -27,13 +27,23 @@ public static class FieldCodec
         FieldKind.Record => DefaultBits(field.Shape.Layout!),
         FieldKind.Vector when field.Shape.ElementShape?.Layout is { } element =>
             string.Concat(Enumerable.Repeat(DefaultBits(element), field.Width / Math.Max(element.Width, 1))),
-        FieldKind.Logic or FieldKind.Vector => new string('U', field.Width),
+        FieldKind.Logic or FieldKind.Vector => new string(LogicLeft(field.Shape), field.Width),
         // An element of an array of integers or reals (G129) starts at its type's 'left, as GHDL;
         // a record's integer field keeps 0 (the value Kmila gives it since v3.1.2).
         FieldKind.Integer when field.Name.Length == 0 => IntegerBits(field.Shape.ScalarRange?.Low ?? int.MinValue, field.Width),
         FieldKind.Real => RealBits(double.MinValue),
         _ => new string('0', field.Width),
     };
+
+    /// <summary>
+    /// <c>T'left</c> of each logic element of an object, element or field of <paramref name="shape"/>: its
+    /// innermost element's type decides (<c>'0'</c> over <c>bit</c>/<c>boolean</c>, <c>'U'</c> over std_ulogic; G146).
+    /// </summary>
+    public static char LogicLeft(Variable shape)
+    {
+        while (shape.ElementShape is { } element && !ReferenceEquals(element, shape)) shape = element;
+        return TypeMarks.LogicLeft(shape.TypeMark, shape.Type, Services.PackageRegistry.Instance.NumericIsBit);
+    }
 
     /// <summary>Encodes <paramref name="value"/> as the <see cref="FieldSlot.Width"/> characters of <paramref name="field"/>.</summary>
     public static string Encode(FieldSlot field, object? value) => field.Kind switch

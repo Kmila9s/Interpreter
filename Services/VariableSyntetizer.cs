@@ -1060,8 +1060,7 @@ public class VariableSyntetizer : ISControl
         return subtype.Type switch
         {
             Constants.DATATYPES.STD_LOGIC => "U",
-            Constants.DATATYPES.STD_LOGIC_VECTOR => new string(subtype.TypeName is "bit_vector" or "boolean_vector"
-                || subtype.TypeName is "unsigned" or "signed" && PackageRegistry.Instance.NumericIsBit ? '0' : 'U', subtype.Width),
+            Constants.DATATYPES.STD_LOGIC_VECTOR => new string(TypeMarks.LogicLeft(BaseTypeMark(subtype), subtype.Type, PackageRegistry.Instance.NumericIsBit), subtype.Width),
             Constants.DATATYPES.BIT => "0",
             Constants.DATATYPES.BOOLEAN => false,
             Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL =>
@@ -1806,7 +1805,8 @@ public class VariableSyntetizer : ISControl
         var row = new Variable
         {
             Type = logic ? Constants.DATATYPES.STD_LOGIC_VECTOR : element.Shape.Type,
-            TypeMark = logic ? "std_logic_vector" : element.Shape.TypeMark,
+            // A row of bits is a bit_vector (its elements start at '0', G146), of std_ulogic a std_logic_vector.
+            TypeMark = logic ? (element.Shape.Type == Constants.DATATYPES.BIT ? "bit_vector" : "std_logic_vector") : element.Shape.TypeMark,
             Size = count * element.Width,
         };
         row.SetDeclaredRange(r.Left, r.Right, r.IsDownto);
