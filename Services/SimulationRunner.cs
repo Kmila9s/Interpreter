@@ -245,8 +245,7 @@ public class SimulationRunner : IDisposable
         while (stimIdx < stimInstants.Count && stimInstants[stimIdx] <= current) stimIdx++;
         if (stimIdx < stimInstants.Count) Consider(stimInstants[stimIdx]);
 
-        if (_engine?.SignalScheduler?.NextScheduledFs is { } sched) Consider(sched);
-        if (_engine?.NextProcessWakeFs is { } wake) Consider(wake);
+        if (_engine?.NextEventFs is { } design) Consider(design);
 
         return best;
     }

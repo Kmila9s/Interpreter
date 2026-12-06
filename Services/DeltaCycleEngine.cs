@@ -131,6 +131,36 @@ public class DeltaCycleEngine : IDisposable
         _pendingProcessWakes.Count > 0 ? _pendingProcessWakes.Keys.First() : (ulong?)null;
 
     /// <summary>
+    /// The next instant (fs) the design itself has something at — a transaction of a driver or a timed
+    /// process wake —, never before the instant after the current one; null when nothing is pending
+    /// (v3.2.6 A: the one definition every driver of a run reads).
+    /// </summary>
+    public ulong? NextEventFs
+    {
+        get
+        {
+            ulong? next = _signalScheduler.NextScheduledFs;
+            if (NextProcessWakeFs is { } wake && (next is null || wake < next)) next = wake;
+            return next is { } n ? Math.Max(n, _nowFs + 1) : null;
+        }
+    }
+
+    /// <summary>
+    /// Runs every instant the design schedules before <paramref name="untilFs"/> (exclusive), each entered and
+    /// run to quiescence, in order (v3.2.6 A): a driver that writes from outside the design only at its own
+    /// instants (clock edges, frames, stimuli) calls this first, so no delay is rounded to its next instant.
+    /// Stops when the design ends the run (<see cref="EndRequest"/>) or <paramref name="ct"/> is cancelled.
+    /// </summary>
+    public async Task RunUntilAsync(ulong untilFs, CancellationToken ct = default)
+    {
+        while (EndRequest is null && !ct.IsCancellationRequested && NextEventFs is { } at && at < untilFs)
+        {
+            AdvanceTime(at);
+            await RunTimeStepAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
     /// F-G-13b: <paramref name="process"/> blocks on <paramref name="wait"/>: it is registered
     /// under each signal of the wait's sensitivity set.
     /// </summary>
