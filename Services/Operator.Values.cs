@@ -391,7 +391,8 @@ public partial class Operator
         return BigInteger.TryParse(Text(v).Trim(), out value);
     }
 
-    private static bool TryNumber(IrValue v, OperandForm f, out BigInteger value) =>
+    /// <summary>The number a packed operand stands for: a vector by its signedness, an integer by its value.</summary>
+    internal static bool TryNumber(IrValue v, OperandForm f, out BigInteger value) =>
         f.Type == DATATYPES.STD_LOGIC_VECTOR
             ? LogicVector.TryToInteger(StripLiteralQuotes(Text(v)), SignednessOf(f), out value)
             : TryInteger(v, out value);

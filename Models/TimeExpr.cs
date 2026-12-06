@@ -53,17 +53,17 @@ public sealed partial class TimeExpr
     public bool TryEvaluateFs(out long fs)
     {
         fs = 0;
-        Variable result;
-        try { result = _expr.EvaluateResult(); }
+        Ir.IrValue value;
+        Ir.Values.OperandForm form;
+        try { value = _expr.EvaluateArgument(out form); }
         // Cannot be evaluated now (e.g. an object without a value yet): false is the contract; the callers raise the error with the delay text and line.
         catch (SimulationRuntimeException) { return false; }
-        if (!PhysicalTime.IsTime(result)) return false;
-        switch (result.Value)
+        if (!PhysicalTime.IsTimeMark(form.TypeMark)) return false;
+        switch (value.Kind)
         {
-            case long l: fs = l; return true;
-            case int i: fs = i; return true;
-            case double d: fs = (long)Math.Round(d, MidpointRounding.AwayFromZero); return true;
-            default: return long.TryParse(Convert.ToString(result.Value, System.Globalization.CultureInfo.InvariantCulture), out fs);
+            case Ir.IrValueKind.Integer or Ir.IrValueKind.Time when !value.IsBig: fs = value.Int64; return true;
+            case Ir.IrValueKind.Real: fs = (long)Math.Round(value.Double, MidpointRounding.AwayFromZero); return true;
+            default: return long.TryParse(value.ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out fs);
         }
     }
 
