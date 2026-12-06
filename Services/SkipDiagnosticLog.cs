@@ -68,16 +68,16 @@ public sealed record SkipDiagnostic(SkipSeverity Severity, string Code, string S
 /// </remarks>
 public sealed class SkipDiagnosticLog
 {
-    private static readonly SkipDiagnosticLog _instance = new();
-    /// <summary>Process-wide singleton.</summary>
-    public static SkipDiagnosticLog Instance => _instance;
+    /// <summary>The log of the current load (<see cref="DesignContext"/>, v3.2.7 C1).</summary>
+    public static SkipDiagnosticLog Instance => DesignContext.Current.Diagnostics;
 
     private readonly List<SkipDiagnostic> _entries = new();
 
-    // The parser raises the forms GHDL rejects that it reads anyway; they join this log.
-    private SkipDiagnosticLog() =>
-        Parser.Models.ParserNotices.NonConforming += (code, subject, ghdl, executedAs, line) =>
-            AddConformance(code, subject, ghdl, executedAs, line);
+    internal SkipDiagnosticLog() { }
+
+    /// <summary>The forms GHDL rejects that the parser reads anyway join this log (<see cref="DesignContext"/> hands it to the parser).</summary>
+    internal void OnParserNotice(string code, string subject, string ghdl, string executedAs, int line) =>
+        AddConformance(code, subject, ghdl, executedAs, line);
 
     /// <summary>Records a single diagnostic.</summary>
     public void Add(SkipSeverity severity, string code, string subject, string message, int line = 0, string? file = null)
