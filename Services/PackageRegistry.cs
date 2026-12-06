@@ -19,26 +19,8 @@ namespace Interpreter.Services;
 /// </remarks>
 public class PackageRegistry
 {
-    private static PackageRegistry? _instance;
-    private static readonly object _lock = new();
-
-    /// <summary>
-    /// Gets the singleton instance of the PackageRegistry.
-    /// </summary>
-    public static PackageRegistry Instance
-    {
-        get
-        {
-            if (_instance == null)
-            {
-                lock (_lock)
-                {
-                    _instance ??= new PackageRegistry();
-                }
-            }
-            return _instance;
-        }
-    }
+    /// <summary>The packages of the current load (<see cref="DesignContext"/>, v3.2.7 C1).</summary>
+    public static PackageRegistry Instance => DesignContext.Current.Packages;
 
     private readonly Dictionary<string, PackageDefinition> _packages = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Variable> _globalConstants = new(StringComparer.OrdinalIgnoreCase);
@@ -418,17 +400,6 @@ public class PackageRegistry
         {
             foreach (var part in m.Groups[1].Value.Split(','))
                 Add(part);
-        }
-    }
-
-    /// <summary>
-    /// Resets the singleton instance (for testing).
-    /// </summary>
-    public static void Reset()
-    {
-        lock (_lock)
-        {
-            _instance = null;
         }
     }
 

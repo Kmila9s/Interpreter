@@ -31,6 +31,12 @@ public sealed class DesignContext
     /// <summary>The reserved words the design uses as names (rule 26).</summary>
     internal ReservedNames ReservedNames { get; } = new();
 
+    /// <summary>The subprograms the libraries, the scan and the parse declared (signatures and bodies).</summary>
+    internal FunctionRegistry Functions { get; } = new();
+
+    /// <summary>The packages the scan and the parse found: their constants, types, subprograms and context clauses.</summary>
+    internal PackageRegistry Packages { get; } = new();
+
     /// <summary>The entities the scan found, by name.</summary>
     internal EntityRegistry Entities { get; } = new();
 

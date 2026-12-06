@@ -19,13 +19,12 @@ namespace Interpreter.Services;
 /// </remarks>
 public sealed class FunctionRegistry
 {
-    private static readonly FunctionRegistry _instance = new();
-    /// <summary>Process-wide singleton.</summary>
-    public static FunctionRegistry Instance => _instance;
+    /// <summary>The subprograms of the current load (<see cref="DesignContext"/>, v3.2.7 C1).</summary>
+    public static FunctionRegistry Instance => DesignContext.Current.Functions;
 
     private readonly Dictionary<string, FunctionDefinition> _byName = new(StringComparer.OrdinalIgnoreCase);
 
-    private FunctionRegistry() { }
+    internal FunctionRegistry() { }
 
     /// <summary>
     /// Records a signature. Last writer wins, since the parser reaches a
