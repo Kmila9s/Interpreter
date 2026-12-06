@@ -128,7 +128,7 @@ public class SignalScheduler
     internal int? CallSiteLine { get; set; }
 
     private readonly Dictionary<Variable, int> _changedScratch = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<Variable, object?> _oldValuesScratch = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Variable, IrValue> _oldValuesScratch = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
     /// Schedules <paramref name="newValue"/> for the next delta (a zero-delay,
@@ -368,7 +368,7 @@ public class SignalScheduler
     /// and their value before the delta (<c>'last_value</c>, <c>'event</c>). A
     /// signal assigned and restored within one delta does not change.
     /// </summary>
-    public (Dictionary<Variable, int> ChangedLines, Dictionary<Variable, object?> OldValues)
+    public (Dictionary<Variable, int> ChangedLines, Dictionary<Variable, IrValue> OldValues)
         ApplyCurrentUpdatesWithLinesAndOldValues()
     {
         var changed = _changedScratch;
@@ -392,13 +392,12 @@ public class SignalScheduler
                     }
                     if (n > 0) w.RemoveRange(0, n);
                 }
-                object? beforeBoxed = signal.Signal.Value;
                 var before = StoreCell.PackedOf(signal.Signal);
                 var after = Resolved(signal);
                 if (before != after && before != Write(signal, after))
                 {
                     changed[signal.Signal] = line;
-                    oldValues[signal.Signal] = beforeBoxed;
+                    oldValues[signal.Signal] = before;
                 }
             }
             _active.Clear();

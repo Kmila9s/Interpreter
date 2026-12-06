@@ -393,8 +393,6 @@ public class DeltaCycleEngine : IDisposable
     public void Deposit(IrSignal signal, IrValue value, IrPath? part = null)
     {
         using var run = EnterRun();
-        var cell = _store.Cell(signal);
-        var oldBoxed = cell.Value;
         var old = _store.Read(signal);
         _store.Write(signal, value, part, _signalScheduler);
         var at = new SimTime(_nowFs, 0);
@@ -402,7 +400,7 @@ public class DeltaCycleEngine : IDisposable
         _signalHistory.RecordChange(signal, at, now);
         if (old == now) return;
         _deposited.Add(signal);
-        SignalAttributeHandler.Instance.OnDeposit(signal, oldBoxed, at);
+        SignalAttributeHandler.Instance.OnDeposit(signal, old, at);
     }
 
     /// <summary>A clock edge from outside the design: <paramref name="clock"/> goes to the other level.</summary>
@@ -712,7 +710,7 @@ public class DeltaCycleEngine : IDisposable
         // The run's signals that changed: recorded in the history with the source line that
         // drove each (at (instant, delta)), and their values before for the attributes (Tier 4.1).
         var timeMoment = new SimTime(_nowFs, _currentDelta);
-        var oldValues = new Dictionary<IrSignal, object?>(oldValuesThisDelta.Count);
+        var oldValues = new Dictionary<IrSignal, IrValue>(oldValuesThisDelta.Count);
         var lines = new Dictionary<IrSignal, int>(changedWithLines.Count);
         // Phase B: the new values, for the per-frame event a live replay subscribes to.
         var values = OnFrameEmitted != null ? new Dictionary<IrSignal, IrValue>(changedWithLines.Count) : null;
