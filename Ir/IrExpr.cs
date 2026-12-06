@@ -117,8 +117,31 @@ public sealed class IrExpr
     /// <summary>True once <see cref="Root"/> was built (tests check the simulation never builds it).</summary>
     internal bool HasRoot => _root is not null;
 
-    /// <summary>The current value.</summary>
-    public object Evaluate() => EvaluateResult().Value!;
+    /// <summary>The current value (an expression with an operator boxed from its packed value, without a temporary object: v3.2.6 R2).</summary>
+    public object Evaluate() => Evaluate(null);
+
+    /// <summary><see cref="Evaluate()"/>; <paramref name="target"/> names the assigned object in a malformed-expression error.</summary>
+    internal object Evaluate(string? target) =>
+        ReadsAsObject ? EvaluateResult(target).Value! : Operator.BoxObject(Packed(target, out var form), form);
+
+    /// <summary>
+    /// The truth of the expression now, as a condition (<see cref="Truth"/>): an expression with an operator
+    /// is read packed, without the temporary <see cref="EvaluateResult"/> builds (v3.2.6 R1).
+    /// </summary>
+    internal bool Holds() => ReadsAsObject ? Truth.Of(EvaluateResult().Value) : Truth.Of(Packed(null, out _));
+
+    /// <summary>
+    /// True when the expression is read through <see cref="EvaluateResult"/> (a lone operand, whose identity
+    /// callers may read, or an expression kept in infix form); anything else is read packed (<see cref="Packed"/>).
+    /// </summary>
+    private bool ReadsAsObject => Infix is not null || Postfix.Length == 1;
+
+    /// <summary><see cref="EvaluateValue"/> with a run-time error located at the expression's line.</summary>
+    private IrValue Packed(string? target, out Values.OperandForm form)
+    {
+        try { return EvaluateValue(target, out form); }
+        catch (SimulationRuntimeException e) { throw e.At(SourceLine); }
+    }
 
     /// <summary>
     /// The current value with its type, width and type mark; <paramref name="target"/> names the
@@ -159,14 +182,10 @@ public sealed class IrExpr
     /// </summary>
     internal IrValue EvaluateArgument(out Values.OperandForm form)
     {
-        if (Infix is not null || Postfix.Length == 1)
-        {
-            var result = EvaluateResult();
-            form = Values.OperandForm.Of(result);
-            return IrValues.Of(result.Value, form.Kind, result.EnumLiterals);
-        }
-        try { return EvaluateValue(null, out form); }
-        catch (SimulationRuntimeException e) { throw e.At(SourceLine); }
+        if (!ReadsAsObject) return Packed(null, out form);
+        var result = EvaluateResult();
+        form = Values.OperandForm.Of(result);
+        return IrValues.Of(result.Value, form.Kind, result.EnumLiterals);
     }
 
     /// <summary>

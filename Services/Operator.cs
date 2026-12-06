@@ -201,26 +201,6 @@ public partial class Operator {
         
             OperatorType.UNKNOWN;
 
-    /// <summary>
-    /// How a vector operand reads as a number: its own type when signed/unsigned,
-    /// else the package the design uses for std_logic_vector (<see cref="PackageRegistry.VectorArithmetic"/>).
-    /// </summary>
-    internal static Signedness SignednessOf(Variable v) =>
-        TypeMarks.SignednessOf(v.TypeMark) is var s and not Signedness.None ? s : PackageRegistry.Instance.ArithmeticFor(v.Name);
-
-    /// <summary>The integer value of an integer operand (a number, not bits); false when it is not one (an enum literal).</summary>
-    internal static bool TryInteger(Variable v, out System.Numerics.BigInteger value)
-    {
-        switch (v.Value)
-        {
-            case int i: value = i; return true;
-            case long l: value = l; return true;
-            case System.Numerics.BigInteger b: value = b; return true;
-            case bool: value = 0; return false;
-        }
-        return System.Numerics.BigInteger.TryParse(v.Value?.ToString()?.Trim(), out value);
-    }
-
     /// <summary>The relational operator applied to a comparison result (<paramref name="c"/> &lt; 0, 0 or &gt; 0).</summary>
     private bool Relational(int c) => _op switch
     {
@@ -232,12 +212,6 @@ public partial class Operator {
         ">=" => c >= 0,
         _ => throw new InvalidOperationException($"internal: '{OperatorName}' is not a relational operator (comparison result {c})"),
     };
-
-    /// <summary>The number an operand object stands for: a vector by its signedness, an integer by its value (index reads, until D).</summary>
-    internal static bool TryNumber(Variable v, out System.Numerics.BigInteger value) =>
-        v.Type == DATATYPES.STD_LOGIC_VECTOR
-            ? LogicVector.TryToInteger(StripLiteralQuotes(v.Value), SignednessOf(v), out value)
-            : TryInteger(v, out value);
 
     /// <summary>Publishes a numeric_std assertion warning (<c>NUMERIC_STD.&lt;what&gt;</c>), as GHDL prints it.</summary>
     internal static void NumericStdWarning(string what) =>

@@ -103,7 +103,7 @@ public sealed class IrLoop : IrStatement
         return Kind == IrLoopKind.Plain || Holds();
     }
 
-    private bool Holds() => Condition is { } c && Truth.Of(c.Evaluate());
+    private bool Holds() => Condition is { } c && c.Holds();
 
     private static bool InRange(LoopFrame f) => f.Ascending ? f.Current <= f.Last : f.Current >= f.Last;
 

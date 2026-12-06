@@ -152,7 +152,7 @@ Utility / Singleton Services
 ├── OperationDetector       - Operation type classification
 ├── StandardFunctions       - IEEE standard library functions (static)
 ├── SignalAttributeHandler  - Signal attribute tracking (singleton)
-├── SignalScheduler         - Delta cycle signal update scheduling
+├── SignalScheduler         - Delta cycle signal update scheduling (drivers and transactions hold packed IrValues only, v3.2.6 R2)
 ├── DeltaCycleEngine        - Delta cycle simulation coordinator (IDisposable)
 ├── SignalHistory           - Signal value recording for waveforms
 ├── PackageRegistry         - Package constants/functions/procedures (singleton)
@@ -193,7 +193,7 @@ Models
 
 IR Namespace (Interpreter.Ir) - the language-neutral design the engine runs (Fase 2, v3.2.1)
 ├── IrDesign                - Name, Ports, Generics, Signals (body signals/constants), Processes,
-│                             LineMap; Objects (ports ∪ body objects); ResolvePort("v(3)")
+│                             LineMap; Objects (ports ∪ body objects)
 ├── IrSignal                - One object as data: Name, Kind (port/generic/signal/constant/variable),
 │                             PortMode, Type (logic, vector, bit, boolean, integer, enum, record,
 │                             array, character, string), Width, Range, Signed, Layout, EnumLiterals
@@ -205,15 +205,19 @@ IR Namespace (Interpreter.Ir) - the language-neutral design the engine runs (Fas
 │                             evaluated against current values (v3.2.2); the single evaluator
 ├── IrPath                  - A part of a port (v(3), v(7 downto 4), p.lo) resolved once (v3.2.3)
 ├── DesignCells             - Owner of a design's runnable objects: IrSignal.Index, slot of each
-│                             object (v3.2.5); SignalOf, ResolvePort
+│                             object (v3.2.5); SignalOf
 ├── SignalStore             - Per run (v3.2.5): one cell per object index, created by
-│                             DeltaCycleEngine.Initialize(design, RunSeed); Read/Write as IrValue
+│                             DeltaCycleEngine.Initialize(design, RunSeed); Read/Write as IrValue;
+│                             a StoreCell holds the value as last written (packed by the scheduler,
+│                             StoreCell.Write; boxed only when a parsed reader asks, v3.2.6 R2)
 ├── EvalContext             - Per run: store + strict rule, ambient only inside the engine's
 │                             synchronous segments (replaced RunRules in v3.2.5)
 ├── Statements/             - IrStatement and its kinds, each runs itself on the executor (v3.2.3):
 │                             IrAssign, IrIf/IrBranch, IrCase, IrLoop, IrLoopControl, IrWait,
 │                             IrReturn, IrCall, IrAction (report/assert/null/textio/end)
 ├── Vhdl/VhdlStatementLowering - Lowers the parsed statements to IrStatement (v3.2.3)
+├── Vhdl/VhdlPorts          - A port path in VHDL syntax ("v(3)", "p.lo") resolved against a design's
+│                             ports (v3.2.6 A; the UI/CLI/API reach it as IHdlFrontend.ResolvePort)
 └── Vhdl/VhdlDesignAdapter  - Lowers an Entity + architecture to IrDesign (the VHDL front-end's
                               Lower; Kmila.Frontend exposes it as ParsedUnit.IrOf / DesignResult.Ir)
 
@@ -292,9 +296,9 @@ Placeholder
 *   **`VariableSyntetizer.cs`**: Parses variable/signal/port/generic/constant declarations with custom type support
 
 **Simulation Engine:**
-*   **`DeltaCycleEngine.cs`**: Coordinates the delta cycles over the IR: runs each unit's `ProcessState` on the executor, commits the drivers, records history and attributes, wakes by `IrSignal`. Time is a `SimTime` (fs, delta). Writes from outside the design go through `Deposit(IrSignal, value, IrPath?)` / `ToggleClock`, reads through `Read(IrSignal)` (v3.2.3). Live-replay hooks: `OnFrameEmitted(FrameEmittedArgs)` (per-delta changed signals + their source lines), `Pause()`/`Resume()`/`StepOneDelta()`, `History`, and — 2026-05-27 — `OnConditionEvaluated(int line)` which fires when an `if`/`elsif` branch is taken or a `case` arm matches, so breakpoints can pause on a condition line that has no signal assignment.
+*   **`DeltaCycleEngine.cs`**: Coordinates the delta cycles over the IR: runs each unit's `ProcessState` on the executor, commits the drivers, records history and attributes, wakes by `IrSignal`. Time is a `SimTime` (fs, delta). Writes from outside the design go through `Deposit(IrSignal, value, IrPath?)` / `ToggleClock`, reads through `Read(IrSignal)` (v3.2.3). `NextEventFs` is the one definition of the design's next instant (a driver's transaction or a timed wake) and `RunUntilAsync(fs)` runs every such instant before `fs` at its exact time (v3.2.6 A); `RunInstantAsync(fs, writes)` is one instant of a driver that writes from outside (the design's instants before it, then the writes and the step, unless the design ended the run): Visual Run (10 ns frames) and the development runner call it, and `SimulationRunner` reads `NextEventFs`, so no delay is rounded to their own instants. Live-replay hooks: `OnFrameEmitted(FrameEmittedArgs)` (per-delta changed signals + their source lines), `Pause()`/`Resume()`/`StepOneDelta()`, `History`, and — 2026-05-27 — `OnConditionEvaluated(int line)` which fires when an `if`/`elsif` branch is taken or a `case` arm matches, so breakpoints can pause on a condition line that has no signal assignment.
 *   **`SignalScheduler.cs`**: Manages signal update scheduling for current and future delta cycles (`after` clause support)
-*   **`SignalHistory.cs`**: Records each `IrSignal`'s changes at their `SimTime` (fs, delta) for waveform export (VCD, CSV, Text); the VCD reads its metadata from the IR. v3.2.3 replaced the packed `tick*1000+delta` key, which aliased a commit at delta 1000 with the next tick and overflowed past ~9.2 s at 1 fs.
+*   **`SignalHistory.cs`**: Records each `IrSignal`'s changes at their `SimTime` (fs, delta) for waveform export (VCD, CSV, Text); the VCD reads its metadata from the IR and each column formats the packed `IrValue` by its kind (v3.2.6 R3). v3.2.3 replaced the packed `tick*1000+delta` key, which aliased a commit at delta 1000 with the next tick and overflowed past ~9.2 s at 1 fs.
 
 **Services and Registries:**
 *   **`StandardFunctions.cs`**: Implements IEEE standard library functions (edge detection, type conversions, vector operations)
@@ -302,7 +306,7 @@ Placeholder
 *   **`PackageRegistry.cs`**: Singleton registry for VHDL package constants, functions, and procedures
 *   **`EntityRegistry.cs`**: Singleton registry for multi-file entity discovery and component hierarchy tracking
 *   **`TypeRegistry.cs`**: Registry for custom VHDL type definitions (enumeration, array, record, subtype)
-*   **`Resources.cs`**: Estimates FPGA hardware resource usage (flip-flops, LUTs, DSP slices, BRAM, I/O, clocks)
+*   **`Synthesis/ResourceEstimator.cs`**: Estimates FPGA resource usage from the netlist on a device fabric (flip-flops, LUTs, DSP blocks, block RAM, I/O, clocks; section 4.4)
 *   **`ProgressReporter.cs`**: Event-based progress reporting system for UI integration with cancellation support
 
 **Models:**
@@ -405,81 +409,46 @@ The interpreter skips evaluation of these expressions during declaration because
 - Type information is sufficient for syntax validation
 - Actual values computed at runtime when needed
 
-### 4.4. Hardware Resource Estimation (v0.13.0)
+### 4.4. Hardware Resource Estimation (v3.2.6)
 
-The interpreter includes an automatic FPGA resource estimator that analyzes synthesized VHDL entities to predict hardware usage.
+Resources are estimated from the synthesized netlist (`Synthesis/Synthesizer` over the descriptive IR), not from the
+source text: `ResourceEstimator.Estimate(netlist, design, fabric)` returns a `ResourceUsage` (flip-flops, LUTs, DSP
+blocks, block RAM, I/O pins, clock domains), and `ResourceEstimator.Hierarchical` adds each instance's subtree
+(`Kmila.Frontend.DesignHierarchy`, generic maps applied).
 
-**Resource Estimation Accuracy:**
+**The fabric.** A `FabricProfile` says what the device offers the technology mapping: LUT inputs (k), carry chain,
+flip-flops with clock enable and reset, block RAM size and smallest memory placed in it, registered block RAM
+reads, hard multiplier width. The App and `kmila fit --fpga` take it from the device's `fabric` block
+(`Kmila.Shared/wwwroot/Devices/*.json`, values from each family's data sheet); without a device it is
+`FabricProfile.Default`. The estimate never asks for the family's name: a new family is a new `fabric` block.
 
-| Resource | Accuracy | Method |
-|----------|----------|--------|
-| **Flip-Flops** | ~95% | Count signals assigned in clocked processes (rising_edge/falling_edge) |
-| **I/O Pins** | 100% | Exact count from entity port declarations |
-| **Clock Domains** | 100% | Detect rising_edge/falling_edge calls in processes |
-| **DSP Slices** | ~80-90% | Count multiplication operations and wide arithmetic |
-| **BRAM** | ~85% | Detect array types and memory patterns |
-| **LUTs** | ~60-80% | Estimate from combinational logic (synthesis-dependent) |
+| Family | k | Block RAM | Hard multiplier |
+|--------|---|-----------|-----------------|
+| iCE40 HX | 4 | 4 Kbit EBR | none |
+| iCE40 UltraPlus | 4 | 4 Kbit EBR | 16×16 MAC |
+| Cyclone IV E | 4 | 9 Kbit M9K | 18×18 |
+| ECP5 | 4 | 18 Kbit EBR | 18×18 |
+| Spartan-6 | 6 | 18 Kbit | DSP48A1 (18×18) |
+| Artix-7 | 6 | 36 Kbit | DSP48E1 (25×18; 18 counted) |
 
-**Example Output:**
+**LUTs** (`Synthesis/LutMapper.cs`) follow a technology mapper: per-bit simplification, logic nobody observes
+removed (`opt_clean`), clock enable and reset absorbed by the flip-flops, adders on the carry chain up to the
+highest bit read (`wreduce`), equality trees and decoders shared, and k-feasible priority cuts chosen by area flow.
+Multipliers become DSP blocks, or partial-product arrays without them; memories with registered reads go to
+block RAM.
+
+**Checked against yosys.** `SimulatorBench lutcheck` compares the LUT count with `yosys synth_ice40` (GHDL plugin)
+on the corpus, with the tolerance `max(4, 0.5 × yosys)`. v3.2.6 places 398 of the 442 designs yosys maps
+inside it (`--why` breaks each count down by class; `--from TABLE` recomputes Kmila's column against a saved
+yosys table). The ones outside are cataloged with their cause in the handoff's «Pendientes».
+
+**Example output** (`kmila fit --fpga iCE40HX8K`):
 ```
-Resources: FF=8, LUT=0, DSP=0, BRAM=0.0, IO=18, CLK=1
+Resource estimate for 'counter' on iCE40HX8K:
+  Resource       Used    Avail    Util  Status
+  LUTs              9     7680    0.1%  ok
+  FlipFlops         8     7680    0.1%  ok
 ```
-
-**How It Works:**
-
-1. **Flip-Flop Counting:**
-```csharp
-// Scans all processes with clock sensitivity
-// Counts signals assigned within rising_edge(clk) blocks
-foreach (var process in clocked_processes)
-{
-    flipFlops += Sum(assigned_signals.Select(s => s.Size));
-}
-```
-
-2. **I/O Pin Counting:**
-```csharp
-// Sums bit widths of all entity ports
-ioPins = entity.Ports.Sum(p => p.Size);
-```
-
-3. **Clock Detection:**
-```csharp
-// Finds signals used in rising_edge() or falling_edge() calls
-// Identifies clock domains by unique clock signal names
-```
-
-**Example:**
-```vhdl
-entity example is
-    port (
-        clk : in STD_LOGIC;         -- 1 I/O pin
-        reset : in STD_LOGIC;       -- 1 I/O pin
-        data_in : in STD_LOGIC_VECTOR(7 downto 0);   -- 8 I/O pins
-        data_out : out STD_LOGIC_VECTOR(7 downto 0)  -- 8 I/O pins
-    );
-end example;
-
-architecture behavioral of example is
-begin
-    process(clk, reset)
-    begin
-        if reset = '1' then
-            data_out <= "00000000";
-        elsif rising_edge(clk) then
-            data_out <= data_in;    -- 8 flip-flops for data_out
-        end if;
-    end process;
-end behavioral;
-```
-
-**Resource Estimation Result:**
-- Flip-Flops: 8 (data_out is 8-bit register)
-- I/O Pins: 18 (1+1+8+8)
-- Clock Domains: 1 (clk)
-- LUTs: 0 (no combinational logic)
-- DSP: 0 (no multiplications)
-- BRAM: 0 (no arrays)
 
 ### 4.5. Operator Precedence Design
 
@@ -816,53 +785,22 @@ public static bool RisingEdge(Variable signal)
 }
 ```
 
-### 5.9. Resources - FPGA Resource Estimator
+### 5.9. ResourceEstimator - FPGA Resource Estimator
 
-**File:** `Services/Resources.cs`
+**Files:** `Synthesis/ResourceEstimator.cs`, `Synthesis/LutMapper.cs`, `Synthesis/FabricProfile.cs`
 
-**Purpose:** Estimates hardware resource usage for synthesized VHDL entities.
+**Purpose:** Estimates the hardware a synthesized design takes on a fabric (section 4.4).
 
-**Features:**
-- Attached to each Entity instance via `entity.ResourceUsage` property
-- Automatically calculated after architecture synthesis
-- Provides accurate flip-flop and I/O counts, good estimates for DSP/BRAM/LUTs
-
-**Properties:**
 ```csharp
-public class Resources
-{
-    public int FlipFlops { get; }        // ~95% accuracy
-    public int LUTs { get; }             // ~60-80% accuracy
-    public int DSPSlices { get; }        // ~80-90% accuracy
-    public double BRAMBlocks { get; }    // ~85% accuracy
-    public int IOPins { get; }           // 100% exact
-    public int ClockDomains { get; }     // 100% exact
-    public HashSet<string> ClockSignals { get; }
-}
+var netlist = Synthesizer.Synthesize(design);
+ResourceUsage usage = ResourceEstimator.Estimate(netlist, design, FabricProfile.Ice40Hx);
+LutEstimate luts = ResourceEstimator.LutsOf(netlist, FabricProfile.Ice40Hx);   // logic, inverters, carry, arithmetic, memory
 ```
 
-**Usage:**
-```csharp
-// Resources are automatically calculated when architecture is attached
-entity.SetArchitecture(architecture);
-
-// Access resource estimates
-Console.WriteLine($"Flip-Flops: {entity.ResourceUsage.FlipFlops}");
-Console.WriteLine($"I/O Pins: {entity.ResourceUsage.IOPins}");
-Console.WriteLine($"Clocks: {string.Join(", ", entity.ResourceUsage.ClockSignals)}");
-
-// Or print formatted report
-entity.ResourceUsage.PrintReport("Xilinx 7-Series");
-```
-
-**Calculation Methods:**
-
-1. **CalculateIOPins()** - Sums port bit widths (100% accurate)
-2. **CalculateClocks()** - Detects clock signals from process sensitivity lists (100% accurate)
-3. **CalculateFlipFlops()** - Recursively scans clocked processes for assigned signals (~95% accurate)
-4. **CalculateDSPSlices()** - Counts multiplication operations (TODO: implementation pending)
-5. **CalculateBRAM()** - Detects array/memory patterns (TODO: implementation pending)
-6. **CalculateLUTs()** - Estimates combinational logic (TODO: implementation pending)
+- `ResourceUsage`: `FlipFlops`, `LUTs`, `DSPSlices`, `BRAMBlocks` (in the fabric's own blocks), `IOPins`,
+  `ClockDomains`.
+- `LutEstimate`: the LUTs by class, as `SimulatorBench lutcheck --why` prints them.
+- `FabricProfile.Ice40Hx` is the profile `lutcheck` and `shape` use; `FabricProfile.Default` is the one without a device.
 
 ### 5.10. ProgressReporter - Progress Tracking System
 

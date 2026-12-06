@@ -160,6 +160,8 @@ public class TypeDefinition
             Value = literal,
             IsConstant = true,
             EnumTypeName = Name,
+            // The literal knows its type's literals, so its description has the type's encoding width.
+            EnumLiterals = EnumValues,
         });
 
     /// <summary>

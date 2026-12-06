@@ -13,7 +13,7 @@ internal static class ResultObject
     /// <summary>The result <paramref name="value"/> of form <paramref name="form"/> as that temporary.</summary>
     public static Variable Of(IrValue value, OperandForm form)
     {
-        var v = new Variable("Temp", Operator.Box(value, form) ?? new object(), form.Type);
+        var v = new Variable("Temp", Operator.BoxObject(value, form), form.Type);
         if (form.Size != 0) v.Size = form.Size;
         v.TypeMark = form.TypeMark;
         return v;

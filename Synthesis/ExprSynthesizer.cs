@@ -110,7 +110,12 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         }
         var (signal, source) = SourceOf(node.Source);
         if (fixedIndex is long k && signal is not null)
-            return Cut(source, (int)k, (int)k, width);
+        {
+            var y = ctx.NewInternal(width, SourceLine);
+            ctx.AddCell(CellKind.BUF, [new Pin("A", source.Id)], [new Pin("Y", y.Id)], SourceLine,
+                SynthWidth.PartAttributes("slice", $"{k}:{k}", signal));
+            return y;
+        }
         var sel = Of(node.Index);
         if (signal is { ElementWidth: > 0 } memory)
         {

@@ -361,27 +361,19 @@ class Program
                 s.Name.Equals("clk", StringComparison.OrdinalIgnoreCase) ||
                 s.Name.Equals("clock", StringComparison.OrdinalIgnoreCase));
 
-            // Each half cycle lasts 10 ns.
+            // Each half cycle lasts 10 ns. The design's own instants between the edges run at their exact
+            // time (v3.2.6 A: RunUntilAsync), so a delay is never rounded to the next edge.
             const ulong StepFs = 10 * (ulong)Interpreter.Models.PhysicalTime.FsPerNs;
+            Task EdgeAsync(ulong atFs, char level) =>
+                engine.RunInstantAsync(atFs, () => engine.Deposit(clk!, Interpreter.Ir.IrValue.Logic(level)));
             for (int cycle = 0; cycle < cycles; cycle++)
             {
                 if (clk is not null)
                 {
-                    // Rising edge
-                    engine.AdvanceTime((ulong)(cycle * 2) * StepFs);
-                    engine.Deposit(clk, Interpreter.Ir.IrValue.Logic('1'));
-                    await engine.RunTimeStepAsync();
-
-                    // Falling edge
-                    engine.AdvanceTime((ulong)(cycle * 2 + 1) * StepFs);
-                    engine.Deposit(clk, Interpreter.Ir.IrValue.Logic('0'));
-                    await engine.RunTimeStepAsync();
+                    await EdgeAsync((ulong)(cycle * 2) * StepFs, '1');       // rising edge
+                    await EdgeAsync((ulong)(cycle * 2 + 1) * StepFs, '0');   // falling edge
                 }
-                else
-                {
-                    engine.AdvanceTime((ulong)cycle * StepFs);
-                    await engine.RunTimeStepAsync();
-                }
+                else await engine.RunInstantAsync((ulong)cycle * StepFs, () => { });
 
                 // Progress indicator
                 if ((cycle + 1) % 10 == 0 || cycle == cycles - 1)

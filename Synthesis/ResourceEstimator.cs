@@ -7,7 +7,7 @@ namespace Interpreter.Synthesis;
 /// <param name="FlipFlops">Register bits (memories are block RAM, not flip-flops).</param>
 /// <param name="LUTs">Look-up tables, weighted per cell.</param>
 /// <param name="DSPSlices">DSP blocks (multipliers, dividers, wide adders).</param>
-/// <param name="BRAMBlocks">18 Kb block RAMs of the memories (1024 bits or more).</param>
+/// <param name="BRAMBlocks">Block RAMs of the fabric the memories take (those as big as its smallest block RAM).</param>
 /// <param name="IOPins">Bits of the ports.</param>
 /// <param name="ClockSignals">The distinct clocks of the registers.</param>
 public sealed record ResourceUsage(int FlipFlops, int LUTs, int DSPSlices, double BRAMBlocks, int IOPins, IReadOnlyList<string> ClockSignals)
@@ -23,17 +23,18 @@ public sealed record ResourceUsage(int FlipFlops, int LUTs, int DSPSlices, doubl
 /// Estimates resources from the synthesized netlist (v3.2.4 H): one register inference, the
 /// synthesis's, so the estimate and the schematic never disagree. Flip-flops are the bits of the
 /// DFF cells that are not memories; clocks the distinct nets on their CLK pins; LUTs the logic
-/// packed into k-input LUTs (<see cref="LutMapper"/>, v3.2.5); DSPs a weight per cell; block RAM
+/// packed into k-input LUTs (<see cref="LutMapper"/>, v3.2.5); DSPs a weight per cell on a fabric with hard multipliers; block RAM
 /// the distinct memories the RAM/ROM cells use; I/O the ports' bits.
 /// </summary>
 public static class ResourceEstimator
 {
-    private const int BramBits = 18 * 1024;
-    private const int MinBramBits = 1024;
-
-    /// <summary>The resources of <paramref name="netlist"/>, the netlist of <paramref name="design"/>.</summary>
-    public static ResourceUsage Estimate(Netlist netlist, IrDesign design)
+    /// <summary>
+    /// The resources of <paramref name="netlist"/>, the netlist of <paramref name="design"/>, on the fabric
+    /// <paramref name="fabric"/> (<see cref="FabricProfile.Default"/> when the device is not known).
+    /// </summary>
+    public static ResourceUsage Estimate(Netlist netlist, IrDesign design, FabricProfile? fabric = null)
     {
+        fabric ??= FabricProfile.Default;
         var widthOf = netlist.Nets.ToDictionary(n => n.Id, n => n.Width);
         var nameOf = netlist.Nets.ToDictionary(n => n.Id, n => n.Name);
         int flipFlops = 0, luts, dsps = 0;
@@ -59,13 +60,12 @@ public static class ResourceEstimator
                         && !(cell.Inputs.FirstOrDefault(p => p.Name == "D") is { } d && ramReadNets.Contains(d.NetId)))
                         flipFlops += width;
                     break;
-                case CellKind.ADD or CellKind.SUB:
-                    if (width > 48) dsps += (width + 47) / 48;
+                // Adders ride the carry chain (LUTs), never a DSP block; without hard multipliers, multipliers
+                // and dividers are LUTs too (LutMapper).
+                case CellKind.MUL or CellKind.POW when fabric.DspWidth > 0:
+                    dsps += Math.Max(1, (width + fabric.DspWidth - 1) / fabric.DspWidth);
                     break;
-                case CellKind.MUL or CellKind.POW:
-                    dsps += Math.Max(1, (width + 17) / 18);
-                    break;
-                case CellKind.DIV or CellKind.MOD:
+                case CellKind.DIV or CellKind.MOD when fabric.DspWidth > 0:
                     dsps += 1;
                     break;
                 case CellKind.RAM_READ or CellKind.RAM_WRITE or CellKind.ROM_LOOKUP:
@@ -77,12 +77,16 @@ public static class ResourceEstimator
                     break;
             }
         }
-        // LUTs: the logic packed into the devices' 4-input LUTs (LutMapper), not a weight per cell.
-        luts = LutMapper.Count(netlist);
-        double bram = memories.Values.Where(bits => bits >= MinBramBits).Sum(bits => Math.Ceiling(bits / (double)BramBits));
+        // LUTs: the logic packed into the fabric's LUTs (LutMapper), not a weight per cell.
+        luts = LutMapper.Count(netlist, fabric);
+        double bram = fabric.BramBits <= 0 ? 0
+            : memories.Values.Where(bits => bits >= fabric.MinBramBits).Sum(bits => Math.Ceiling(bits / (double)fabric.BramBits));
         int io = design.Ports.Sum(SynthWidth.Of);
         return new ResourceUsage(flipFlops, luts, dsps, bram, io, [.. clocks]);
     }
+
+    /// <summary>The LUTs of <paramref name="netlist"/> on <paramref name="fabric"/>, by where they come from (<c>lutcheck --why</c>).</summary>
+    public static LutEstimate LutsOf(Netlist netlist, FabricProfile? fabric = null) => LutMapper.Estimate(netlist, fabric);
 
     /// <summary>
     /// The resources of <paramref name="root"/> with everything it instantiates: its own

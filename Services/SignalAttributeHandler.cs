@@ -20,7 +20,7 @@ public class SignalAttributeHandler
     /// <summary>The run's store: resolves an expression's object to its signal.</summary>
     private SignalStore? _store;
     /// <summary>Value the signal held immediately BEFORE its most recent transition.</summary>
-    private readonly Dictionary<IrSignal, object> _previousValues = new();
+    private readonly Dictionary<IrSignal, IrValue> _previousValues = new();
     /// <summary>Signals that changed in the current instant (instant-scoped `'event`).</summary>
     private readonly HashSet<IrSignal> _active = new();
     /// <summary>The moment of each signal's most recent transition, for `'stable(T)`.</summary>
@@ -54,7 +54,7 @@ public class SignalAttributeHandler
     {
         Reset();
         _store = store;
-        foreach (var signal in store.Objects) _previousValues[signal] = store.Cell(signal).Value!;
+        foreach (var signal in store.Objects) _previousValues[signal] = store.Read(signal);
     }
 
     /// <summary>
@@ -63,7 +63,7 @@ public class SignalAttributeHandler
     /// </summary>
     /// <param name="oldValues">signal → value immediately before this commit.</param>
     /// <param name="time">The moment of the commit (as recorded in the history).</param>
-    internal void OnDeltaCommit(IReadOnlyDictionary<IrSignal, object?> oldValues, SimTime time)
+    internal void OnDeltaCommit(IReadOnlyDictionary<IrSignal, IrValue> oldValues, SimTime time)
     {
         _now = time;
         foreach (var (sig, oldVal) in oldValues)
@@ -79,9 +79,9 @@ public class SignalAttributeHandler
     /// a write from outside the design (a clock edge, a stimulus, a Visual Run input), or one
     /// change of a delta's commit.
     /// </summary>
-    internal void OnDeposit(IrSignal signal, object? oldValue, SimTime time)
+    internal void OnDeposit(IrSignal signal, IrValue oldValue, SimTime time)
     {
-        if (oldValue is not null) _previousValues[signal] = oldValue;
+        _previousValues[signal] = oldValue;
         _lastChangeMoments[signal] = time;
         _active.Add(signal);
     }
@@ -115,8 +115,11 @@ public class SignalAttributeHandler
     /// signal'last_value — the value the signal held immediately before its most recent
     /// transition. Falls back to the current value if it has never transitioned.
     /// </summary>
-    public object GetLastValue(Variable signal) =>
-        SignalOf(signal) is { } s && _previousValues.TryGetValue(s, out var v) ? v : signal.Value!;
+    public object GetLastValue(Variable signal) => Operator.BoxObject(LastValue(signal), null);
+
+    /// <summary><see cref="GetLastValue"/>, packed (v3.2.6 R2).</summary>
+    internal IrValue LastValue(Variable signal) =>
+        SignalOf(signal) is { } s && _previousValues.TryGetValue(s, out var v) ? v : StoreCell.PackedOf(signal);
 
     /// <summary>signal'stable — no-arg form: true iff no `'event` right now.</summary>
     public bool GetStable(Variable signal) => !GetEvent(signal);
@@ -149,7 +152,7 @@ public class SignalAttributeHandler
     public bool IsFallingEdge(Variable signal) => IsEdge(signal, '1', '0');
 
     private bool IsEdge(Variable signal, char from, char to) =>
-        GetEvent(signal) && Level(StoreCell.PackedOf(signal)) == to && Level(GetLastValue(signal)) == from;
+        GetEvent(signal) && Level(StoreCell.PackedOf(signal)) == to && Level(LastValue(signal)) == from;
 
     // The current value, packed: a std_logic reads its level without text (v3.2.5 D2).
     private static char Level(IrValue value) =>

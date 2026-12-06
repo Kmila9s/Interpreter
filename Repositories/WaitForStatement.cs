@@ -271,7 +271,7 @@ public sealed class WaitForStatement : ISControl
     public bool EvaluateCondition()
     {
         if (Condition == null) return IsCondition;
-        return Truth.Of(Condition.Evaluate());
+        return Condition.Holds();
     }
 
 }

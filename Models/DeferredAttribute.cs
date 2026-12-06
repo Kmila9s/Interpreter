@@ -120,7 +120,7 @@ public class DeferredAttribute
     /// </summary>
     private object OfPart(SignalAttributeHandler h, DeferredIndex part)
     {
-        string last = part.Of(h.GetLastValue(Signal)?.ToString() ?? "");
+        string last = part.Of(h.LastValue(Signal).ToString());
         bool partEvent = h.GetEvent(Signal) && part.Of(Signal.Value?.ToString() ?? "") != last;
         return AttributeName switch
         {

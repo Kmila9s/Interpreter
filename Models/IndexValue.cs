@@ -85,15 +85,12 @@ public sealed class IndexValue
         if (_expression is null) return null;
         try
         {
-            return ToInt(_expression.EvaluateResult());
+            var value = _expression.EvaluateArgument(out var form);
+            return Services.Operator.TryNumber(value, form, out var n) ? (int)n : null;
         }
         catch (Exception e) when (e is not (SimulationRuntimeException or Services.Execution.FunctionEndedRun))
         {
             throw new SimulationRuntimeException($"the index '{_expression.Text}' could not be evaluated: {e.Message}", e);
         }
     }
-
-    /// <summary>Integer value of an expression result (a number; a vector read unsigned), or null.</summary>
-    private static int? ToInt(Variable result) =>
-        result.Value is not null && Services.Operator.TryNumber(result, out var n) ? (int)n : null;
 }

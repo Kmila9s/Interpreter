@@ -19,7 +19,6 @@ namespace Interpreter.Services;
 /// <para><strong>v0.13.0 Improvements:</strong></para>
 /// <list type="bullet">
 /// <item>Enhanced ToInteger() with safety checks for 'U', 'X', 'Z' meta-values</item>
-/// <item>Added GetIntValue() and GetStringValue() helper methods for robust argument handling</item>
 /// <item>Improved error handling with try-catch blocks</item>
 /// </list>
 /// <para><strong>Usage:</strong></para>
@@ -36,28 +35,6 @@ public static partial class StandardFunctions
 
     /// <summary>IEEE <c>falling_edge(s)</c> (see <see cref="SignalAttributeHandler.IsFallingEdge"/>).</summary>
     public static bool FallingEdge(Variable signal) => SignalAttributeHandler.Instance.IsFallingEdge(signal);
-
-    /// <summary>
-    /// <c>to_integer</c>/<c>conv_integer</c> of <paramref name="arg"/>: a vector read by its
-    /// signedness (any width, wrapped to the 32-bit integer as GHDL does); a metavalue
-    /// gives 0 with the package's warning (numeric_std or the Synopsys one).
-    /// </summary>
-    public static int ToInteger(Variable arg, bool synopsys = false)
-    {
-        if (arg.Type != DATATYPES.STD_LOGIC_VECTOR)
-            return Operator.TryInteger(arg, out var n) ? LogicVector.ToInt32(n) : 0;
-        string bits = Bits(arg);
-        if (bits.Length == 0) return 0;
-        if (LogicVector.TryToInteger(bits, Operator.SignednessOf(arg), out var value)) return LogicVector.ToInt32(value);
-        if (synopsys)
-            ReportBus.Instance.Emit("CONV_INTEGER: There is an 'U'|'X'|'W'|'Z'|'-' in an arithmetic operand, and it has been converted to 0.", "assertion warning", file: "std_logic_arith-body.vhdl");
-        else
-            Operator.NumericStdWarning("TO_INTEGER: metavalue detected, returning 0");
-        return 0;
-    }
-
-    /// <summary>The bits of a vector operand (literal quotes removed).</summary>
-    private static string Bits(Variable v) => Operator.StripLiteralQuotes(v.Value);
 
     /// <summary>The storage type of a standard function's result (the single table for every call path).</summary>
     public static DATATYPES ResultType(string functionName, IReadOnlyList<object> args) => functionName.ToLowerInvariant() switch
@@ -278,188 +255,15 @@ public static partial class StandardFunctions
             case "endfile":
                 return arguments.Length >= 1 && ArgVariable(arguments[0], variables) is { } file && TextioFiles.EndOfFile(file);
 
-            case "to_integer":
-            case "conv_integer":
-                return arguments.Length >= 1
-                    ? ToInteger(ArgVariable(arguments[0], variables), functionName.Equals("conv_integer", StringComparison.OrdinalIgnoreCase))
-                    : 0;
-
-            case "resize":
-                if (arguments.Length >= 2)
-                {
-                    var v = ArgVariable(arguments[0], variables);
-                    return LogicVector.Resize(Bits(v), GetIntValue(arguments[1], variables), Operator.SignednessOf(v));
-                }
-                return "";
-
-            // numeric_std shifts and rotations (shift_right of a signed value keeps the sign).
-            case "shift_left":
-            case "shift_right":
-            case "rotate_left":
-            case "rotate_right":
-                if (arguments.Length >= 2)
-                {
-                    var v = ArgVariable(arguments[0], variables);
-                    return LogicVector.Shift(Bits(v), functionName, GetIntValue(arguments[1], variables), Operator.SignednessOf(v));
-                }
-                return "";
-
-            case "to_unsigned":
-            case "to_signed":
-            case "conv_unsigned":
-            case "conv_signed":
-            case "unsigned":
-            case "signed":
-            case "conv_std_logic_vector":
-            case "std_logic_vector":
-                if (arguments.Length >= 2)
-                {
-                    var v = ArgVariable(arguments[0], variables);
-                    int width = GetIntValue(arguments[1], variables);
-                    return v.Type == DATATYPES.STD_LOGIC_VECTOR
-                        ? LogicVector.Resize(Bits(v), width, Operator.SignednessOf(v))
-                        : LogicVector.FromInteger(Operator.TryInteger(v, out var n) ? n : 0, width);
-                }
-                else if (arguments.Length >= 1)
-                {
-                    return GetStringValue(arguments[0], variables);
-                }
-                return "";
-
-            case "clog2":
-                if (arguments.Length >= 1)
-                {
-                    int val = GetIntValue(arguments[0], variables);
-                    return Clog2(val);
-                }
-                return 0;
-
-            // Phase 5 (2026-07-22): std_logic_arith arithmetic aliases.
-            // Previously registered by name only in the bundled stub, so
-            // callers received null! and the caller-coerced "0" masqueraded
-            // as valid data. All six delegate to existing helpers.
-            // std_logic_arith: shl/shr (shr keeps the sign of a signed argument),
-            // ext/sxt (zero/sign extension); conv_unsigned/conv_signed are with to_unsigned.
-            case "shl":
-            case "shr":
-                if (arguments.Length >= 2)
-                {
-                    var v = ArgVariable(arguments[0], variables);
-                    return LogicVector.Shift(Bits(v), functionName.Equals("shl", StringComparison.OrdinalIgnoreCase) ? "shift_left" : "shift_right",
-                        GetIntValue(arguments[1], variables), Operator.SignednessOf(v));
-                }
-                return "";
-
-            case "ext":
-            case "sxt":
-                if (arguments.Length >= 2)
-                    return LogicVector.Resize(Bits(ArgVariable(arguments[0], variables)), GetIntValue(arguments[1], variables),
-                        functionName.Equals("sxt", StringComparison.OrdinalIgnoreCase) ? Signedness.Signed : Signedness.Unsigned);
-                return "";
-
-            // Phase 5: math_real transcendentals. Constant-init contexts
-            // only (VHDL prohibits math_real inside synthesized designs);
-            // return the result formatted as a string so it flows through
-            // GetIntValue / GetStringValue as expected downstream.
-            case "floor":
-                if (arguments.Length >= 1)
-                    return ((long)Math.Floor(GetDoubleValue(arguments[0], variables))).ToString();
-                return "0";
-
-            case "ceil":
-                if (arguments.Length >= 1)
-                    return ((long)Math.Ceiling(GetDoubleValue(arguments[0], variables))).ToString();
-                return "0";
-
-            case "round":
-                if (arguments.Length >= 1)
-                    return ((long)Math.Round(GetDoubleValue(arguments[0], variables))).ToString();
-                return "0";
-
-            case "integer":
-            case "natural":
-            case "positive":
-                return arguments.Length >= 1 ? ToIntegerConversion(GetDoubleValue(arguments[0], variables)) : 0;
-            case "real":
-                return arguments.Length >= 1 ? GetDoubleValue(arguments[0], variables) : 0.0;
-
-            case "minimum":
-            case "maximum":
-                return arguments.Length >= 2
-                    ? MinMax(functionName, GetDoubleValue(arguments[0], variables), IsRealArgument(arguments[0]),
-                        GetDoubleValue(arguments[1], variables), IsRealArgument(arguments[1])).ToString()!
-                    : "0";
-
-            case "sqrt":
-                if (arguments.Length >= 1)
-                {
-                    double x = GetDoubleValue(arguments[0], variables);
-                    if (x < 0) return "0";
-                    return Math.Sqrt(x).ToString(System.Globalization.CultureInfo.InvariantCulture);
-                }
-                return "0";
-
-            // IEEE 1164 / numeric_std metavalue functions (StdLogic holds the tables).
-            case "to_x01":
-            case "to_x01z":
-            case "to_ux01":
-                if (arguments.Length >= 1)
-                {
-                    string name = functionName.ToLowerInvariant();
-                    return new string(GetStringValue(arguments[0], variables).Select(c => StdLogic.Norm(c) switch
-                    {
-                        'Z' when name == "to_x01z" => 'Z',
-                        'U' when name == "to_ux01" => 'U',
-                        _ => StdLogic.ToX01(c),
-                    }).ToArray());
-                }
-                return "";
-
-            // bit ↔ std_ulogic conversions: to_bit maps 1/H to '1', anything else to '0'.
-            case "to_stdulogic":
-            case "to_stdlogicvector":
-            case "to_stdulogicvector":
-                return arguments.Length >= 1 ? GetStringValue(arguments[0], variables) : "";
-            case "to_bit":
-            case "to_bitvector":
-                return arguments.Length >= 1
-                    ? new string(GetStringValue(arguments[0], variables).Select(c => StdLogic.ToX01(c) == '1' ? '1' : '0').ToArray())
-                    : "";
-
-            case "to_01":
-                return arguments.Length >= 1 ? StdLogic.To01(GetStringValue(arguments[0], variables)) : "";
-
-            case "find_leftmost":
-            case "find_rightmost":
-                return arguments.Length >= 2
-                    ? FindMost(functionName, Operator.StripLiteralQuotes(GetStringValue(arguments[0], variables)),
-                        LogicOf(GetStringValue(arguments[1], variables)), arguments[0] as Variable)
-                    : -1;
-
-            case "is_x":
-                return arguments.Length >= 1 && StdLogic.IsX(GetStringValue(arguments[0], variables));
-
-            case "std_match":
-                if (arguments.Length >= 2)
-                {
-                    string a = GetStringValue(arguments[0], variables), b = GetStringValue(arguments[1], variables);
-                    return a.Length == b.Length && a.Zip(b).All(p => StdLogic.Match(p.First, p.Second));
-                }
-                return false;
-
+            // Every other function is computed over packed values, by the same path as a call at run time
+            // (StandardFunctions.Apply through DeferredFunction's arguments; v3.2.6 R1): one implementation.
+            // An argument that is not an object, an integer or text (a read or call evaluated now) is its value
+            // as ToArgVariable gives it, as the folding before R1 read it.
             default:
-                // Phase 4 (2026-07-22): surface a diagnostic instead of
-                // returning null! silently. Callers coerce null → "0"/""
-                // downstream, but the user never sees WHY their function
-                // returned a stub. IEEE-STUB entries appear in the shared
-                // SkipDiagnosticLog alongside the other VHD-* codes.
-                SkipDiagnosticLog.Instance.AddWarning(
-                    "IEEE-STUB",
-                    functionName,
-                    $"Function '{functionName}' is name-registered but not implemented — " +
-                    "returning \"0\" placeholder. Add a case in " +
-                    "StandardFunctions.EvaluateFunction to implement.");
-                return "0";
+                var values = Array.ConvertAll(arguments, a => a is Variable or int or string ? a : ExpressionCompiler.ToArgVariablePublic(a));
+                var call = new Models.DeferredFunction(functionName, values, ResultType(functionName, values), variables);
+                var value = call.EvaluateValue(out var form);
+                return Operator.Box(value, form) ?? "0";
         }
     }
 
@@ -480,52 +284,6 @@ public static partial class StandardFunctions
     }
 
     /// <summary>
-    /// Gets a string value from an argument.
-    /// </summary>
-    private static string GetStringValue(object arg, HashSet<Variable> variables)
-    {
-        // Bench bug #20: a DeferredIndex arg (slice / single-bit access on
-        // a Variable) carries live source + bounds. Evaluate every call
-        // so `unsigned(mbr_reg(7 downto 0))` sees the current slice value.
-        if (arg is Models.DeferredIndex di)
-            return di.Evaluate().Value?.ToString() ?? "";
-        // An element or slice of a call's result (`to_unsigned(13, 8)(3 downto 0)`, C12).
-        if (arg is Models.DynamicIndex dyn)
-            return dyn.Evaluate().Value?.ToString() ?? "";
-
-        // Sub-expression inside a function-call arg (2026-07-05 DIP-adder
-        // fix). Re-fold live so `std_logic_vector(unsigned(a)+unsigned(b))`
-        // tracks a/b changes tick-by-tick.
-        if (arg is Ir.IrExpr de)
-            return de.EvaluateResult().Value?.ToString() ?? "";
-
-        if (arg is Variable v)
-            return v.Value?.ToString() ?? "";
-
-        if (arg is string s)
-        {
-            var variable = variables.Where(x => !ReferenceEquals(x, null))
-                .FirstOrDefault(x => !string.IsNullOrEmpty(x.Name) && x.Name.Equals(s, StringComparison.OrdinalIgnoreCase));
-            if (!ReferenceEquals(variable, null))
-                return variable.Value?.ToString() ?? "";
-            return s;
-        }
-
-        return arg?.ToString() ?? "";
-    }
-
-    /// <summary>
-    /// Gets an integer value from an argument.
-    /// </summary>
-    /// <summary>
-    /// Phase 5 (2026-07-22): read an argument as a double. Used by
-    /// math_real transcendentals (floor/ceil/round/sqrt). Accepts:
-    /// - a numeric literal string via <c>double.TryParse</c>,
-    /// - an integer via <see cref="GetIntValue"/> as fallback,
-    /// - a <see cref="Variable"/> whose Value is a numeric string.
-    /// Falls back to 0.0 if none parse.
-    /// </summary>
-    /// <summary>
     /// <c>integer(x)</c> of a real (LRM 9.3.6): the nearest integer, a half rounded away from zero
     /// (<c>integer(2.5) = 3</c>, <c>integer(-2.5) = -3</c>), as GHDL; outside the integer range it is GHDL's
     /// «overflow» run-time error.
@@ -541,15 +299,6 @@ public static partial class StandardFunctions
     private static bool IsRealArgument(object arg) =>
         arg is double || arg is Variable { TypeMark: "real" } || arg is Variable { Value: double }
         || arg is Variable { Value: string t } && Operator.IsRealText(t);
-
-    private static double GetDoubleValue(object arg, HashSet<Variable> variables)
-    {
-        string s = GetStringValue(arg, variables);
-        if (double.TryParse(s, System.Globalization.NumberStyles.Float,
-                            System.Globalization.CultureInfo.InvariantCulture, out double d))
-            return d;
-        return GetIntValue(arg, variables);
-    }
 
     /// <summary>
     /// An argument as a value with its type: a variable, a deferred read or call
@@ -571,14 +320,4 @@ public static partial class StandardFunctions
         }
     }
 
-    /// <summary>An integer argument (a width, a shift count…); a vector argument is read unsigned.</summary>
-    private static int GetIntValue(object arg, HashSet<Variable> variables)
-    {
-        if (arg is int literal) return literal;
-        if (arg is Variable { Value: int known }) return known;
-        var v = ArgVariable(arg, variables);
-        if (v.Type == DATATYPES.STD_LOGIC_VECTOR && LogicVector.TryToInteger(Bits(v), Signedness.Unsigned, out var bits))
-            return LogicVector.ToInt32(bits);
-        return Operator.TryInteger(v, out var n) ? LogicVector.ToInt32(n) : 0;
-    }
 }

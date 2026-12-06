@@ -480,7 +480,7 @@ public class SignalHistory
             // signal (inside a `$scope` named after it).
             var columns = new List<VcdColumn>();
             foreach (var signal in signals)
-                AppendColumns(sb, columns, signal, _history[signal] is { Count: > 0 } h ? Unpacked(h[^1].Value) : null); // none: the run ended at 0 fs (G123)
+                AppendColumns(sb, columns, signal, _history[signal] is { Count: > 0 } h ? h[^1].Value : null); // none: the run ended at 0 fs (G123)
 
             sb.AppendLine("$upscope $end");
             sb.AppendLine("$enddefinitions $end");
@@ -493,11 +493,11 @@ public class SignalHistory
             // A record's columns are consecutive: read each signal's history once per instant.
             IrSignal? lastSignal = null;
             SimTime? lastTime = null;
-            object? lastRaw = null;
-            object? ValueOnce(IrSignal signal, SimTime time)
+            IrValue? lastRaw = null;
+            IrValue? ValueOnce(IrSignal signal, SimTime time)
             {
                 if (!ReferenceEquals(signal, lastSignal) || time != lastTime)
-                    (lastSignal, lastTime, lastRaw) = (signal, time, GetValueAtTime(signal, time) is { } v ? Unpacked(v) : null);
+                    (lastSignal, lastTime, lastRaw) = (signal, time, GetValueAtTime(signal, time));
                 return lastRaw;
             }
 
@@ -553,23 +553,17 @@ public class SignalHistory
     /// One dumped value: which signal it reads, how its part of the signal's
     /// value is taken (<see cref="Project"/>) and written (<see cref="Format"/>).
     /// </summary>
-    private sealed record VcdColumn(IrSignal Signal, string Id, Func<object?, object?> Project, Func<object?, string> Format);
+    /// <remarks>
+    /// <see cref="Project"/> takes the signal's packed value (null: none recorded) and gives what the column
+    /// compares and writes: the value itself for a whole signal (v3.2.6 R3: read by its kind), the text of
+    /// its bits for a field of a record.
+    /// </remarks>
+    private sealed record VcdColumn(IrSignal Signal, string Id, Func<IrValue?, object?> Project, Func<object?, string> Format);
 
-    private static object? Whole(object? value) => value;
+    private static object? Whole(IrValue? value) => value;
 
-    /// <summary>
-    /// <paramref name="value"/> as the object the engine kept before v3.2.5 D2 (a boolean, an
-    /// integer, a real or the text), which the column formatters read: the VCD stays the same.
-    /// </summary>
-    private static object? Unpacked(IrValue value) => value.Kind switch
-    {
-        IrValueKind.None => null,
-        IrValueKind.Boolean => value.Bool,
-        IrValueKind.Integer when !value.IsBig => value.Int64,
-        IrValueKind.Time => value.Int64,
-        IrValueKind.Real => value.Double,
-        _ => value.ToString(),
-    };
+    /// <summary>The text of a value (empty for none): what a field of a record and an enumeration are read from.</summary>
+    private static string TextOf(IrValue? value) => value?.ToString() ?? string.Empty;
 
     /// <summary>
     /// Declares the column(s) of <paramref name="signal"/>: a record becomes a
@@ -577,7 +571,7 @@ public class SignalHistory
     /// scopes), integers are <c>integer 32</c> like GHDL, enumerations the
     /// literal index, anything else keeps its width.
     /// </summary>
-    private static void AppendColumns(System.Text.StringBuilder sb, List<VcdColumn> columns, IrSignal signal, object? lastValue)
+    private static void AppendColumns(System.Text.StringBuilder sb, List<VcdColumn> columns, IrSignal signal, IrValue? lastValue)
     {
         if (signal.Layout is { } layout)
         {
@@ -597,25 +591,25 @@ public class SignalHistory
                 }
                 var f = field;
                 int at = offset;
-                object? Bits(object? v) => FieldCodec.Slice(v, at, f.Width);
+                object? Bits(IrValue? v) => FieldCodec.Slice(v, at, f.Width);
                 if (f.Kind == FieldKind.Integer)
                     AddColumn(sb, columns, signal, "integer", 32, f.Name, Bits,
-                        v => IntegerVcdValue(v is string bits ? FieldCodec.DecodeValue(f, bits) : null));
+                        v => IntegerVcdValue(FieldCodec.IntegerOf(v is string bits ? FieldCodec.DecodeValue(f, bits) : null)));
                 else
                     AddColumn(sb, columns, signal, f.Width == 1 ? "wire" : "reg", f.Width, f.Name, Bits,
-                        v => FormatVcdValue(v, f.Width));
+                        v => FormatVcdValue((string?)v, f.Width));
             }
             for (int c = open.Count; c >= 0; c--) sb.AppendLine("$upscope $end");
             return;
         }
         if (signal.Type == IrTypeKind.Real)
         {
-            AddColumn(sb, columns, signal, "real", 64, signal.Name, Whole, v => $"r{RealVcdText(v)} ");
+            AddColumn(sb, columns, signal, "real", 64, signal.Name, Whole, v => $"r{RealVcdText(RealOf((IrValue?)v))} ");
             return;
         }
         if (signal.Type == IrTypeKind.Integer)
         {
-            AddColumn(sb, columns, signal, "integer", 32, signal.Name, Whole, IntegerVcdValue);
+            AddColumn(sb, columns, signal, "integer", 32, signal.Name, Whole, v => IntegerVcdValue(FieldCodec.IntegerOf((IrValue?)v)));
             return;
         }
         if (signal.EnumLiterals is { } literals)
@@ -623,25 +617,32 @@ public class SignalHistory
             // Enumeration: the literal's index in binary (GHDL does not dump enums).
             int bits = Math.Max(signal.Width, 1);
             AddColumn(sb, columns, signal, bits == 1 ? "wire" : "reg", bits, signal.Name, Whole,
-                v => FormatVcdValue(FieldCodec.IntegerBits(FieldCodec.EnumIndex(literals, v), bits), bits));
+                v => FormatVcdValue(FieldCodec.IntegerBits(FieldCodec.EnumIndex(literals, TextOf((IrValue?)v)), bits), bits));
             return;
         }
-        int width = GetSignalWidth(signal, lastValue);
-        AddColumn(sb, columns, signal, width == 1 ? "wire" : "reg", width, signal.Name, Whole, v => FormatVcdValue(v, width));
+        int width = GetSignalWidth(signal, TextOf(lastValue));
+        AddColumn(sb, columns, signal, width == 1 ? "wire" : "reg", width, signal.Name, Whole, v => FormatVcdValue((IrValue?)v, width));
     }
 
     private static void AddColumn(System.Text.StringBuilder sb, List<VcdColumn> columns, IrSignal signal,
-        string kind, int width, string name, Func<object?, object?> project, Func<object?, string> format)
+        string kind, int width, string name, Func<IrValue?, object?> project, Func<object?, string> format)
     {
         string id = GenerateVcdId(columns.Count);
         sb.AppendLine($"$var {kind} {width} {id} {name} $end");
         columns.Add(new VcdColumn(signal, id, project, format));
     }
 
-    /// <summary>An integer value as GHDL dumps it: shortest binary, 32-bit two's complement when negative.</summary>
-    private static string IntegerVcdValue(object? value)
+    /// <summary>The real a real column dumps: the value's own, else its text read as one (0.0 when none or not a number).</summary>
+    private static double RealOf(IrValue? value) => value switch
     {
-        long n = FieldCodec.IntegerOf(value);
+        null or { Kind: IrValueKind.None } => 0.0,
+        { Kind: IrValueKind.Real } => value.Value.Double,
+        _ => double.TryParse(value.Value.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d) ? d : 0.0,
+    };
+
+    /// <summary>An integer value as GHDL dumps it: shortest binary, 32-bit two's complement when negative.</summary>
+    private static string IntegerVcdValue(long n)
+    {
         string bits = n < 0 ? FieldCodec.IntegerBits(n, 32) : Convert.ToString(n, 2);
         return $"b{bits} ";
     }
@@ -651,15 +652,8 @@ public class SignalHistory
     /// scientific form <c>d.ddd</c> with the exponent written only when it is not 0
     /// (<c>2.75</c>, <c>1.23456789e5</c>, <c>1.0e-1</c>, <c>-1.7976931348623157e308</c>, <c>0.0</c>).
     /// </summary>
-    internal static string RealVcdText(object? value)
+    internal static string RealVcdText(double d)
     {
-        double d = value switch
-        {
-            double x => x,
-            null => 0.0,
-            _ => double.TryParse(Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
-                     System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed) ? parsed : 0.0,
-        };
         if (d == 0) return "0.0";
         string r = Math.Abs(d).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         int exponent = 0, e = r.IndexOfAny(['E', 'e']);
@@ -700,13 +694,12 @@ public class SignalHistory
     }
 
     /// <summary>The width of a signal in bits: the declared one, else the length of its (bit-string) value.</summary>
-    private static int GetSignalWidth(IrSignal signal, object? value)
+    private static int GetSignalWidth(IrSignal signal, string valueStr)
     {
         if (signal.Width > 0)
             return signal.Width;
 
         // Infer from value
-        string? valueStr = value?.ToString();
         if (string.IsNullOrEmpty(valueStr))
             return 1;
 
@@ -718,16 +711,21 @@ public class SignalHistory
     }
 
     /// <summary>Formats a value for VCD output.</summary>
-    private static string FormatVcdValue(object? value, int width)
+    private static string FormatVcdValue(IrValue? value, int width) => value switch
     {
-        if (value == null)
+        null or { Kind: IrValueKind.None } => FormatVcdValue((string?)null, width),
+        { Kind: IrValueKind.Boolean } => value.Value.Bool ? "1" : "0",
+        _ => FormatVcdValue(value.Value.ToString(), width),
+    };
+
+    /// <summary>A logic column's text (null: no value) as VCD bits.</summary>
+    private static string FormatVcdValue(string? valueStr, int width)
+    {
+        if (valueStr == null)
             return width == 1 ? "x" : $"b{new string('x', width)} ";
-        if (value is bool b)
-            return b ? "1" : "0";
 
         // The nine std_logic values are written as they are (upper case, like GHDL);
         // anything else is unknown.
-        string valueStr = value.ToString() ?? "";
         static char Bit(char c) => StdLogic.IsValue(c) ? StdLogic.Norm(c) : 'X';
         if (width == 1)
             return valueStr.Length == 1 ? Bit(valueStr[0]).ToString()

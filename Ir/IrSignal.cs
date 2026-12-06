@@ -121,6 +121,13 @@ public sealed class IrSignal
     public string? StaticValue { get; init; }
 
     /// <summary>
+    /// The value a variable starts with (its declaration's initial value as text; for a subprogram's variable,
+    /// what each call starts from), for describing a call (synthesis folds it); null for anything else or
+    /// when the front-end does not know it (v3.2.6 L).
+    /// </summary>
+    public string? InitialValue { get; init; }
+
+    /// <summary>
     /// Its number among the objects of its design (dense, from 0, in the order the front-end lowered
     /// them): where a run keeps its value. -1 for a signal no design holds (a hand-built one).
     /// </summary>

@@ -119,16 +119,53 @@ public class DeltaCycleEngine : IDisposable
         list.Add(process);
     }
 
-    /// <summary>
-    /// Read-only: the earliest instant (fs) at which a wait-driven process is queued to
-    /// wake, or <c>null</c> when none are pending. Mirrors
-    /// <see cref="SignalScheduler.NextScheduledFs"/> so an event-driven driver
-    /// (<see cref="SimulationRunner"/>) can jump straight to the next interesting instant
-    /// without skipping a <c>wait for</c>. Pure accessor — advances nothing and
-    /// changes no simulation state, so engine behaviour/output is unaffected.
-    /// </summary>
-    public ulong? NextProcessWakeFs =>
+    /// <summary>The earliest instant (fs) a wait-driven process is queued to wake, or null when none is (read by <see cref="NextEventFs"/>).</summary>
+    private ulong? NextProcessWakeFs =>
         _pendingProcessWakes.Count > 0 ? _pendingProcessWakes.Keys.First() : (ulong?)null;
+
+    /// <summary>
+    /// The next instant (fs) the design itself has something at — a transaction of a driver or a timed
+    /// process wake —, never before the instant after the current one; null when nothing is pending
+    /// (v3.2.6 A: the one definition every driver of a run reads).
+    /// </summary>
+    public ulong? NextEventFs
+    {
+        get
+        {
+            ulong? next = _signalScheduler.NextScheduledFs;
+            if (NextProcessWakeFs is { } wake && (next is null || wake < next)) next = wake;
+            return next is { } n ? Math.Max(n, _nowFs + 1) : null;
+        }
+    }
+
+    /// <summary>
+    /// Runs every instant the design schedules before <paramref name="untilFs"/> (exclusive), each entered and
+    /// run to quiescence, in order (v3.2.6 A): a driver that writes from outside the design only at its own
+    /// instants (clock edges, frames, stimuli) calls this first, so no delay is rounded to its next instant.
+    /// Stops when the design ends the run (<see cref="EndRequest"/>) or <paramref name="ct"/> is cancelled.
+    /// </summary>
+    public async Task RunUntilAsync(ulong untilFs, CancellationToken ct = default)
+    {
+        while (EndRequest is null && !ct.IsCancellationRequested && NextEventFs is { } at && at < untilFs)
+        {
+            AdvanceTime(at);
+            await RunTimeStepAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// One instant of a driver that writes from outside the design (a clock edge, a frame, a stimulus):
+    /// the design's own instants before <paramref name="atFs"/> first (<see cref="RunUntilAsync"/>), then — unless
+    /// the design ended the run — the instant itself entered, <paramref name="writes"/> applied and run to quiescence.
+    /// </summary>
+    public async Task RunInstantAsync(ulong atFs, Action writes, CancellationToken ct = default)
+    {
+        await RunUntilAsync(atFs, ct).ConfigureAwait(false);
+        if (EndRequest is not null) return;
+        AdvanceTime(atFs);
+        writes();
+        await RunTimeStepAsync().ConfigureAwait(false);
+    }
 
     /// <summary>
     /// F-G-13b: <paramref name="process"/> blocks on <paramref name="wait"/>: it is registered
@@ -393,8 +430,6 @@ public class DeltaCycleEngine : IDisposable
     public void Deposit(IrSignal signal, IrValue value, IrPath? part = null)
     {
         using var run = EnterRun();
-        var cell = _store.Cell(signal);
-        var oldBoxed = cell.Value;
         var old = _store.Read(signal);
         _store.Write(signal, value, part, _signalScheduler);
         var at = new SimTime(_nowFs, 0);
@@ -402,7 +437,7 @@ public class DeltaCycleEngine : IDisposable
         _signalHistory.RecordChange(signal, at, now);
         if (old == now) return;
         _deposited.Add(signal);
-        SignalAttributeHandler.Instance.OnDeposit(signal, oldBoxed, at);
+        SignalAttributeHandler.Instance.OnDeposit(signal, old, at);
     }
 
     /// <summary>A clock edge from outside the design: <paramref name="clock"/> goes to the other level.</summary>
@@ -712,7 +747,7 @@ public class DeltaCycleEngine : IDisposable
         // The run's signals that changed: recorded in the history with the source line that
         // drove each (at (instant, delta)), and their values before for the attributes (Tier 4.1).
         var timeMoment = new SimTime(_nowFs, _currentDelta);
-        var oldValues = new Dictionary<IrSignal, object?>(oldValuesThisDelta.Count);
+        var oldValues = new Dictionary<IrSignal, IrValue>(oldValuesThisDelta.Count);
         var lines = new Dictionary<IrSignal, int>(changedWithLines.Count);
         // Phase B: the new values, for the per-frame event a live replay subscribes to.
         var values = OnFrameEmitted != null ? new Dictionary<IrSignal, IrValue>(changedWithLines.Count) : null;

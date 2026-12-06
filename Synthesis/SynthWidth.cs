@@ -24,6 +24,30 @@ internal static class SynthWidth
     public static int RangeBits(long low, long high) =>
         low >= 0 ? Bits(high) : Math.Max(Bits(Math.Max(high, 0)), Bits(-low - 1)) + 1;
 
+    /// <summary>
+    /// The width of the element <paramref name="selectors"/> names when it is one element of the array
+    /// <paramref name="s"/> wider than a bit (<c>3</c> or <c>3:3</c>); null for a bit, a slice or a field.
+    /// </summary>
+    public static int? ElementOf(IrSignal s, string selectors)
+    {
+        if (s.ElementWidth <= 1) return null;
+        var bounds = selectors.Split(':');
+        return bounds.Length <= 2 && bounds.All(b => long.TryParse(b, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _))
+            && bounds[0] == bounds[^1] ? s.ElementWidth : null;
+    }
+
+    /// <summary>
+    /// The attributes of a slice or an insert (<paramref name="op"/>) of <paramref name="selectors"/> of <paramref name="s"/>:
+    /// <c>Range</c> as the source writes it and, for one element of an array, <c>Element</c> (its width): the element's
+    /// bits in the whole value are the index-th group of that many.
+    /// </summary>
+    public static Dictionary<string, string> PartAttributes(string op, string selectors, IrSignal s)
+    {
+        var attrs = new Dictionary<string, string> { ["Op"] = op, ["Range"] = selectors };
+        if (ElementOf(s, selectors) is int width) attrs["Element"] = width.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return attrs;
+    }
+
     /// <summary>Bits of the unsigned value <paramref name="max"/> (1 for 0).</summary>
     public static int Bits(long max)
     {

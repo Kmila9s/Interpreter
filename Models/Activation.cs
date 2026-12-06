@@ -97,7 +97,7 @@ public sealed class Activation
             {
                 var (local, left, right, downto, ascending) = Body.LocalRanges[range];
                 int at = Body.Formals.Count + local;
-                Elaborate(_cells[at], Bound(left), Bound(right), ascending is null ? downto : !Truth.Of(ascending.Evaluate()));
+                Elaborate(_cells[at], Bound(left), Bound(right), ascending is null ? downto : !ascending.Holds());
                 _shapes[range] = Shape(_slots[at]);
                 Apply(_slots[at], Shape(_cells[at]));
                 range++;

@@ -51,7 +51,8 @@ public sealed class TypeAttribute : IDeferredOperand
         if (TakesArgument(_attribute) && _argument is null)
             throw new SimulationRuntimeException($"{_scale.Name}'{_attribute} needs an argument", _line);
         if (_scale.Name.Equals("real", StringComparison.OrdinalIgnoreCase)) return RealBound();
-        object? arg = _argument?.EvaluateResult().Value;
+        // The argument's text (an integer's digits, an enumeration literal, a character): what the scale reads.
+        object? arg = _argument?.EvaluateArgument(out _).ToString();
         return _attribute switch
         {
             "pos" => Integer(_scale.PositionOf(arg, _line)),

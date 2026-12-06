@@ -211,7 +211,7 @@ public class Operation : IOperation, IAssignment {
     /// against its operands' current values and returns the result without
     /// writing anything. Shared by <see cref="Execute"/> and <see cref="Assign"/>.
     /// </summary>
-    public object Evaluate() => EvaluateResult().Value!;
+    public object Evaluate() => Expr.Evaluate(Result?.Name);
 
     /// <summary><see cref="Evaluate"/> with the result's type, width and type mark.</summary>
     public Variable EvaluateResult() => Expr.EvaluateResult(Result?.Name);

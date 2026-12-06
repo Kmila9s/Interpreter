@@ -42,9 +42,34 @@ public class DeferredUserFunction
 
     /// <summary>
     /// The body the IR describes for this call (synthesis, flow): the subprogram's when no formal takes its
-    /// range from the call; null otherwise (its widths are known only while running; v3.2.5 D7).
+    /// range from the call; else one compiled for the shapes of its actuals (as a procedure call's, v3.2.6 L8):
+    /// an object's own, or the width <paramref name="described"/> gives an actual that is not one (an element
+    /// <c>d(i)</c>, a slice); null when a shape is known only while running (an object whose range each call
+    /// computes, or an actual of no known width).
     /// </summary>
-    internal SubprogramBody? DescribedBody => _definition is { } d && !d.Parameters.Any(p => p.IsUnconstrained) ? _body : null;
+    internal SubprogramBody? DescribedBodyFor(IReadOnlyList<Ir.Expressions.IrNode?> described)
+    {
+        if (_definition is not { } d) return null;
+        if (!d.Parameters.Any(p => p.IsUnconstrained)) return _body;
+        if (_described is not null || _bound is null) return _described;
+        var actuals = new Variable?[d.Parameters.Count];
+        for (int i = 0; i < actuals.Length; i++)
+        {
+            actuals[i] = _bound[i] is { } text ? Variables.Find(text) : null;
+            if (!d.Parameters[i].IsUnconstrained) continue;
+            if (actuals[i] is null && i < described.Count && described[i] is { Width: > 0 and < 1 << 20 } node)
+            {
+                actuals[i] = new Variable($"actual {i + 1} of {FunctionName}", "", DATATYPES.STD_LOGIC_VECTOR) { Size = node.Width };
+                actuals[i]!.SetDeclaredRange(node.Width - 1, 0, true);
+            }
+            if (actuals[i] is not { CallRange: null }) return null;
+        }
+        return _described = SubprogramBody.Shaped(d, i => d.Parameters[i].CreateVariable(actuals[i]?.Value, actuals[i]), Variables);
+    }
+
+    // The actuals as written, in formal order (null = none): their objects shape a described body.
+    private readonly IReadOnlyList<string?>? _bound;
+    private SubprogramBody? _described;
 
     /// <summary>Return type declared by the function signature. Copied
     /// into the produced <see cref="Variable"/> so downstream operators
@@ -99,8 +124,8 @@ public class DeferredUserFunction
             _args = [.. argExpressions.Select(a => ExpressionCompiler.Compile(a, variables))];
             return;
         }
-        _args = [.. ParameterAssociation.Bind(_definition.Parameters, argExpressions, functionName, line)
-            .Select((a, i) => a is null ? null : ExpressionCompiler.Compile(a, variables, line, _definition.Parameters[i].AggregateShape))];
+        _bound = ParameterAssociation.Bind(_definition.Parameters, argExpressions, functionName, line);
+        _args = [.. _bound.Select((a, i) => a is null ? null : ExpressionCompiler.Compile(a, variables, line, _definition.Parameters[i].AggregateShape))];
         // Compiled now, once (v3.2.5 D7): a body that does not compile, or a function that waits, is an
         // analysis error (v3.2.4 E).
         _body = SubprogramBody.For(_definition, variables);

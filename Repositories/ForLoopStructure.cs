@@ -273,7 +273,7 @@ public class ForLoopStructure : ISControl
     private bool _reverse;
 
     /// <summary>The direction now: <see cref="IsAscending"/>, or — for a range each call gives — its object's, read on entry.</summary>
-    public bool AscendingNow() => _ascendingExpr is null ? IsAscending : Truth.Of(_ascendingExpr.Evaluate()) != _reverse;
+    public bool AscendingNow() => _ascendingExpr is null ? IsAscending : _ascendingExpr.Holds() != _reverse;
 
     private static int Current(Ir.IrExpr? bound, int parsed) =>
         bound is null ? parsed

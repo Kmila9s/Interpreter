@@ -231,12 +231,12 @@ public static partial class StandardFunctions
                     functionName,
                     $"Function '{functionName}' is name-registered but not implemented — " +
                     "returning \"0\" placeholder. Add a case in " +
-                    "StandardFunctions.EvaluateFunction to implement.");
+                    "StandardFunctions.Apply (StandardFunctions.Values.cs) to implement.");
                 return "0";
         }
     }
 
-    /// <summary><c>to_integer</c>/<c>conv_integer</c> of a packed operand (see <see cref="ToInteger(Variable, bool)"/>).</summary>
+    /// <summary><c>to_integer</c>/<c>conv_integer</c> of a packed operand (numeric_std <c>to_integer</c>, std_logic_arith <c>conv_integer</c>).</summary>
     private static int ToInteger((IrValue Value, OperandForm Form) arg, bool synopsys)
     {
         var (v, f) = arg;
