@@ -56,12 +56,4 @@ public sealed class IrDesign
 
     /// <summary>The ports and the body objects: what a run registers, settles and traces.</summary>
     public IEnumerable<IrSignal> Objects => Ports.Concat(Signals);
-
-    /// <summary>
-    /// The port named by <paramref name="path"/>, optionally followed by index, slice or field
-    /// selectors (<c>v(3)</c>, <c>p.lo</c>); null when no port has that name or the selectors
-    /// do not apply to it.
-    /// </summary>
-    public IrPortRef? ResolvePort(string path) =>
-        Cells.ResolvePort(path) is var (port, target) ? new IrPortRef(port, target.IsPartial ? new IrPath(path, target) : null) : null;
 }

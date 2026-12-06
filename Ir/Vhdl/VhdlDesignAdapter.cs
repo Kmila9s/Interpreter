@@ -58,7 +58,7 @@ public static class VhdlDesignAdapter
             Name = name,
             Ports = portList,
             Generics = [.. generics.Where(g => g is not null).Select(g => Lower(g, IrObjectKind.Generic))],
-            Cells = new DesignCells(cells, portList, portList, runnable: false),
+            Cells = new DesignCells(cells, portList, runnable: false),
             Scope = scope,
             HasBody = false,
         };
@@ -87,7 +87,7 @@ public static class VhdlDesignAdapter
                 Ports = ports,
                 Generics = generics,
                 LineMap = lineMap,
-                Cells = new DesignCells(cells, ports, ports, runnable: false),
+                Cells = new DesignCells(cells, ports, runnable: false),
                 Scope = scope,
                 HasBody = false,
             };
@@ -119,7 +119,7 @@ public static class VhdlDesignAdapter
             Processes = processes,
             LineMap = lineMap,
             // Built last: the process variables are lowered with the processes.
-            Cells = new DesignCells(cells, ports, ports.Concat(signals)),
+            Cells = new DesignCells(cells, ports.Concat(signals)),
             Scope = scope,
             BodyName = arch.Name,
             Instances = [.. arch.Instances.Select(i => new IrInstance(i, scope, visible))],

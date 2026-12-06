@@ -1,0 +1,26 @@
+using Interpreter.Models;
+using Parser.Models;
+
+namespace Interpreter.Ir.Vhdl;
+
+/// <summary>
+/// A port path written in VHDL — a port name, optionally followed by index, slice or field selectors
+/// (<c>v(3)</c>, <c>v(5 downto 2)</c>, <c>p.lo</c>) — resolved against a design's ports (v3.2.6 A: the
+/// syntax lives in the VHDL front-end, never in <see cref="IrDesign"/>; the UI, the CLI and the API reach it
+/// through <c>IHdlFrontend.ResolvePort</c>).
+/// </summary>
+public static class VhdlPorts
+{
+    /// <summary>
+    /// The port of <paramref name="design"/> that <paramref name="path"/> names (case-insensitive, as VHDL)
+    /// and the part its selectors select; null when no port has that name or the selectors do not apply.
+    /// </summary>
+    public static IrPortRef? Resolve(IrDesign design, string path)
+    {
+        var cells = design.Cells;
+        HashSet<Variable> ports = [.. design.Ports.Select(cells.Cell)];
+        return AssignmentTarget.Resolve(path, ports) is { } target && cells.SignalOf(target.Base) is { } port
+            ? new IrPortRef(port, target.IsPartial ? new IrPath(path, target) : null)
+            : null;
+    }
+}
