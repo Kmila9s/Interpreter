@@ -119,15 +119,8 @@ public class DeltaCycleEngine : IDisposable
         list.Add(process);
     }
 
-    /// <summary>
-    /// Read-only: the earliest instant (fs) at which a wait-driven process is queued to
-    /// wake, or <c>null</c> when none are pending. Mirrors
-    /// <see cref="SignalScheduler.NextScheduledFs"/> so an event-driven driver
-    /// (<see cref="SimulationRunner"/>) can jump straight to the next interesting instant
-    /// without skipping a <c>wait for</c>. Pure accessor — advances nothing and
-    /// changes no simulation state, so engine behaviour/output is unaffected.
-    /// </summary>
-    public ulong? NextProcessWakeFs =>
+    /// <summary>The earliest instant (fs) a wait-driven process is queued to wake, or null when none is (read by <see cref="NextEventFs"/>).</summary>
+    private ulong? NextProcessWakeFs =>
         _pendingProcessWakes.Count > 0 ? _pendingProcessWakes.Keys.First() : (ulong?)null;
 
     /// <summary>
@@ -158,6 +151,20 @@ public class DeltaCycleEngine : IDisposable
             AdvanceTime(at);
             await RunTimeStepAsync().ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// One instant of a driver that writes from outside the design (a clock edge, a frame, a stimulus):
+    /// the design's own instants before <paramref name="atFs"/> first (<see cref="RunUntilAsync"/>), then — unless
+    /// the design ended the run — the instant itself entered, <paramref name="writes"/> applied and run to quiescence.
+    /// </summary>
+    public async Task RunInstantAsync(ulong atFs, Action writes, CancellationToken ct = default)
+    {
+        await RunUntilAsync(atFs, ct).ConfigureAwait(false);
+        if (EndRequest is not null) return;
+        AdvanceTime(atFs);
+        writes();
+        await RunTimeStepAsync().ConfigureAwait(false);
     }
 
     /// <summary>

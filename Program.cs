@@ -364,22 +364,16 @@ class Program
             // Each half cycle lasts 10 ns. The design's own instants between the edges run at their exact
             // time (v3.2.6 A: RunUntilAsync), so a delay is never rounded to the next edge.
             const ulong StepFs = 10 * (ulong)Interpreter.Models.PhysicalTime.FsPerNs;
-            async Task EdgeAsync(ulong atFs, char? level)
-            {
-                await engine.RunUntilAsync(atFs);
-                if (engine.EndRequest is not null) return;
-                engine.AdvanceTime(atFs);
-                if (clk is not null && level is { } l) engine.Deposit(clk, Interpreter.Ir.IrValue.Logic(l));
-                await engine.RunTimeStepAsync();
-            }
+            Task EdgeAsync(ulong atFs, char level) =>
+                engine.RunInstantAsync(atFs, () => engine.Deposit(clk!, Interpreter.Ir.IrValue.Logic(level)));
             for (int cycle = 0; cycle < cycles; cycle++)
             {
                 if (clk is not null)
                 {
                     await EdgeAsync((ulong)(cycle * 2) * StepFs, '1');       // rising edge
-                    if (engine.EndRequest is null) await EdgeAsync((ulong)(cycle * 2 + 1) * StepFs, '0');   // falling edge
+                    await EdgeAsync((ulong)(cycle * 2 + 1) * StepFs, '0');   // falling edge
                 }
-                else await EdgeAsync((ulong)cycle * StepFs, null);
+                else await engine.RunInstantAsync((ulong)cycle * StepFs, () => { });
 
                 // Progress indicator
                 if ((cycle + 1) % 10 == 0 || cycle == cycles - 1)

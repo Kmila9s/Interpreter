@@ -115,7 +115,7 @@ public class SignalAttributeHandler
     /// signal'last_value — the value the signal held immediately before its most recent
     /// transition. Falls back to the current value if it has never transitioned.
     /// </summary>
-    public object GetLastValue(Variable signal) => Operator.Box(LastValue(signal), null) ?? new object();
+    public object GetLastValue(Variable signal) => Operator.BoxObject(LastValue(signal), null);
 
     /// <summary><see cref="GetLastValue"/>, packed (v3.2.6 R2).</summary>
     internal IrValue LastValue(Variable signal) =>

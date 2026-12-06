@@ -29,6 +29,9 @@ public static class Truth
     {
         Ir.IrValueKind.Boolean => value.Bool,
         Ir.IrValueKind.None or Ir.IrValueKind.Integer or Ir.IrValueKind.Real or Ir.IrValueKind.Time => false,
+        // A level or a one-bit vector is read directly (what its one-character text gives), a wider vector is false.
+        Ir.IrValueKind.Logic => StdLogic.Condition(value.LogicChar),
+        Ir.IrValueKind.Vector => value.Bits.Width == 1 && StdLogic.Condition(value.Bits.At(0)),
         _ => OfText(value.ToString()),
     };
 

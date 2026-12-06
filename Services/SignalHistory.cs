@@ -591,7 +591,7 @@ public class SignalHistory
                 }
                 var f = field;
                 int at = offset;
-                object? Bits(IrValue? v) => FieldCodec.Slice(v?.ToString(), at, f.Width);
+                object? Bits(IrValue? v) => FieldCodec.Slice(v, at, f.Width);
                 if (f.Kind == FieldKind.Integer)
                     AddColumn(sb, columns, signal, "integer", 32, f.Name, Bits,
                         v => IntegerVcdValue(FieldCodec.IntegerOf(v is string bits ? FieldCodec.DecodeValue(f, bits) : null)));
@@ -609,7 +609,7 @@ public class SignalHistory
         }
         if (signal.Type == IrTypeKind.Integer)
         {
-            AddColumn(sb, columns, signal, "integer", 32, signal.Name, Whole, v => IntegerVcdValue(IntegerOf((IrValue?)v)));
+            AddColumn(sb, columns, signal, "integer", 32, signal.Name, Whole, v => IntegerVcdValue(FieldCodec.IntegerOf((IrValue?)v)));
             return;
         }
         if (signal.EnumLiterals is { } literals)
@@ -631,16 +631,6 @@ public class SignalHistory
         sb.AppendLine($"$var {kind} {width} {id} {name} $end");
         columns.Add(new VcdColumn(signal, id, project, format));
     }
-
-    /// <summary>The integer an integer column dumps: the value's own (a time's fs, a boolean's 0/1, a real rounded), else its text read as one (0 when none).</summary>
-    private static long IntegerOf(IrValue? value) => value switch
-    {
-        null or { Kind: IrValueKind.None } => 0,
-        { Kind: IrValueKind.Integer, IsBig: false } or { Kind: IrValueKind.Time } => value.Value.Int64,
-        { Kind: IrValueKind.Boolean } => value.Value.Bool ? 1 : 0,
-        { Kind: IrValueKind.Real } => Convert.ToInt64(value.Value.Double, System.Globalization.CultureInfo.InvariantCulture),
-        _ => FieldCodec.IntegerOf(value.Value.ToString()),
-    };
 
     /// <summary>The real a real column dumps: the value's own, else its text read as one (0.0 when none or not a number).</summary>
     private static double RealOf(IrValue? value) => value switch

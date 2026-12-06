@@ -461,4 +461,7 @@ public partial class Operator
         _ when form is { Boxed: BoxedShape.Char } && v.ToString() is { Length: 1 } c => c[0],
         _ => v.ToString(),
     };
+
+    /// <summary><see cref="Box"/>, with an empty object for no value (what a boxed reader that never takes null holds).</summary>
+    internal static object BoxObject(IrValue v, OperandForm? form) => Box(v, form) ?? new object();
 }

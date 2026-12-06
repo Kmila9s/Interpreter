@@ -136,6 +136,19 @@ public static class FieldCodec
         _ => long.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long n) ? n : 0,
     };
 
+    /// <summary>
+    /// The integer of a packed value (v3.2.6 R3): its own for an integer or a time (fs), 0/1 for a boolean, a
+    /// real rounded, anything else its text read as <see cref="IntegerOf(object?)"/> does (0 when none).
+    /// </summary>
+    public static long IntegerOf(Ir.IrValue? value) => value switch
+    {
+        null or { Kind: Ir.IrValueKind.None } => 0,
+        { Kind: Ir.IrValueKind.Integer, IsBig: false } or { Kind: Ir.IrValueKind.Time } => value.Value.Int64,
+        { Kind: Ir.IrValueKind.Boolean } => value.Value.Bool ? 1 : 0,
+        { Kind: Ir.IrValueKind.Real } => Convert.ToInt64(value.Value.Double, CultureInfo.InvariantCulture),
+        _ => IntegerOf(value.Value.ToString()),
+    };
+
     /// <summary><paramref name="value"/> as <paramref name="width"/> binary characters (two's complement, truncated).</summary>
     public static string IntegerBits(long value, int width) => LogicVector.FromInteger(value, width);
 

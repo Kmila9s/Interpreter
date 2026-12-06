@@ -6,9 +6,9 @@ namespace Interpreter.Services;
 /// <summary>
 /// Drives <see cref="DeltaCycleEngine"/> through a run, event by event: time is an exact
 /// number of femtoseconds, and the run jumps straight to the next instant where
-/// something can happen — the next clock edge, the next stimulus, the next scheduled
-/// signal update (<see cref="SignalScheduler.NextScheduledFs"/>) or the next timed
-/// process wake (<see cref="DeltaCycleEngine.NextProcessWakeFs"/>).
+/// something can happen — the next clock edge, the next stimulus, or the next instant
+/// the design schedules itself (<see cref="DeltaCycleEngine.NextEventFs"/>: a signal
+/// update or a timed process wake).
 ///
 /// <para>Skipping an idle instant changes nothing observable: both engine queues drain
 /// everything due at or before the current instant (<see cref="SignalScheduler.AdvanceTime"/>

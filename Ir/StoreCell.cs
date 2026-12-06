@@ -20,7 +20,7 @@ internal sealed class StoreCell(object value, IrTypeKind kind, IReadOnlyList<str
     /// <remarks>Read after a packed <see cref="Write"/>, the value is boxed as the evaluator boxes a result (<see cref="Services.Operator.Box"/>).</remarks>
     public object Value
     {
-        get => _value ??= Services.Operator.Box(_packed, null) ?? new object();
+        get => _value ??= Services.Operator.BoxObject(_packed, null);
         set { _value = value; _packedValid = false; }
     }
 
