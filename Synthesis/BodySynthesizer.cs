@@ -29,6 +29,18 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     /// <summary>The value of each object written so far (absent: its own net).</summary>
     public Dictionary<DriveKey, Net> Running { get; private set; } = [];
 
+    /// <summary>
+    /// Each call of <paramref name="callee"/> starts its variables at their initial values (a constant known
+    /// when the call is described): reads before an assignment, and loops that accumulate (<c>power := power * 2</c>),
+    /// fold as in the hardware.
+    /// </summary>
+    public void StartLocals(IrSubprogram callee)
+    {
+        foreach (var local in callee.Locals)
+            if (local.Kind == IrObjectKind.Variable && local.InitialValue is { Length: > 0 } initial)
+                Running[DriveKey.Whole(local)] = Ctx.Constant(initial.Trim('"', '\''), SynthWidth.Of(local));
+    }
+
     /// <summary>The objects whose own (previous) value was read before being written: a clocked variable that needs a register.</summary>
     public HashSet<DriveKey> ReadBeforeWrite { get; } = [];
 
@@ -58,7 +70,48 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     /// <summary>Synthesizes <paramref name="body"/> in order.</summary>
     public void Run(IReadOnlyList<IrStatement> body)
     {
-        foreach (var statement in body) statement.Accept(this);
+        foreach (var statement in body)
+        {
+            if (Halted() is not { } halted)
+            {
+                statement.Accept(this);
+                continue;
+            }
+            // After an exit/next that may have run: what the statement writes holds only while no loop stopped.
+            var before = new Dictionary<DriveKey, Net>(Running);
+            statement.Accept(this);
+            foreach (var (key, value) in Running.ToList())
+            {
+                if (_loopFlags.Contains(key) || before.TryGetValue(key, out var old) && ReferenceEquals(old, value)) continue;
+                if (old is null)
+                {
+                    // First written here: when a loop stopped, the object keeps the value it had (a variable's previous value).
+                    Running.Remove(key);
+                    old = Current(key);
+                    ReadBeforeWrite.Add(key);
+                }
+                Running[key] = Ctx.Mux(halted, old, value, Group);
+            }
+        }
+    }
+
+    /// <summary>The loops being unrolled, innermost last: their label and their <c>exit</c> and <c>next</c> flags.</summary>
+    private readonly List<(string? Label, DriveKey Exit, DriveKey Next)> _loops = [];
+
+    private readonly HashSet<DriveKey> _loopFlags = [];
+
+    /// <summary>
+    /// 1 when an <c>exit</c> or <c>next</c> of an enclosing loop has run (the rest of the iteration does not), null when
+    /// none can have: the flags travel in <see cref="Running"/>, so <c>if</c> and <c>case</c> merge them like any variable.
+    /// </summary>
+    private Net? Halted()
+    {
+        Net? halted = null;
+        foreach (var (_, exit, next) in _loops)
+            foreach (var flag in (Net[])[Running[exit], Running[next]])
+                if (flag.Origin != NetOrigin.Constant || flag.ConstValue != "0")
+                    halted = halted is null ? flag : Ctx.Mux(halted, Ctx.Constant("1", 1), flag, Group);
+        return halted;
     }
 
     /// <summary>The expressions of a statement at <paramref name="line"/>, read in this body.</summary>
@@ -148,11 +201,14 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         var before = Current(whole);
         var after = Ctx.NewInternal(before.Width, Group);
         Ctx.AddCell(CellKind.BUF, [new Pin("A", before.Id), new Pin("B", part.Id)], [new Pin("Y", after.Id)], Group,
-            new Dictionary<string, string> { ["Op"] = "insert", ["Range"] = selectors });
+            SynthWidth.PartAttributes("insert", selectors, signal));
         Running[whole] = after;
         StaticWrites.Add(whole);
         if (!Parts.TryGetValue(whole, out var parts)) Parts[whole] = parts = [];
-        parts[selectors] = part.Width;
+        // An element of an array is as wide as its type, whatever the value written (`x(i) <= 0`); a register
+        // holds the widest part written.
+        int width = SynthWidth.ElementOf(signal, selectors) ?? part.Width;
+        parts[selectors] = Math.Max(parts.GetValueOrDefault(selectors), width);
     }
 
     /// <summary>
@@ -176,7 +232,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
             var q = Ctx.UniqueNetFor(name, width);
             var d = Ctx.NewInternal(width, Group);
             Ctx.AddCell(CellKind.BUF, [new Pin("A", value.Id)], [new Pin("Y", d.Id)], Group,
-                new Dictionary<string, string> { ["Op"] = "slice", ["Range"] = selectors });
+                SynthWidth.PartAttributes("slice", selectors, key.Signal));
             yield return (q, d);
         }
     }
@@ -342,11 +398,16 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         if (count > SynthesisContext.MaxLoopIterations)
             throw new SynthesisBudgetExceeded($"the loop at line {statement.SourceLine} would unroll {count} iterations (more than {SynthesisContext.MaxLoopIterations})");
         bool had = _env.TryGetValue(parameter, out long saved);
+        var zero = Ctx.Constant("0", 1);
+        var loop = (statement.Label, Flag(statement, "exit"), Flag(statement, "next"));
+        _loops.Add(loop);
+        Running[loop.Item2] = zero;
         try
         {
             for (long i = first; statement.Ascending ? i <= last : i >= last; i += statement.Ascending ? 1 : -1)
             {
                 _env[parameter] = i;
+                Running[loop.Item3] = zero;
                 Run(statement.Body);
             }
         }
@@ -354,8 +415,19 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         {
             if (had) _env[parameter] = saved;
             else _env.Remove(parameter);
+            _loops.RemoveAt(_loops.Count - 1);
+            Running.Remove(loop.Item2);
+            Running.Remove(loop.Item3);
         }
         return true;
+    }
+
+    /// <summary>A one-bit variable of the synthesis that records an <c>exit</c> or <c>next</c> of <paramref name="loop"/>.</summary>
+    private DriveKey Flag(IrLoop loop, string kind)
+    {
+        var key = DriveKey.Whole(new IrSignal { Name = $"@loop{loop.SourceLine}.{kind}", Kind = IrObjectKind.Variable, Type = IrTypeKind.Logic, Width = 1 });
+        _loopFlags.Add(key);
+        return key;
     }
 
     public virtual bool Visit(IrWait statement) =>
@@ -379,6 +451,21 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     public virtual bool Visit(IrReturn statement) =>
         throw new SynthesisUnsupported(statement.SourceLine, "return", "a return outside a function being inlined");
 
-    public bool Visit(IrLoopControl statement) =>
-        throw new SynthesisUnsupported(statement.SourceLine, $"'{statement.Text}'", "exit/next are not unrolled yet");
+    /// <summary>
+    /// <c>exit</c>/<c>next</c> of an unrolled loop: sets its flag when the condition holds and no loop stopped before;
+    /// the statements after it, and for <c>exit</c> the later iterations, write only while the flags are 0 (<see cref="Run"/>).
+    /// </summary>
+    public bool Visit(IrLoopControl statement)
+    {
+        int target = statement.Label is null ? _loops.Count - 1
+            : _loops.FindLastIndex(l => string.Equals(l.Label, statement.Label, StringComparison.OrdinalIgnoreCase));
+        if (target < 0)
+            throw new SynthesisUnsupported(statement.SourceLine, $"'{statement.Text}'",
+                statement.Label is null ? "exit/next outside an unrolled for loop" : $"no enclosing unrolled loop is labelled '{statement.Label}'");
+        var flag = statement.IsExit ? _loops[target].Exit : _loops[target].Next;
+        var one = Ctx.Constant("1", 1);
+        var set = statement.Condition is null ? one : Ctx.Mux(Expressions(statement.SourceLine).Of(statement.Condition.Root), one, Running[flag], Group);
+        Running[flag] = Halted() is { } halted ? Ctx.Mux(halted, Running[flag], set, Group) : set;
+        return true;
+    }
 }

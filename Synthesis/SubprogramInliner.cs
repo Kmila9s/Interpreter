@@ -25,6 +25,7 @@ internal static class SubprogramInliner
         try
         {
             var frame = new FunctionFrame(ctx, group, inlining, callee);
+            frame.StartLocals(callee);
             for (int i = 0; i < callee.Parameters.Count; i++)
             {
                 var actual = i < call.Arguments.Count ? call.Arguments[i] : null;
@@ -55,6 +56,7 @@ internal static class SubprogramInliner
             if (call.Arguments.Count != callee.Parameters.Count)
                 throw new SynthesisUnsupported(call.SourceLine, $"call of procedure \"{callee.Name}\"", "its formals and actuals do not pair up");
             var frame = new ProcedureFrame(ctx, group, inlining, callee, caller);
+            frame.StartLocals(callee);
             for (int i = 0; i < callee.Parameters.Count; i++) frame.Bind(callee.Parameters[i], call.Arguments[i].Actual, call.SourceLine);
             frame.Run(callee.Body);
             frame.Return();

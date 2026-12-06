@@ -165,6 +165,8 @@ internal static class VhdlExpressionTree
 
         private IrNode Attribute(DeferredAttribute a)
         {
+            if (a.Part is null && a.AttributeName is "length" or "left" or "right" or "high" or "low" or "ascending")
+                return RangeAttributeOf(a.Signal, a.AttributeName);
             // Of an element or a slice (`clk_in(i)'event`): of that part.
             var signal = a.Part is { } part ? Index(part) : Object(a.Signal);
             var kind = a.AttributeName switch
@@ -180,10 +182,46 @@ internal static class VhdlExpressionTree
                 : new IrAttribute(kind, signal, a.TimeArgFs, IrTypeKind.Boolean, 1);
         }
 
+        /// <summary>
+        /// A range attribute of a subprogram local whose range each call elaborates (<c>b'low</c> of <c>variable b :
+        /// bit_vector(a'range)</c>): a constant when the range is known in the body described (a body shaped for its
+        /// call's actuals, v3.2.6 L8), else opaque with the reason.
+        /// </summary>
+        private static IrNode RangeAttributeOf(Variable v, string attribute)
+        {
+            string text = $"{v.Name}'{attribute}";
+            if (StaticRange(v, 0) is not var (left, right, downto))
+                return new IrOpaque(text, $"the range of '{v.Name}' is elaborated at each call of its subprogram ({v.CallRange ?? "its actual's"})");
+            if (attribute == "ascending") return new IrConst(downto ? "false" : "true", !downto, IrTypeKind.Boolean, 1);
+            long value = attribute switch
+            {
+                "length" => Math.Abs(left - right) + 1,
+                "left" => left,
+                "right" => right,
+                "high" => Math.Max(left, right),
+                _ => Math.Min(left, right),
+            };
+            return new IrConst(value.ToString(CultureInfo.InvariantCulture), value, IrTypeKind.Integer, 32);
+        }
+
+        // The bounds of v when the body knows them: its declared range, or the range of the object it copies
+        // (`a'range`, `a'reverse_range`) when that one's is known; null when a call computes it.
+        private static (long Left, long Right, bool Downto)? StaticRange(Variable v, int depth)
+        {
+            if (v.CallRange is null)
+                return !v.FormalRangePerCall && v.HasDeclaredRange ? (v.LeftBound!.Value, v.RightBound!.Value, v.IsDownto) : null;
+            if (depth > 8 || RangeAttribute.Source(v.CallRange) is not var (name, reverse)
+                || v.SlotOwner is not SubprogramBody body
+                || body.SlotArray.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is not { } source
+                || StaticRange(source, depth + 1) is not var (l, r, d))
+                return null;
+            return reverse ? (r, l, !d) : (l, r, d);
+        }
+
         private IrNode UserCall(DeferredUserFunction u)
         {
-            var body = u.DescribedBody;
             var args = u.Actuals.Select(a => a?.RootIn(scope)).ToList();
+            var body = u.DescribedBodyFor(args);
             return new IrFunctionCall(u.FunctionName, false, args, body?.View(scope), VhdlTypes.KindOf(u.ReturnType), u.ReturnTypeSize);
         }
 

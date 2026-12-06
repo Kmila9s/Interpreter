@@ -302,7 +302,7 @@ Placeholder
 *   **`PackageRegistry.cs`**: Singleton registry for VHDL package constants, functions, and procedures
 *   **`EntityRegistry.cs`**: Singleton registry for multi-file entity discovery and component hierarchy tracking
 *   **`TypeRegistry.cs`**: Registry for custom VHDL type definitions (enumeration, array, record, subtype)
-*   **`Resources.cs`**: Estimates FPGA hardware resource usage (flip-flops, LUTs, DSP slices, BRAM, I/O, clocks)
+*   **`Synthesis/ResourceEstimator.cs`**: Estimates FPGA resource usage from the netlist on a device fabric (flip-flops, LUTs, DSP blocks, block RAM, I/O, clocks; section 4.4)
 *   **`ProgressReporter.cs`**: Event-based progress reporting system for UI integration with cancellation support
 
 **Models:**
@@ -405,81 +405,46 @@ The interpreter skips evaluation of these expressions during declaration because
 - Type information is sufficient for syntax validation
 - Actual values computed at runtime when needed
 
-### 4.4. Hardware Resource Estimation (v0.13.0)
+### 4.4. Hardware Resource Estimation (v3.2.6)
 
-The interpreter includes an automatic FPGA resource estimator that analyzes synthesized VHDL entities to predict hardware usage.
+Resources are estimated from the synthesized netlist (`Synthesis/Synthesizer` over the descriptive IR), not from the
+source text: `ResourceEstimator.Estimate(netlist, design, fabric)` returns a `ResourceUsage` (flip-flops, LUTs, DSP
+blocks, block RAM, I/O pins, clock domains), and `ResourceEstimator.Hierarchical` adds each instance's subtree
+(`Kmila.Frontend.DesignHierarchy`, generic maps applied).
 
-**Resource Estimation Accuracy:**
+**The fabric.** A `FabricProfile` says what the device offers the technology mapping: LUT inputs (k), carry chain,
+flip-flops with clock enable and reset, block RAM size and smallest memory placed in it, registered block RAM
+reads, hard multiplier width. The App and `kmila fit --fpga` take it from the device's `fabric` block
+(`Kmila.Shared/wwwroot/Devices/*.json`, values from each family's data sheet); without a device it is
+`FabricProfile.Default`. The estimate never asks for the family's name: a new family is a new `fabric` block.
 
-| Resource | Accuracy | Method |
-|----------|----------|--------|
-| **Flip-Flops** | ~95% | Count signals assigned in clocked processes (rising_edge/falling_edge) |
-| **I/O Pins** | 100% | Exact count from entity port declarations |
-| **Clock Domains** | 100% | Detect rising_edge/falling_edge calls in processes |
-| **DSP Slices** | ~80-90% | Count multiplication operations and wide arithmetic |
-| **BRAM** | ~85% | Detect array types and memory patterns |
-| **LUTs** | ~60-80% | Estimate from combinational logic (synthesis-dependent) |
+| Family | k | Block RAM | Hard multiplier |
+|--------|---|-----------|-----------------|
+| iCE40 HX | 4 | 4 Kbit EBR | none |
+| iCE40 UltraPlus | 4 | 4 Kbit EBR | 16×16 MAC |
+| Cyclone IV E | 4 | 9 Kbit M9K | 18×18 |
+| ECP5 | 4 | 18 Kbit EBR | 18×18 |
+| Spartan-6 | 6 | 18 Kbit | DSP48A1 (18×18) |
+| Artix-7 | 6 | 36 Kbit | DSP48E1 (25×18; 18 counted) |
 
-**Example Output:**
+**LUTs** (`Synthesis/LutMapper.cs`) follow a technology mapper: per-bit simplification, logic nobody observes
+removed (`opt_clean`), clock enable and reset absorbed by the flip-flops, adders on the carry chain up to the
+highest bit read (`wreduce`), equality trees and decoders shared, and k-feasible priority cuts chosen by area flow.
+Multipliers become DSP blocks, or partial-product arrays without them; memories with registered reads go to
+block RAM.
+
+**Checked against yosys.** `SimulatorBench lutcheck` compares the LUT count with `yosys synth_ice40` (GHDL plugin)
+on the corpus, with the tolerance `max(4, 0.5 × yosys)`. v3.2.6 places 398 of the 442 designs yosys maps
+inside it (`--why` breaks each count down by class; `--from TABLE` recomputes Kmila's column against a saved
+yosys table). The ones outside are cataloged with their cause in the handoff's «Pendientes».
+
+**Example output** (`kmila fit --fpga iCE40HX8K`):
 ```
-Resources: FF=8, LUT=0, DSP=0, BRAM=0.0, IO=18, CLK=1
+Resource estimate for 'counter' on iCE40HX8K:
+  Resource       Used    Avail    Util  Status
+  LUTs              9     7680    0.1%  ok
+  FlipFlops         8     7680    0.1%  ok
 ```
-
-**How It Works:**
-
-1. **Flip-Flop Counting:**
-```csharp
-// Scans all processes with clock sensitivity
-// Counts signals assigned within rising_edge(clk) blocks
-foreach (var process in clocked_processes)
-{
-    flipFlops += Sum(assigned_signals.Select(s => s.Size));
-}
-```
-
-2. **I/O Pin Counting:**
-```csharp
-// Sums bit widths of all entity ports
-ioPins = entity.Ports.Sum(p => p.Size);
-```
-
-3. **Clock Detection:**
-```csharp
-// Finds signals used in rising_edge() or falling_edge() calls
-// Identifies clock domains by unique clock signal names
-```
-
-**Example:**
-```vhdl
-entity example is
-    port (
-        clk : in STD_LOGIC;         -- 1 I/O pin
-        reset : in STD_LOGIC;       -- 1 I/O pin
-        data_in : in STD_LOGIC_VECTOR(7 downto 0);   -- 8 I/O pins
-        data_out : out STD_LOGIC_VECTOR(7 downto 0)  -- 8 I/O pins
-    );
-end example;
-
-architecture behavioral of example is
-begin
-    process(clk, reset)
-    begin
-        if reset = '1' then
-            data_out <= "00000000";
-        elsif rising_edge(clk) then
-            data_out <= data_in;    -- 8 flip-flops for data_out
-        end if;
-    end process;
-end behavioral;
-```
-
-**Resource Estimation Result:**
-- Flip-Flops: 8 (data_out is 8-bit register)
-- I/O Pins: 18 (1+1+8+8)
-- Clock Domains: 1 (clk)
-- LUTs: 0 (no combinational logic)
-- DSP: 0 (no multiplications)
-- BRAM: 0 (no arrays)
 
 ### 4.5. Operator Precedence Design
 
@@ -816,53 +781,22 @@ public static bool RisingEdge(Variable signal)
 }
 ```
 
-### 5.9. Resources - FPGA Resource Estimator
+### 5.9. ResourceEstimator - FPGA Resource Estimator
 
-**File:** `Services/Resources.cs`
+**Files:** `Synthesis/ResourceEstimator.cs`, `Synthesis/LutMapper.cs`, `Synthesis/FabricProfile.cs`
 
-**Purpose:** Estimates hardware resource usage for synthesized VHDL entities.
+**Purpose:** Estimates the hardware a synthesized design takes on a fabric (section 4.4).
 
-**Features:**
-- Attached to each Entity instance via `entity.ResourceUsage` property
-- Automatically calculated after architecture synthesis
-- Provides accurate flip-flop and I/O counts, good estimates for DSP/BRAM/LUTs
-
-**Properties:**
 ```csharp
-public class Resources
-{
-    public int FlipFlops { get; }        // ~95% accuracy
-    public int LUTs { get; }             // ~60-80% accuracy
-    public int DSPSlices { get; }        // ~80-90% accuracy
-    public double BRAMBlocks { get; }    // ~85% accuracy
-    public int IOPins { get; }           // 100% exact
-    public int ClockDomains { get; }     // 100% exact
-    public HashSet<string> ClockSignals { get; }
-}
+var netlist = Synthesizer.Synthesize(design);
+ResourceUsage usage = ResourceEstimator.Estimate(netlist, design, FabricProfile.Ice40Hx);
+LutEstimate luts = ResourceEstimator.LutsOf(netlist, FabricProfile.Ice40Hx);   // logic, inverters, carry, arithmetic, memory
 ```
 
-**Usage:**
-```csharp
-// Resources are automatically calculated when architecture is attached
-entity.SetArchitecture(architecture);
-
-// Access resource estimates
-Console.WriteLine($"Flip-Flops: {entity.ResourceUsage.FlipFlops}");
-Console.WriteLine($"I/O Pins: {entity.ResourceUsage.IOPins}");
-Console.WriteLine($"Clocks: {string.Join(", ", entity.ResourceUsage.ClockSignals)}");
-
-// Or print formatted report
-entity.ResourceUsage.PrintReport("Xilinx 7-Series");
-```
-
-**Calculation Methods:**
-
-1. **CalculateIOPins()** - Sums port bit widths (100% accurate)
-2. **CalculateClocks()** - Detects clock signals from process sensitivity lists (100% accurate)
-3. **CalculateFlipFlops()** - Recursively scans clocked processes for assigned signals (~95% accurate)
-4. **CalculateDSPSlices()** - Counts multiplication operations (TODO: implementation pending)
-5. **CalculateBRAM()** - Detects array/memory patterns (TODO: implementation pending)
-6. **CalculateLUTs()** - Estimates combinational logic (TODO: implementation pending)
+- `ResourceUsage`: `FlipFlops`, `LUTs`, `DSPSlices`, `BRAMBlocks` (in the fabric's own blocks), `IOPins`,
+  `ClockDomains`.
+- `LutEstimate`: the LUTs by class, as `SimulatorBench lutcheck --why` prints them.
+- `FabricProfile.Ice40Hx` is the profile `lutcheck` and `shape` use; `FabricProfile.Default` is the one without a device.
 
 ### 5.10. ProgressReporter - Progress Tracking System
 
