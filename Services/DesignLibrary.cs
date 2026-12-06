@@ -114,26 +114,24 @@ internal sealed class DesignLibrary
     /// </summary>
     public IReadOnlyList<SkipDiagnostic> Notices { get; private set; } = [];
 
-    private static readonly object CacheLock = new();
-    private static (string Key, DesignLibrary Library)? _lastScan;
 
     /// <summary>
     /// Analyses <paramref name="files"/> in the given order (see <see cref="SourceOrder"/>).
     /// One load asks several times (elaboration, top resolution, companion units of
-    /// each file): the last scan is reused while the file list, sizes and write
-    /// times are unchanged.
+    /// each file): the load's last scan (<see cref="DesignContext.LastScan"/>, v3.2.7 C1) is
+    /// reused while the file list, sizes and write times are unchanged.
     /// </summary>
     public static DesignLibrary Scan(IReadOnlyList<string> files)
     {
+        var context = DesignContext.Current;
         string key = string.Join('\n', files.Select(f =>
         {
             var info = new FileInfo(f);
             return info.Exists ? $"{f}|{info.Length}|{info.LastWriteTimeUtc.Ticks}" : f;
         }));
-        lock (CacheLock)
-            if (_lastScan is { } last && last.Key == key) return last.Library;
+        if (context.LastScan is { } last && last.Key == key) return last.Library;
         var library = Read(files);
-        lock (CacheLock) _lastScan = (key, library);
+        context.LastScan = (key, library);
         return library;
     }
 

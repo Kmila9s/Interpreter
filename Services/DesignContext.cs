@@ -25,6 +25,12 @@ public sealed class DesignContext
     /// <summary>The entities the scan found, by name.</summary>
     internal EntityRegistry Entities { get; } = new();
 
+    /// <summary>The generic packages the sources declare (<c>package p is generic (…)</c>), by name.</summary>
+    internal Dictionary<string, GenericPackages.Generic> GenericPackages { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The load's last analysis of its sources, by their names, sizes and write times (<see cref="DesignLibrary.Scan"/>).</summary>
+    internal (string Key, DesignLibrary Library)? LastScan { get; set; }
+
     /// <summary>
     /// The context of the load or run this code belongs to; outside every scope, a new one owned by the
     /// calling flow (created at the first read and kept by it, so that flow's later reads see the same).

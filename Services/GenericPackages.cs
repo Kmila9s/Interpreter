@@ -15,13 +15,14 @@ namespace Interpreter.Services;
 public static partial class GenericPackages
 {
     /// <summary>A generic package: its generics, the text of its declarative part and body, and its context clause.</summary>
-    private sealed record Generic(string Name, IReadOnlyList<GenericConstant> Generics, string Declarations, string? Body,
+    internal sealed record Generic(string Name, IReadOnlyList<GenericConstant> Generics, string Declarations, string? Body,
         string Context, string BodyContext, int Line);
 
     /// <summary>One generic constant: <c>WIDTH : natural [:= 8]</c>; or a generic package (<see cref="IsPackage"/>).</summary>
-    private sealed record GenericConstant(string Name, string Type, string? Default, bool IsPackage = false);
+    internal sealed record GenericConstant(string Name, string Type, string? Default, bool IsPackage = false);
 
-    private static readonly Dictionary<string, Generic> _catalog = new(StringComparer.OrdinalIgnoreCase);
+    // The generic packages of the current load (v3.2.7 C1).
+    private static Dictionary<string, Generic> _catalog => DesignContext.Current.GenericPackages;
 
     /// <summary>Forgets the generic packages of the previous design (a load starts clean).</summary>
     public static void Clear() => _catalog.Clear();
