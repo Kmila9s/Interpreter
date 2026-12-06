@@ -58,13 +58,12 @@ public sealed class ReservedNames
     /// <summary>Tokens after which a word is a name in a statement (it is assigned, ends, or is listed).</summary>
     private static readonly HashSet<string> NameFollowers = new() { "<=", ":=", ";", ",", ")" };
 
-    private static readonly ReservedNames _instance = new();
-    /// <summary>Process-wide instance, cleared with the other per-design registries.</summary>
-    public static ReservedNames Instance => _instance;
+    /// <summary>The names of the current load (<see cref="DesignContext"/>, v3.2.7 C1).</summary>
+    public static ReservedNames Instance => DesignContext.Current.ReservedNames;
 
     private readonly HashSet<string> _names = new(StringComparer.OrdinalIgnoreCase);
 
-    private ReservedNames() { }
+    internal ReservedNames() { }
 
     /// <summary>Forgets every name (a new design).</summary>
     public void Clear() => _names.Clear();

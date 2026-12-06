@@ -54,6 +54,12 @@ public sealed class IrDesign
     /// <summary>Where the design's objects resolve when its statements are described (v3.2.4 D).</summary>
     internal IrScope Scope { get; init; } = new();
 
+    /// <summary>
+    /// The load this design comes from (v3.2.7 C1): its registries. A run, synthesis or the flow of this
+    /// design enters it (<see cref="DesignContext.Enter"/>); set when the design is lowered, inside its load.
+    /// </summary>
+    public DesignContext Context { get; init; } = DesignContext.Current;
+
     /// <summary>The ports and the body objects: what a run registers, settles and traces.</summary>
     public IEnumerable<IrSignal> Objects => Ports.Concat(Signals);
 }

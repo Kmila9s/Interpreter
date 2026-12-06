@@ -20,6 +20,7 @@ public static class Synthesizer
     public static Netlist Synthesize(IrDesign design, Func<IrInstance, IrDesign?>? resolve = null)
     {
         ArgumentNullException.ThrowIfNull(design);
+        using var load = design.Context.Enter(); // the registries of the load the design comes from (v3.2.7 C1)
         var ctx = new SynthesisContext(design.Name);
         foreach (var port in design.Ports) ctx.AddPort(port);
         foreach (var signal in design.Signals.Where(s => s.Kind != IrObjectKind.Constant)) ctx.NetOf(signal);

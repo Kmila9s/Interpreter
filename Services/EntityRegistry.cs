@@ -90,26 +90,8 @@ public class ComponentInstance
 /// </summary>
 public class EntityRegistry
 {
-    private static EntityRegistry? _instance;
-    private static readonly object _lock = new();
-
-    /// <summary>
-    /// Gets the singleton instance of the EntityRegistry.
-    /// </summary>
-    public static EntityRegistry Instance
-    {
-        get
-        {
-            if (_instance == null)
-            {
-                lock (_lock)
-                {
-                    _instance ??= new EntityRegistry();
-                }
-            }
-            return _instance;
-        }
-    }
+    /// <summary>The entities of the current load (<see cref="DesignContext"/>, v3.2.7 C1).</summary>
+    public static EntityRegistry Instance => DesignContext.Current.Entities;
 
     private readonly Dictionary<string, EntityInfo> _entities = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _scannedFiles = new(StringComparer.OrdinalIgnoreCase);
@@ -393,17 +375,5 @@ public class EntityRegistry
     {
         _entities.Clear();
         _scannedFiles.Clear();
-    }
-
-    /// <summary>
-    /// Resets the singleton instance (for testing).
-    /// </summary>
-    public static void Reset()
-    {
-        lock (_lock)
-        {
-            _instance?.Clear();
-            _instance = null;
-        }
     }
 }

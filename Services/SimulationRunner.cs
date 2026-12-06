@@ -106,6 +106,8 @@ public class SimulationRunner : IDisposable
             _cts.CancelAfter(TimeSpan.FromMilliseconds(wallMs));
         }
 
+        // The run reads the registries of the load its design comes from (v3.2.7 C1).
+        using var designScope = config.Design.Context.Enter();
         void ReportForwarder(RunMessage msg) => OnReport?.Invoke(msg.Format(config.MessageFile));
         ReportBus.Instance.OnReport += ReportForwarder;
 

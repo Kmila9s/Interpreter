@@ -1,0 +1,56 @@
+namespace Interpreter.Services;
+
+/// <summary>
+/// What one load of a design knows (v3.2.7 C1): the registries that the scan and the parse fill and
+/// that lowering, elaboration and the run read. Each load creates its own (the front-end's
+/// <c>LoadDesign</c>/<c>AnalyzeEach</c>), its design carries it, and whatever runs on that design later
+/// (a simulation, synthesis, the flow) enters it — so two loads never share or clear each other's state.
+/// </summary>
+/// <remarks>
+/// Declared intermediate step of v3.2.7 (plan, «C1, diseño»): the registries are read through
+/// <see cref="Current"/>, a scope per async flow (never a shared static). Code that runs outside any
+/// scope — a unit test that builds objects by hand, the legacy runner — gets a new context of its own
+/// flow. C3 removes the scope from evaluation (compiled objects keep their context).
+/// </remarks>
+public sealed class DesignContext
+{
+    private static readonly AsyncLocal<DesignContext?> s_current = new();
+
+    /// <summary>The enumeration types of the architecture being parsed and their literals.</summary>
+    internal EnumTypeRegistry Enums { get; } = new();
+
+    /// <summary>The reserved words the design uses as names (rule 26).</summary>
+    internal ReservedNames ReservedNames { get; } = new();
+
+    /// <summary>The entities the scan found, by name.</summary>
+    internal EntityRegistry Entities { get; } = new();
+
+    /// <summary>
+    /// The context of the load or run this code belongs to; outside every scope, a new one owned by the
+    /// calling flow (created at the first read and kept by it, so that flow's later reads see the same).
+    /// </summary>
+    public static DesignContext Current
+    {
+        get
+        {
+            var context = s_current.Value;
+            if (context is null) s_current.Value = context = new DesignContext();
+            return context;
+        }
+    }
+
+    /// <summary>Makes this context <see cref="Current"/> until the returned scope is disposed (the previous one comes back).</summary>
+    public Scope Enter()
+    {
+        var previous = s_current.Value;
+        s_current.Value = this;
+        return new Scope(previous);
+    }
+
+    /// <summary>Restores the context that was current before <see cref="Enter"/>.</summary>
+    public readonly struct Scope(DesignContext? previous) : IDisposable
+    {
+        /// <inheritdoc/>
+        public void Dispose() => s_current.Value = previous;
+    }
+}
