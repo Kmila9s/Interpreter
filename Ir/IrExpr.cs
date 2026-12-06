@@ -117,8 +117,16 @@ public sealed class IrExpr
     /// <summary>True once <see cref="Root"/> was built (tests check the simulation never builds it).</summary>
     internal bool HasRoot => _root is not null;
 
-    /// <summary>The current value.</summary>
-    public object Evaluate() => EvaluateResult().Value!;
+    /// <summary>The current value (an expression with an operator boxed from its packed value, without a temporary object: v3.2.6 R2).</summary>
+    public object Evaluate() => Evaluate(null);
+
+    /// <summary><see cref="Evaluate()"/>; <paramref name="target"/> names the assigned object in a malformed-expression error.</summary>
+    internal object Evaluate(string? target)
+    {
+        if (Infix is not null || Postfix.Length == 1) return EvaluateResult(target).Value!;
+        try { return Operator.Box(EvaluateValue(target, out var form), form) ?? new object(); }
+        catch (SimulationRuntimeException e) { throw e.At(SourceLine); }
+    }
 
     /// <summary>
     /// The truth of the expression now, as a condition (<see cref="Truth"/>): an expression with an operator

@@ -123,7 +123,7 @@ public class ProcedureCallStatement : ISControl
     {
         if (_definition is null) return null;
         var values = new object?[_valueActuals.Length];
-        for (int i = 0; i < values.Length; i++) values[i] = _valueActuals[i]?.EvaluateResult().Value;
+        for (int i = 0; i < values.Length; i++) values[i] = _valueActuals[i]?.Evaluate();
         var body = _body!;
         var cells = new Variable[values.Length];
         for (int i = 0; i < cells.Length; i++)
