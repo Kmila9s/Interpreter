@@ -43,11 +43,13 @@ public static class InitialValueSeeder
         return store;
     }
 
-    /// <summary>The didactic start value of <paramref name="v"/>, or null to keep its declared one.</summary>
+    /// <summary>
+    /// The didactic start value of <paramref name="v"/>, or null to keep its declared one. It depends only
+    /// on the object's type, never on its name: an enable starts at 0 like everything else (v3.2.7, user
+    /// decision A); a run that wants it at 1 says so (<c>--initial en=1</c>, <c>portInitials</c>, a switch).
+    /// </summary>
     private static object? DidacticValue(Variable v)
     {
-        if (v.Name.Equals("enable", StringComparison.OrdinalIgnoreCase) || v.Name.Equals("en", StringComparison.OrdinalIgnoreCase))
-            return "1";
         if (v.EnumLiterals is { Count: > 0 } || v.Type is DATATYPES.STRING or DATATYPES.CHARACTER)
             return null;
         if (v.Layout is not null || v.ElementShape?.Layout is not null)
