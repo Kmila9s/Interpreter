@@ -24,9 +24,6 @@ public static partial class GenericPackages
     // The generic packages of the current load (v3.2.7 C1).
     private static Dictionary<string, Generic> _catalog => DesignContext.Current.GenericPackages;
 
-    /// <summary>Forgets the generic packages of the previous design (a load starts clean).</summary>
-    public static void Clear() => _catalog.Clear();
-
     /// <summary>Learns the generic packages declared in <paramref name="texts"/> (every file of the design).</summary>
     public static void Collect(IEnumerable<string> texts)
     {

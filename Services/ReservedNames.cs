@@ -65,9 +65,6 @@ public sealed class ReservedNames
 
     internal ReservedNames() { }
 
-    /// <summary>Forgets every name (a new design).</summary>
-    public void Clear() => _names.Clear();
-
     /// <summary>
     /// When <paramref name="token"/> is a keyword in a declaration's name position (followed by
     /// <c>:</c> or <c>,</c>), reads it as a name — with a notice when VHDL reserves the word —
