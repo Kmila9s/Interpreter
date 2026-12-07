@@ -95,7 +95,8 @@ public static class VhdlDesignAdapter
                 HasBody = false,
             };
         // An alias of an object is not an object of its own (G138): its references read and write the target.
-        var signals = arch.Signals.Where(s => s.AliasOf is null).Select(s => Lower(s, s.IsConstant ? IrObjectKind.Constant : IrObjectKind.Signal)).ToList();
+        // Nor is an enumeration literal (a value: GHDL dumps none, UI queue M3).
+        var signals = arch.Signals.Where(s => s.AliasOf is null && s is not EnumLiteral).Select(s => Lower(s, s.IsConstant ? IrObjectKind.Constant : IrObjectKind.Signal)).ToList();
         // The implicit signals the statements read (`S'delayed(T)`, LRM 16.2.3, G145) are signals of the design,
         // each driven by its equivalent process (`R <= transport S after T`), a concurrent unit like any other.
         // A concurrent assignment is lowered once, here: its body gives both what it reads and its unit.
@@ -182,7 +183,7 @@ public static class VhdlDesignAdapter
                     Sensitivity = waits ? [] : named([.. p.SensitiveList, .. partSignals]),
                     SensitivityParts = waits ? [] : p.SensitiveParts,
                     PartSignals = waits ? [] : named(partSignals),
-                    Variables = [.. p.Variables.Where(v => v.AliasOf is null).Select(v => lower(v, v.IsConstant ? IrObjectKind.Constant : IrObjectKind.Variable))],
+                    Variables = [.. p.Variables.Where(v => v.AliasOf is null && v is not EnumLiteral).Select(v => lower(v, v.IsConstant ? IrObjectKind.Constant : IrObjectKind.Variable))],
                     // R1 under rule 26: a process with a list that also waits keeps the list as its final wait.
                     Body = waits && p.HasSensitivityList
                         ? [.. p.Statements, new IrWait(WaitForStatement.On(p.SensitiveList, p.SensitiveParts, p.SourceLine)) { SourceLine = p.SourceLine }]

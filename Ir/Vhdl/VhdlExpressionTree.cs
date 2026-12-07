@@ -136,7 +136,7 @@ internal static class VhdlExpressionTree
                     return new IrFunctionCall(u.FunctionName, false, [], null, IrTypeKind.Unknown, 0);
             }
             if (scope.Resolve(v) is { } signal) return new IrRef(signal, signal.Name, signal.Type, signal.Width);
-            if (v.IsConstant) return new IrConst(LiteralText(v), v.Value, VhdlTypes.KindOf(v), v.Size);
+            if (v.IsConstant) return new IrConst(LiteralText(v), v.Value, VhdlTypes.KindOf(v), v.Size) { EnumLiterals = v.EnumLiterals };
             return new IrRef(null, v.Name, VhdlTypes.KindOf(v), v.Size);
         }
 

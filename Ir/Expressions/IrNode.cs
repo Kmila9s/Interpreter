@@ -21,6 +21,9 @@ public abstract record IrNode(IrTypeKind Type, int Width)
 /// <param name="Value">Its value (bits as text, a number, true/false).</param>
 public sealed record IrConst(string Text, object? Value, IrTypeKind Type, int Width) : IrNode(Type, Width)
 {
+    /// <summary>The literals of its type when it is an enumeration literal (<see cref="IrTypeKind.Enum"/>): its encoding; null otherwise.</summary>
+    public IReadOnlyList<string>? EnumLiterals { get; init; }
+
     /// <inheritdoc />
     public override T Accept<T>(IIrNodeVisitor<T> visitor) => visitor.Visit(this);
 }

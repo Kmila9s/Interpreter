@@ -149,11 +149,11 @@ public class TypeDefinition
     public int ArrayLength => ArrayBounds.High - ArrayBounds.Low + 1;
 
     /// <summary>
-    /// The literals of an enumeration as constants (a literal is a value, not
-    /// an object: never dumped, never driven), so expressions resolve them.
+    /// The literals of an enumeration as named constants, so expressions resolve them; each is an
+    /// <see cref="EnumLiteral"/> — a value, not an object: never dumped, never driven, not lowered as an object.
     /// </summary>
     public IEnumerable<Variable> LiteralConstants() =>
-        EnumValues.Where(l => !string.IsNullOrEmpty(l)).Select(literal => new Variable
+        EnumValues.Where(l => !string.IsNullOrEmpty(l)).Select(literal => new EnumLiteral
         {
             Name = literal,
             Type = Constants.DATATYPES.INTEGER,

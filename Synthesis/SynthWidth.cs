@@ -16,7 +16,7 @@ internal static class SynthWidth
         IrTypeKind.Logic or IrTypeKind.Bit or IrTypeKind.Boolean => 1,
         IrTypeKind.Integer => s.ValueRange is { } v ? RangeBits(v.Low, v.High)
             : s.Range is { } r ? RangeBits(Math.Min(r.Left, r.Right), Math.Max(r.Left, r.Right)) : 32,
-        IrTypeKind.Enum => s.EnumLiterals is { Count: > 1 } literals ? Bits(literals.Count - 1) : 1,
+        IrTypeKind.Enum => Enum(s.EnumLiterals),
         _ => Math.Max(1, s.Width),
     };
 
@@ -47,6 +47,9 @@ internal static class SynthWidth
         if (ElementOf(s, selectors) is int width) attrs["Element"] = width.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return attrs;
     }
+
+    /// <summary>The bits of a value of the enumeration whose literals are <paramref name="literals"/>: ceil(log2 n), 1 when unknown.</summary>
+    public static int Enum(IReadOnlyList<string>? literals) => literals is { Count: > 1 } ? Bits(literals.Count - 1) : 1;
 
     /// <summary>Bits of the unsigned value <paramref name="max"/> (1 for 0).</summary>
     public static int Bits(long max)

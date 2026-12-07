@@ -82,7 +82,9 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             null => node.Text,
             var v => v.ToString() ?? node.Text,
         };
-        return ctx.Constant(text, Math.Max(1, node.Width is > 0 and < 64 ? node.Width : WidthOfText(text)));
+        // An enumeration literal takes its type's encoding, as an object of the type does (SynthWidth).
+        int width = node.Type == IrTypeKind.Enum ? SynthWidth.Enum(node.EnumLiterals) : Math.Max(1, node.Width is > 0 and < 64 ? node.Width : WidthOfText(text));
+        return ctx.Constant(text, width);
     }
 
     private static int WidthOfText(string text) => text.All(c => c is '0' or '1' or 'U' or 'X' or 'Z' or '-' or 'L' or 'H' or 'W') ? text.Length : 1;
