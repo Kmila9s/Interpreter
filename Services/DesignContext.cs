@@ -19,6 +19,9 @@ public sealed class DesignContext
     /// <summary>A new, empty context; its parser's notices go to its own <see cref="Diagnostics"/>.</summary>
     public DesignContext() => Parser = new Parser.Services.ParserContext(Diagnostics.OnParserNotice);
 
+    /// <summary>Where the load reports its progress and is cancelled: its host's (a build's) or one nobody listens to.</summary>
+    public ProgressReporter Progress { get; init; } = new();
+
     /// <summary>What the analysis logged: skipped text, forms GHDL rejects, warnings (rule 25/26).</summary>
     internal SkipDiagnosticLog Diagnostics { get; } = new();
 

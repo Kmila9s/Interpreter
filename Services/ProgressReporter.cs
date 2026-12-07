@@ -154,12 +154,11 @@ public class ProgressEventArgs : EventArgs
 /// </remarks>
 public class ProgressReporter
 {
-    private static readonly Lazy<ProgressReporter> _instance = new(() => new ProgressReporter());
-
     /// <summary>
-    /// Gets the singleton instance of the ProgressReporter.
+    /// The reporter of the current load (<see cref="DesignContext.Progress"/>, v3.2.7 C2): the one its host passed
+    /// (a build's, <c>DesignRequest.Progress</c>) or one nobody listens to.
     /// </summary>
-    public static ProgressReporter Instance => _instance.Value;
+    public static ProgressReporter Instance => DesignContext.Current.Progress;
 
     /// <summary>
     /// Event raised when progress is updated.
@@ -237,7 +236,8 @@ public class ProgressReporter
         { ProcessingPhase.Completed,            (0.95f, 1.00f) },
     };
 
-    private ProgressReporter() { }
+    /// <summary>A reporter of one compilation (its host subscribes to its events).</summary>
+    public ProgressReporter() { }
 
     /// <summary>
     /// Reports a progress update.
