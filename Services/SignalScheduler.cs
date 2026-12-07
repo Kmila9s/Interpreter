@@ -77,12 +77,8 @@ public class SignalScheduler
         /// <summary>The value the signal holds now: its run cell's, or its own.</summary>
         public IrValue Current => Cell?.Packed ?? Pack(Signal.Value);
 
-        /// <summary>
-        /// An assigned <paramref name="value"/> packed as a driving value: the whole signal's (an
-        /// <c>(others => c)</c> taking the signal's width), or a part's characters.
-        /// </summary>
-        public IrValue PackAssigned(object? value, bool part) =>
-            Pack(part || value is null ? value : HdlLiteral.ExpandOthers(value, Signal.Size));
+        /// <summary>An assigned <paramref name="value"/> (the whole signal's, or a part's characters) packed as a driving value.</summary>
+        public IrValue PackAssigned(object? value) => Pack(value);
     }
 
     /// <summary>Owner of writes made outside any process (tests, legacy callers).</summary>
@@ -144,15 +140,15 @@ public class SignalScheduler
     /// <param name="sourceLine">1-based source line of the statement (0 = unknown).</param>
     /// <param name="span">The part written (start and width in the value string), or null for the whole signal.</param>
     public void Schedule(Variable target, object newValue, int sourceLine = 0, (int Start, int Width)? span = null) =>
-        ScheduleWaveform(target, [new WaveformElement(PackAssigned(target, newValue, span is not null), 0)], sourceLine, span, wholeDriver: false, DelayMechanism.Inertial, -1);
+        ScheduleWaveform(target, [new WaveformElement(PackAssigned(target, newValue), 0)], sourceLine, span, wholeDriver: false, DelayMechanism.Inertial, -1);
 
     /// <summary>
-    /// <paramref name="value"/>, as written to <paramref name="target"/> (the whole signal, or a part's characters
-    /// when <paramref name="part"/>), packed as a driving value of its type: what <see cref="ScheduleWaveform"/> takes.
+    /// <paramref name="value"/>, as written to <paramref name="target"/> (the whole signal, or a part's characters),
+    /// packed as a driving value of its type: what <see cref="ScheduleWaveform"/> takes.
     /// </summary>
-    internal IrValue PackAssigned(Variable target, object? value, bool part)
+    internal IrValue PackAssigned(Variable target, object? value)
     {
-        lock (_lock) return SignalOf(target).PackAssigned(value, part);
+        lock (_lock) return SignalOf(target).PackAssigned(value);
     }
 
     /// <summary>
@@ -223,7 +219,7 @@ public class SignalScheduler
         {
             var signal = SignalOf(target);
             var driver = DriverOf(signal, ExternalOwner, span, wholeDriver: false, line: 0);
-            Drive(signal, driver, span, signal.PackAssigned(value, span is not null));
+            Drive(signal, driver, span, signal.PackAssigned(value));
             Write(signal, Resolved(signal));
         }
     }

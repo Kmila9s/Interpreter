@@ -91,7 +91,7 @@ public sealed class Aggregate : IDeferredOperand
         var shape = _shape is null ? null : ctx.ShapeOf(_shape);
         if (shape?.Layout is { } layout) return RecordBits(ctx, layout);
         if (shape is null || shape.Size <= 0)
-            return string.Concat(_elements.Select(e => FieldCodec.LogicBits(ValueOf(ctx, e), 1)));
+            return string.Concat(_elements.Select(e => FieldCodec.LogicBits(ValueOf(ctx, e))));
         return ArrayBits(ctx, shape);
     }
 
@@ -235,7 +235,7 @@ public sealed class Aggregate : IDeferredOperand
     /// </summary>
     private static string VectorBits(object? value, int width)
     {
-        string s = FieldCodec.LogicBits(value, width);
+        string s = FieldCodec.LogicBits(value);
         if (s.Length == 0) return new string('U', width);
         if (!s.All(c => c is '0' or '1' or 'U' or 'X' or 'Z' or '-' or 'u' or 'x' or 'z'))
         {

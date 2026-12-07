@@ -851,13 +851,25 @@ internal sealed class ExpressionCompiler
         {
             string token = _data[_currentSyntetizeIndex];
 
-            // A parenthesised group in an argument (`integer(real(n) * (g - 1.0))`, C24b): a sub-expression;
-            // its tokens were skipped (depth 2) and the argument lost its operand. An aggregate keeps that path.
-            if (token == "(" && parenDepth == 1 && MatchingClose(_currentSyntetizeIndex) is var group and > 0
-                && string.Join(" ", _data[(_currentSyntetizeIndex + 1)..group]) is var inner && inner.Length > 0
-                && !Models.Aggregate.IsAggregate(inner))
+            // A qualified expression in an argument (`resize(unsigned'(3 downto 0 => '1'), 8)`, G151): an operand of
+            // its own, compiled with its mark so an aggregate takes the type's shape (QualifiedShape). Before, the
+            // mark was a bare token and the group's tokens were skipped: the argument lost its value.
+            if (parenDepth == 1 && Parser.Models.Token.IsQualifierMarkText(token)
+                && _currentSyntetizeIndex + 1 < _data.Length && _data[_currentSyntetizeIndex + 1] == "("
+                && MatchingClose(_currentSyntetizeIndex + 1) is var qualifiedClose and > 0)
             {
-                argBuffer.Add(Compile(inner, Variables, SourceLine));
+                argBuffer.Add(Compile(string.Join(" ", _data[_currentSyntetizeIndex..(qualifiedClose + 1)]), Variables, SourceLine));
+                _currentSyntetizeIndex = qualifiedClose + 1;
+                continue;
+            }
+            // A parenthesised group in an argument (`integer(real(n) * (g - 1.0))`, C24b): a sub-expression, and an
+            // aggregate (`resize((others => '0'), 8)`, G151) an operand compiled on its own — it has no shape there, which
+            // GHDL rejects (the compiler gives the notice); before, its tokens were skipped and the argument was lost.
+            if (token == "(" && parenDepth == 1 && MatchingClose(_currentSyntetizeIndex) is var group and > 0
+                && string.Join(" ", _data[(_currentSyntetizeIndex + 1)..group]) is var inner && inner.Length > 0)
+            {
+                argBuffer.Add(Compile(Models.Aggregate.IsAggregate(inner) || inner.TrimStart().StartsWith("others", StringComparison.OrdinalIgnoreCase)
+                    ? $"( {inner} )" : inner, Variables, SourceLine));
                 _currentSyntetizeIndex = group + 1;
                 continue;
             }
@@ -1109,8 +1121,9 @@ internal sealed class ExpressionCompiler
     /// </summary>
     private Variable? QualifiedShape(int open, string inner)
     {
-        if (_qualifiers?.GetValueOrDefault(open) is not { } mark
-            || Variables.Design.Packages.LookupType(mark) is not { Kind: TypeKind.Array, ElementSize: > 1 } type) return null;
+        if (_qualifiers?.GetValueOrDefault(open) is not { } mark) return null;
+        if (TypeMarks.IsBitVector(mark)) return BitVectorShape(mark, inner);
+        if (Variables.Design.Packages.LookupType(mark) is not { Kind: TypeKind.Array, ElementSize: > 1 } type) return null;
         var shape = type.ShapeArray(new Variable { Type = Constants.DATATYPES.STD_LOGIC_VECTOR, Size = type.TotalSize });
         if (!type.IsUnconstrained) return shape;
         if (inner.Contains("=>", StringComparison.Ordinal)) return null;   // named choices: their bounds give the range
@@ -1124,6 +1137,45 @@ internal sealed class ExpressionCompiler
         shape.SetDeclaredRange(type.UnconstrainedLow, type.UnconstrainedLow + count - 1, false);
         shape.ArrayLength = count;
         shape.Size = count * type.ElementSize;
+        return shape;
+    }
+
+    /// <summary>
+    /// The shape of an aggregate qualified by a vector of bits (<c>unsigned'(3 => '1', 2 downto 0 => '0')</c>,
+    /// G151): its own index range, never the context's, and its type mark (<c>signed'</c> reads signed). The type is unconstrained with index subtype
+    /// <c>natural</c>, so the range is ascending (LRM 9.3.3.3): positional elements run from 0, named ones from
+    /// the lowest choice to the highest (GHDL: that example is <c>"0001"</c>, 1). Null when a choice is
+    /// <c>others</c> or not static (the aggregate then takes its context's shape, as before).
+    /// </summary>
+    private Variable? BitVectorShape(string mark, string inner)
+    {
+        var associations = VhdlText.TopLevelSplit(inner, ",");
+        int low, high;
+        if (associations.All(a => VhdlText.TopLevelSplit(a, "=>").Count == 1))
+            (low, high) = (0, associations.Count - 1);
+        else
+        {
+            (low, high) = (int.MaxValue, int.MinValue);
+            var constants = StaticExpression.ConstantsIn(Variables.Design.Packages, Variables);
+            foreach (string association in associations)
+            {
+                var sides = VhdlText.TopLevelSplit(association, "=>");
+                if (sides.Count != 2) return null;   // positional and named mixed: GHDL rejects it
+                foreach (string choice in VhdlText.TopLevelSplit(sides[0], "|"))
+                {
+                    var (left, right, _) = Models.AssignmentTarget.SplitRange(choice.Trim());
+                    if (!StaticExpression.TryEvaluate(left, constants, out long l)) return null;
+                    long r = l;
+                    if (right is not null && !StaticExpression.TryEvaluate(right, constants, out r)) return null;
+                    low = (int)Math.Min(low, Math.Min(l, r));
+                    high = (int)Math.Max(high, Math.Max(l, r));
+                }
+            }
+        }
+        if (high < low) return null;
+        var shape = new Variable { Type = Constants.DATATYPES.STD_LOGIC_VECTOR, TypeMark = mark };   // signed'(…) reads signed
+        shape.SetDeclaredRange(low, high, false);
+        shape.Size = high - low + 1;
         return shape;
     }
 
@@ -1299,73 +1351,51 @@ internal sealed class ExpressionCompiler
     }
 
     /// <summary>
-    /// Parses an others aggregate like (others => '0').
+    /// <c>(others => c)</c> where nothing gives the aggregate its shape (a known shape goes through
+    /// <see cref="Models.Aggregate"/> in TryParseAggregate): GHDL rejects it (LRM 9.3.3.3: <c>others</c> needs the
+    /// aggregate's index range from its context). Kmila runs it as one element <c>c</c> (rule 26), with the notice.
     /// </summary>
-    /// <returns>Tuple indicating success and the resulting variable with aggregate value.</returns>
     private (bool success, Variable variable) ParseOthersAggregate()
     {
-        // Current token is 'others', move past it
-        _currentSyntetizeIndex++;
-
-        // Expect '=>'
-        if (_currentSyntetizeIndex < _data.Length && _data[_currentSyntetizeIndex] == "=>")
+        int at = _currentSyntetizeIndex;
+        string fill = ParseOthersFill();
+        Variables.Diagnostics.AddConformance("GHDL-OTHERS-NO-SHAPE", "others",
+            "'others' is not allowed in an aggregate whose index range its context does not give (LRM 9.3.3.3)",
+            $"reads '({string.Join(" ", _data[at..Math.Min(_currentSyntetizeIndex, _data.Length)])}' as the one element {fill}; " +
+            "give it a shape: a qualified aggregate (std_logic_vector'(7 downto 0 => '0')) or a constrained target",
+            SourceLine);
+        return (true, new Variable
         {
-            _currentSyntetizeIndex++; // skip '=>'
-        }
+            Name = $"Aggregate_others_{fill}",
+            Type = Constants.DATATYPES.STD_LOGIC_VECTOR,
+            Value = fill,
+            PortType = Constants.PortType.OUT,
+        });
+    }
 
-        // Only reached when the target width is unknown (a known width goes through
-        // Models.Aggregate in TryParseAggregate). Get the value. Handle three cases:
-        //   1. Literal char/bitstring:           others => '0'
-        //   2. Nested-aggregate (2D arrays):     others => ( others => '0' )
-        //   3. Plain identifier (e.g. constant): others => MY_BLANK
-        string value = "0";
+    // The fill of `others => c` (a nested `(others => c)` fills with its own fill), consuming through the closing ')'.
+    private string ParseOthersFill()
+    {
+        _currentSyntetizeIndex++;   // 'others'
+        if (_currentSyntetizeIndex < _data.Length && _data[_currentSyntetizeIndex] == "=>") _currentSyntetizeIndex++;
+        string fill = "0";
         if (_currentSyntetizeIndex < _data.Length)
         {
-            // Nested aggregate? Look for the `( others => ...)` shape.
             if (_data[_currentSyntetizeIndex] == "("
                 && _currentSyntetizeIndex + 1 < _data.Length
                 && string.Equals(_data[_currentSyntetizeIndex + 1], "others", StringComparison.OrdinalIgnoreCase))
             {
-                _currentSyntetizeIndex++; // skip inner '('
-                var inner = ParseOthersAggregate();
-                if (inner.success)
-                {
-                    // Use the inner aggregate's value as the per-row payload.
-                    // The outer aggregate's repeated rows each get the inner
-                    // value verbatim.
-                    value = inner.variable.Value?.ToString() ?? "0";
-                }
+                _currentSyntetizeIndex++;   // inner '('
+                fill = ParseOthersFill();
             }
             else
             {
-                value = _data[_currentSyntetizeIndex].Replace("'", "").Replace("\"", "");
+                fill = _data[_currentSyntetizeIndex].Replace("'", "").Replace("\"", "");
                 _currentSyntetizeIndex++;
             }
         }
-
-        // Skip closing ')' if present
-        if (_currentSyntetizeIndex < _data.Length && _data[_currentSyntetizeIndex] == ")")
-        {
-            _currentSyntetizeIndex++;
-        }
-
-        // Create a variable that represents the aggregate. We DELIBERATELY
-        // do NOT pass Size to the constructor — the 4-arg ctor calls the
-        // Size setter with `value=0`, which in turn triggers
-        // `Variable.Size`'s `(others=>X)` expansion path (Parser/Models/Variable.cs)
-        // and collapses our marker to an empty string. Keeping Size at its
-        // default (0) AND skipping the setter preserves the marker string
-        // intact so `HdlLiteral.ExpandOthers` can expand it
-        // against the LHS target's declared width at assignment time.
-        var resultVar = new Variable
-        {
-            Name = $"Aggregate_others_{value}",
-            Type = Constants.DATATYPES.STD_LOGIC_VECTOR,
-            Value = $"(others=>{value})",
-            PortType = Constants.PortType.OUT,
-        };
-
-        return (true, resultVar);
+        if (_currentSyntetizeIndex < _data.Length && _data[_currentSyntetizeIndex] == ")") _currentSyntetizeIndex++;
+        return fill;
     }
 
     /// <summary>

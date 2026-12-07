@@ -139,5 +139,5 @@ public sealed class AggregateTarget : Ir.IrTarget
 
     // The value's bits over the whole aggregate, aligned to its total width.
     private static string Bits(Ir.IrValue value, int total) =>
-        VectorIndexing.Fit(FieldCodec.LogicBits(Operator.BoxObject(value, null), total), total);
+        VectorIndexing.Fit(FieldCodec.LogicBits(Operator.BoxObject(value, null)), total);
 }

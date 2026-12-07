@@ -14,17 +14,9 @@ internal static class ValueSetter
 {
     /// <summary>
     /// The stored form of <paramref name="value"/> in a new object of type <paramref name="type"/>: the type's rule
-    /// (<see cref="Variable.Transform(object?, DATATYPES, string?)"/>), and an unexpanded aggregate marker in a vector
-    /// of no width is empty (the marker goes in v3.2.7 C6).
+    /// (<see cref="Variable.Transform(object?, DATATYPES, string?)"/>).
     /// </summary>
-    public static object? As(object? value, DATATYPES type)
-    {
-        object? stored = Variable.Transform(value, type);
-        return type == DATATYPES.STD_LOGIC_VECTOR && stored is string s
-               && (s.StartsWith("(others=>", StringComparison.Ordinal) || s.StartsWith("(concat:", StringComparison.Ordinal))
-            ? string.Empty
-            : stored;
-    }
+    public static object? As(object? value, DATATYPES type) => Variable.Transform(value, type);
 
     /// <summary>
     /// The value and width of a vector object built without a width (<see cref="As"/>) and then

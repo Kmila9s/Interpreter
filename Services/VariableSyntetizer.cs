@@ -477,16 +477,8 @@ public class VariableSyntetizer : ISControl
 #endif
                 // Without `:=` the object starts at its type's LRM default (T'left).
                 object initValue = hasInitializer ? value : LrmDefault(subtype);
-                // Eagerly expand `(others=>X)` aggregate to a literal bitstring
-                // when the declared vector size is known. The Size setter only
-                // expands the marker when `_value` is already non-null, but the
-                // ctor below sets Size first (with no value) and then Value, so
-                // the marker would otherwise leak into VCD output as the literal
-                // 11-char string `(others=>0)` until the first signal write.
-                // Covers std_logic_vector, unsigned, signed, bit_vector, and the
-                // other vector-shaped types — the marker form is by definition
-                // vector-only in VHDL, so VectorSize>0 + marker pattern suffices.
-                initValue = HdlLiteral.ExpandOthers(initValue, VectorSize);
+                // An aggregate or a concatenation read here takes the declared shape now (v3.2.7 C6).
+                initValue = Shaped(initValue, subtype, variable);
                 var newVar = new Variable()
                 {
                     Name = variable.Name,
@@ -860,11 +852,11 @@ public class VariableSyntetizer : ISControl
             string leftStr = value?.ToString()?.Replace("\"", "").Replace("'", "") ?? string.Empty;
             string rightStr = rightValue?.ToString()?.Replace("\"", "").Replace("'", "") ?? string.Empty;
 
-            // If rightStr is empty (unresolved reference), mark as expression placeholder
-            if (string.IsNullOrEmpty(rightStr))
+            // An operand without a value here (an object that has none yet, or a name that is not one):
+            // the declared object takes the shape with 'U' elements (Shaped).
+            if (string.IsNullOrEmpty(rightStr) || rightValue is OthersInitial || value is OthersInitial or UnknownConcatenation)
             {
-                // Mark value as expression that couldn't be fully evaluated
-                value = $"(concat:{leftStr})";
+                value = new UnknownConcatenation(leftStr, _streamer.Previous?.Value ?? "&");
             }
             else
             {
@@ -925,8 +917,8 @@ public class VariableSyntetizer : ISControl
             string defaultValue;
             if (_streamer.Current?.Value == "(")
             {
-                string inner = ParseAggregateOrExpression()?.ToString() ?? "0";
-                defaultValue = HdlLiteral.TryOthersFill(inner, out char innerFill) ? innerFill.ToString() : inner;
+                var inner = ParseAggregateOrExpression();
+                defaultValue = inner is OthersInitial nested ? nested.Fill : inner?.ToString() ?? "0";
             }
             else
             {
@@ -935,8 +927,8 @@ public class VariableSyntetizer : ISControl
             }
             _streamer.MoveNext(); // consume ')'
 
-            // Return a special aggregate marker
-            return $"(others=>{defaultValue})";
+            // Filled to the declared shape by the declaration (Shaped).
+            return new OthersInitial(defaultValue);
         }
 
         var tokens = ReadParenthesized();
@@ -1033,6 +1025,40 @@ public class VariableSyntetizer : ISControl
                 }
             }
             _streamer.MoveNext();
+        }
+    }
+
+    /// <summary>An initializer <c>(others => Fill)</c>: it takes the declared object's shape (<see cref="Shaped"/>).</summary>
+    private sealed record OthersInitial(string Fill);
+
+    /// <summary>
+    /// An initializer <c>Left &amp; …</c> with an operand that has no value when the declaration is read: the declared
+    /// object takes its shape with <c>'U'</c> elements (<see cref="Shaped"/>).
+    /// </summary>
+    private sealed record UnknownConcatenation(string Left, string Operator);
+
+    /// <summary>
+    /// The initial value of <paramref name="declared"/> (of <paramref name="subtype"/>) when the initializer is an
+    /// aggregate or a concatenation read without a value: <paramref name="value"/> filled to the declared width (a null
+    /// range, <c>(0 downto 1)</c>, is empty); anything else as it is. An <c>others</c> aggregate for an object with no
+    /// index range is what GHDL rejects (LRM 9.3.3.3): it is the empty vector, with the notice (rule 26).
+    /// </summary>
+    private object Shaped(object value, SubtypeIndication subtype, Variable declared)
+    {
+        switch (value)
+        {
+            case OthersInitial others:
+                if (subtype.Width == 0 && subtype.Left is null && subtype.Custom is null && subtype.CallRange is null)
+                    _comparator.Diagnostics.AddConformance("GHDL-OTHERS-NO-SHAPE", declared.Name,
+                        "'others' is not allowed in an aggregate whose index range its context does not give (LRM 9.3.3.3)",
+                        $"\"{declared.Name}\" has no index range: its initial value '(others => {others.Fill})' is the empty vector; " +
+                        "constrain the declaration (std_logic_vector(7 downto 0)) or give the aggregate its range",
+                        _streamer.Previous?.SourceLine ?? 0);
+                return new string(others.Fill.Length > 0 ? others.Fill[0] : '0', subtype.Width);
+            case UnknownConcatenation:
+                return new string('U', subtype.Width);
+            default:
+                return value;
         }
     }
 

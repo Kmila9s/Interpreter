@@ -4,15 +4,11 @@ namespace Interpreter.Models;
 
 /// <summary>
 /// Reads the literal shapes values take at run time: integers written in
-/// decimal, as a bit string or in hex, and the <c>(others=&gt;X)</c> aggregate
-/// marker the parser emits for <c>(others =&gt; X)</c>. The single reader for
-/// index values, <c>case</c>/<c>with … select</c> choices and aggregate fills.
+/// decimal, as a bit string or in hex. The single reader for index values and
+/// <c>case</c>/<c>with … select</c> choices.
 /// </summary>
 public static class HdlLiteral
 {
-    /// <summary>The marker prefix of an <c>(others =&gt; X)</c> aggregate value.</summary>
-    public const string OthersMarker = "(others=>";
-
     /// <summary>
     /// The integer an evaluated value holds: a boxed <c>int</c>/<c>long</c> or its text
     /// (<see cref="TryParseInt"/>); false for anything else.
@@ -45,29 +41,6 @@ public static class HdlLiteral
         else if (h.StartsWith("x", StringComparison.OrdinalIgnoreCase)) h = h[1..];
         else return false;
         return long.TryParse(h, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
-    }
-
-    /// <summary>
-    /// Expands an <c>(others=&gt;X)</c> marker to <paramref name="width"/> copies of
-    /// its fill (the value a whole-object write of a vector stores); any other
-    /// value, or an unknown width, is returned as is.
-    /// </summary>
-    public static object ExpandOthers(object value, int width) =>
-        width > 0 && TryOthersFill(value as string, out char fill) ? new string(fill, width) : value;
-
-    /// <summary>
-    /// The fill character of an <c>(others=&gt;X)</c> marker (quotes removed;
-    /// <c>0</c> when empty); false when <paramref name="text"/> is not one.
-    /// </summary>
-    public static bool TryOthersFill(string? text, out char fill)
-    {
-        fill = '0';
-        if (text is null || !text.StartsWith(OthersMarker, StringComparison.Ordinal)) return false;
-        int start = OthersMarker.Length;
-        int close = text.IndexOf(')', start);
-        var inner = (close >= 0 ? text.AsSpan(start, close - start) : text.AsSpan(start)).Trim().Trim('\'');
-        if (inner.Length > 0) fill = inner[0];
-        return true;
     }
 
     /// <summary>

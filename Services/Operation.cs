@@ -316,7 +316,6 @@ public class Operation : IAssignment {
             if (rhs.IsStub || rhs.Type == Constants.DATATYPES.UNKNOWN) return;
             if (rhs.HasPlaceholderType) return;
             string rhsVal = rhs.Value?.ToString() ?? string.Empty;
-            if (rhsVal.StartsWith("(others", StringComparison.OrdinalIgnoreCase)) return; // aggregate → width = LHS by construction
 
             bool rhsScalar = IsScalar(rhs.Type), rhsVector = IsVector(rhs.Type);
 

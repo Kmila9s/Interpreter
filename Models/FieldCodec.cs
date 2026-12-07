@@ -59,7 +59,7 @@ public static class FieldCodec
             _ => double.TryParse(Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
                      System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed) ? parsed : 0.0,
         }),
-        _ => VectorIndexing.Fit(LogicBits(value, field.Width), field.Width),
+        _ => VectorIndexing.Fit(LogicBits(value), field.Width),
     };
 
     // The 64 bits of a double, most significant first.
@@ -186,14 +186,7 @@ public static class FieldCodec
     }
 
     /// <summary>
-    /// Bits of a logic/vector value: an <c>(others =&gt; c)</c> marker expands to
-    /// <paramref name="width"/> characters; literals lose their quotes.
+    /// Bits of a logic/vector value: literals lose their quotes.
     /// </summary>
-    public static string LogicBits(object? value, int width)
-    {
-        string text = value?.ToString()?.Trim() ?? string.Empty;
-        return HdlLiteral.TryOthersFill(text, out char fill)
-            ? new string(fill, width)
-            : text.Trim('\'').Trim('"');
-    }
+    public static string LogicBits(object? value) => (value?.ToString()?.Trim() ?? string.Empty).Trim('\'').Trim('"');
 }

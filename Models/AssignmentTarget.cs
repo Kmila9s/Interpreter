@@ -101,7 +101,7 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
             {
                 object value = Operator.BoxObject(elements[i].Value, null);
                 if (!TryEncode(ctx, ref value, out span)) return;
-                encoded[i] = elements[i] with { Value = scheduler.PackAssigned(signal, value, span is not null) };
+                encoded[i] = elements[i] with { Value = scheduler.PackAssigned(signal, value) };
             }
         }
         catch (SimulationRuntimeException e) { throw e.At(sourceLine); }
@@ -127,14 +127,12 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
         if (!IsPartial)
         {
             var shape = ctx.ShapeOf(Base);
-            // G87: a whole vector write stores the bits, never the `(others=>X)` marker.
-            if (shape.Layout is null && shape.ElementSize == 0) value = HdlLiteral.ExpandOthers(value, shape.Size);
             value = CheckBounds(ctx, shape, value);
             return true;
         }
         if (Path.Resolve(ctx) is not { } at) return false;
         span = (at.Start, at.Width);
-        value = at.Field is { } field ? FieldCodec.Encode(field, value) : FieldCodec.LogicBits(value, at.Width);
+        value = at.Field is { } field ? FieldCodec.Encode(field, value) : FieldCodec.LogicBits(value);
         return true;
     }
 

@@ -152,8 +152,8 @@ public sealed class Activation
             {
                 var (local, value) = Body.LocalInitials[initial++];
                 int at = Body.Formals.Count + local;
-                // `(others => '0')` of a local sized at this call: filled to its width now.
-                Set(at, HdlLiteral.ExpandOthers(value.Evaluate(ctx), _cells[at].Size));
+                // Compiled with the local's shape at this call (an aggregate takes it from the cell).
+                Set(at, value.Evaluate(ctx));
             }
         }
     }
