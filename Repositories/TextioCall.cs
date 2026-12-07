@@ -19,7 +19,14 @@ namespace Interpreter.Repositories;
 public sealed class TextioCall : ISControl, ISimpleStatement
 {
     /// <summary>Text accumulated in each <c>line</c> variable, the run's (<see cref="Services.SimulationContext"/>, v3.2.7 C2).</summary>
-    private static ConditionalWeakTable<Variable, StringBuilder> Lines => Services.SimulationContext.Current.LineTexts;
+    private static ConditionalWeakTable<object, StringBuilder> Lines => Services.SimulationContext.Current.LineTexts;
+
+    /// <summary>
+    /// What holds <paramref name="line"/>'s value now (v3.2.7 G148): a local of a subprogram, the cell of the current
+    /// call (each call starts with an empty line, as GHDL's null access); an object of the design, its run cell.
+    /// </summary>
+    private static object HolderOf(Variable line) =>
+        (object?)Activation.ResolveSlot(line) ?? (object?)Ir.StoreCell.Of(line) ?? line;
 
     private readonly string _procedure;
 
@@ -164,7 +171,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
             _status?.Assign(null, ok >= 0 ? ok : "open_ok", _sourceLine, immediate: true);
             return null;
         }
-        var text = Lines.GetOrCreateValue(_line);
+        var text = Lines.GetOrCreateValue(HolderOf(_line));
         if (_procedure == "readline")
         {
             text.Clear().Append(TextioFiles.ReadLine(_file!, _sourceLine));

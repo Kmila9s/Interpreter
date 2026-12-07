@@ -42,8 +42,8 @@ public sealed class SimulationContext
     /// <summary>The files this run wrote (by the name the design gave), so a later read finds them.</summary>
     internal Dictionary<string, string> WrittenFiles { get; } = new(StringComparer.Ordinal);
 
-    /// <summary>The text accumulated in each <c>line</c> variable.</summary>
-    internal ConditionalWeakTable<Variable, StringBuilder> LineTexts { get; } = new();
+    /// <summary>The text accumulated in each <c>line</c> variable, by what holds its value (a call's cell, a run cell).</summary>
+    internal ConditionalWeakTable<object, StringBuilder> LineTexts { get; } = new();
 
     /// <summary>Makes this context <see cref="Current"/> until the returned scope is disposed (the previous one comes back).</summary>
     public Scope Enter()
