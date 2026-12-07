@@ -26,6 +26,9 @@ internal sealed class ProcessState
         : unit.Origin == IrProcessOrigin.Equivalent ? $"the concurrent statement at line {unit.SourceLine}"
         : $"the process at line {unit.SourceLine}";
 
+    /// <summary>The unit as the user knows it (<c>process "stim"</c>): how a message names it, as the owner of a driver.</summary>
+    public override string ToString() => Describe(Unit);
+
     /// <summary>Runs it: its frames are where it is, kept while it waits.</summary>
     public Executor Executor { get; }
 

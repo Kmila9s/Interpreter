@@ -52,6 +52,9 @@ public sealed class ValuePath
     /// <summary>True when some selector is a record field.</summary>
     public bool HasField => Steps.Any(s => s is FieldStep);
 
+    /// <summary>The whole of <paramref name="baseVar"/> (no selector).</summary>
+    public static ValuePath Whole(Variable baseVar) => new(baseVar, []);
+
     /// <summary>
     /// Parses <paramref name="text"/> against <paramref name="scope"/>; null when
     /// it is not a declared name followed only by index/slice/field selectors.

@@ -202,6 +202,16 @@ public class SignalScheduler
     }
 
     /// <summary>
+    /// Creates <paramref name="owner"/>'s driver of <paramref name="target"/> (its <paramref name="span"/>, or the whole
+    /// signal) before it assigns (v3.2.7 G150, LRM 14.7.2): it drives the signal's initial value until then.
+    /// </summary>
+    /// <exception cref="SimulationRuntimeException">An unresolved signal gets a second driver (several sources, at <paramref name="line"/>).</exception>
+    internal void DeclareDriver(Variable target, object owner, (int Start, int Width)? span, bool wholeDriver, int line)
+    {
+        lock (_lock) DriverOf(SignalOf(target), owner, span, wholeDriver, line);
+    }
+
+    /// <summary>
     /// Sets the value the outside world drives on <paramref name="target"/> (the
     /// stimulus of an <c>inout</c> port of the top, or of a part of it) and
     /// resolves the signal now against the design's drivers: an external
@@ -273,8 +283,20 @@ public class SignalScheduler
     /// to cover the part written. A second driver of an unresolved type is the
     /// «several sources for unresolved signal» error of GHDL's elaboration.
     /// </summary>
-    private static SimulationRuntimeException SeveralSources(SignalDrivers signal, int line) =>
-        new($"several sources for unresolved signal \"{signal.Signal.Name}\"", line);
+    // GHDL's «several sources» (it rejects the design when it elaborates), with the drivers: the ones the signal
+    // has and the one that is added now (owner), and what to do.
+    private static SimulationRuntimeException SeveralSources(SignalDrivers signal, int line, object owner)
+    {
+        var others = signal.Drivers.Where(d => !ReferenceEquals(d.Owner, owner)).Select(d => Who(d.Owner)).Distinct();
+        return new($"several sources for unresolved signal \"{signal.Signal.Name}\": driven by {string.Join(", ", others)} and by {Who(owner)} " +
+                   "(LRM 14.7.2: a signal of an unresolved type has one driver per element); drive it from one process, or declare it of a resolved type (std_logic, std_logic_vector)", line);
+    }
+
+    // A driver's owner as the user knows it: a process or concurrent statement (its own text), the outside stimulus, or a write outside any process.
+    private static string Who(object owner) =>
+        ReferenceEquals(owner, ExternalOwner) ? "the outside stimulus"
+        : ReferenceEquals(owner, AnonymousOwner) ? "a write outside any process"
+        : owner.ToString() ?? "a process";
 
     // True when another driver of the signal already drives an element of span.
     private static bool OverlapsAnother(SignalDrivers signal, Driver driver, (int Start, int Width) span)
@@ -301,7 +323,7 @@ public class SignalScheduler
         {
             bool partial = span is not null && !wholeDriver;
             if (!resolved && signal.Drivers.Count > 0 && (!partial || signal.Drivers.Exists(d => d.Covers is null)))
-                throw SeveralSources(signal, line);
+                throw SeveralSources(signal, line, owner);
             driver = new Driver { Owner = owner, Value = signal.Initial };
             if (partial) driver.Covers = new bool[signal.Current.ToString().Length];
             signal.Drivers.Add(driver);
@@ -310,13 +332,13 @@ public class SignalScheduler
         {
             if (span is { } s && !wholeDriver)
             {
-                if (!resolved && signal.Drivers.Count > 1 && OverlapsAnother(signal, driver, s)) throw SeveralSources(signal, line);
+                if (!resolved && signal.Drivers.Count > 1 && OverlapsAnother(signal, driver, s)) throw SeveralSources(signal, line, owner);
                 for (int i = s.Start; i < s.Start + s.Width && i < covers.Length; i++) covers[i] = true;
                 if (Array.TrueForAll(covers, c => c)) driver.Covers = null;   // every element: the fast path
             }
             else
             {
-                if (!resolved && signal.Drivers.Count > 1) throw SeveralSources(signal, line);
+                if (!resolved && signal.Drivers.Count > 1) throw SeveralSources(signal, line, owner);
                 driver.Covers = null;
             }
         }

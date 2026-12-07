@@ -97,6 +97,9 @@ public class ProcedureCallStatement : ISControl
         return false;
     }
 
+    /// <summary>The part of a signal (<c>q(3)</c>, <c>r.f</c>) that <c>out</c>/<c>inout</c> signal formal <paramref name="i"/> drives, or null.</summary>
+    internal AssignmentTarget? PartTarget(int i) => i < _partTargets.Length ? _partTargets[i] : null;
+
     /// <summary>The actual object of formal <paramref name="i"/> (a whole signal for a signal formal, else an object actual), or null.</summary>
     internal Variable? ActualObject(int i) => i < _signalActuals.Length ? _signalActuals[i] ?? _actualObjects[i] : null;
 

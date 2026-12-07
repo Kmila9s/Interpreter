@@ -43,6 +43,9 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
     /// <summary>The written part as constant indices of <see cref="Base"/> (see <see cref="ValuePath.StaticIndices"/>).</summary>
     public (int Left, int Right)? StaticIndices(Ir.Values.EvalContext ctx) => Path.StaticIndices(ctx);
 
+    /// <summary>The whole of <paramref name="obj"/> as a target (the actual of a signal formal, v3.2.7 G150).</summary>
+    public static AssignmentTarget Whole(Variable obj) => new(ValuePath.Whole(obj));
+
     /// <summary>
     /// Resolves <paramref name="lhs"/> against <paramref name="scope"/>; null
     /// when it is not a declared object followed by index/slice/field selectors

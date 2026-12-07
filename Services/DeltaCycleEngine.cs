@@ -494,6 +494,8 @@ public class DeltaCycleEngine : IDisposable
         foreach (var unit in design.Processes)
         {
             var state = new ProcessState(unit, _context, _signalScheduler, _conditionTaken);
+            // Its drivers exist from elaboration (G150): one that has not assigned yet drives the initial value.
+            ProcessDrivers.Declare(state, unit.Body, _context, _signalScheduler);
             if (state.WaitDriven)
             {
                 ScheduleProcessWake(state, atFs: 0);

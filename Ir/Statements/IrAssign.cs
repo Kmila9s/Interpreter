@@ -93,23 +93,21 @@ public sealed class IrAssign : IrStatement
     };
 
     /// <summary>What is written.</summary>
-    public IrAssignTarget Target
+    public IrAssignTarget Target =>
+        // A target the parser could not resolve here (an object declared in a generate's own region):
+        // described by its text; readers that need the object say so.
+        Destination?.Describe(BoundScope)
+        ?? new IrObjectTarget(null, TargetText, new IrOpaque(TargetText,
+            $"the target of \"{(Assignment is Operation op ? op.RawData : TargetText)}\" (line {SourceLine}) is not resolved to a declared object"));
+
+    /// <summary>The resolved target every branch writes; null when the parser could not resolve it.</summary>
+    internal IrTarget? Destination => Assignment switch
     {
-        get
-        {
-            var (destination, text) = Assignment switch
-            {
-                Operation op => (op.Destination, op.RawData),
-                ConditionalAssignment c => (c.Destination, c.TargetName),
-                SelectedAssignment s => (s.Destination, s.TargetName),
-                _ => throw new InvalidOperationException($"internal: assignment {Assignment.GetType().Name} has no IR target"),
-            };
-            // A target the parser could not resolve here (an object declared in a generate's own region):
-            // described by its text; readers that need the object say so.
-            return destination?.Describe(BoundScope)
-                ?? new IrObjectTarget(null, TargetText, new IrOpaque(TargetText, $"the target of \"{text}\" (line {SourceLine}) is not resolved to a declared object"));
-        }
-    }
+        Operation op => op.Destination,
+        ConditionalAssignment c => c.Destination,
+        SelectedAssignment s => s.Destination,
+        _ => throw new InvalidOperationException($"internal: assignment {Assignment.GetType().Name} has no IR target"),
+    };
 
     /// <summary>The target as written (<c>y</c>, <c>q(3)</c>, <c>(a, b)</c>).</summary>
     public string TargetText => Assignment switch
