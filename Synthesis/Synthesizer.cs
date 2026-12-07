@@ -20,18 +20,17 @@ public static class Synthesizer
     public static Netlist Synthesize(IrDesign design, Func<IrInstance, IrDesign?>? resolve = null)
     {
         ArgumentNullException.ThrowIfNull(design);
-        using var load = design.Context.Enter(); // the registries of the load the design comes from (v3.2.7 C1)
         var ctx = new SynthesisContext(design.Name);
         foreach (var port in design.Ports) ctx.AddPort(port);
         foreach (var signal in design.Signals.Where(s => s.Kind != IrObjectKind.Constant)) ctx.NetOf(signal);
-        foreach (var instance in design.Instances) ComponentSynthesizer.Synthesize(instance, resolve?.Invoke(instance) ?? ByName(instance), ctx);
+        foreach (var instance in design.Instances) ComponentSynthesizer.Synthesize(instance, resolve?.Invoke(instance) ?? ByName(design.Context, instance), ctx);
         foreach (var process in design.Processes) ProcessSynthesizer.Synthesize(process, ctx);
         return ctx.Build();
     }
 
     // A unit outside the hierarchy (another file the build scanned): its interface, by name.
-    private static IrDesign? ByName(IrInstance instance) =>
-        EntityRegistry.Instance.GetEntity(instance.Unit) is { } entity
-            ? Ir.Vhdl.VhdlDesignAdapter.Interface(entity.Name, entity.Ports, entity.Generics)
+    private static IrDesign? ByName(DesignContext load, IrInstance instance) =>
+        load.Entities.GetEntity(instance.Unit) is { } entity
+            ? Ir.Vhdl.VhdlDesignAdapter.Interface(load, entity.Name, entity.Ports, entity.Generics)
             : null;
 }

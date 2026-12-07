@@ -19,8 +19,6 @@ namespace Interpreter.Services;
 /// </remarks>
 public class PackageRegistry
 {
-    /// <summary>The packages of the current load (<see cref="DesignContext"/>, v3.2.7 C1).</summary>
-    public static PackageRegistry Instance => DesignContext.Current.Packages;
 
     private readonly Dictionary<string, PackageDefinition> _packages = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Variable> _globalConstants = new(StringComparer.OrdinalIgnoreCase);
@@ -62,7 +60,17 @@ public class PackageRegistry
 
     /// <summary>A type of the design or of a package by name, or null.</summary>
     public TypeDefinition? LookupType(string name) =>
-        _designTypes.TryGetValue(name, out var t) ? t : PackageSubtypeScanner.LookupGlobally(name);
+        _designTypes.TryGetValue(name, out var t) ? t : PackageType(name);
+
+    /// <summary>A type (or subtype) declared in any registered package, by name (case ignored); null when none declares it.</summary>
+    public TypeDefinition? PackageType(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        foreach (var pkg in Packages.Values)
+            if (pkg.Types.TryGet(name, out var def) && def != null)
+                return def;
+        return null;
+    }
 
     /// <summary>Instance prefix (<c>u1__</c>; empty for the top) → vector arithmetic of the unit inlined there.</summary>
     private readonly Dictionary<string, Signedness> _unitArithmetic = new(StringComparer.OrdinalIgnoreCase);
@@ -328,19 +336,6 @@ public class PackageRegistry
         _uniformArithmetic = null;
         _designTypes.Clear();
     }
-
-    /// <summary>
-    /// True when <paramref name="name"/> names a predefined/IEEE function, a
-    /// registered subprogram, a package function/procedure/constant, or anything
-    /// declared in the analysed source — the single "is it declared?" rule behind
-    /// <c>no declaration for "x"</c> (expressions and procedure calls).
-    /// </summary>
-    public static bool IsKnownName(string name) =>
-        StandardFunctions.IsStandardFunction(name)
-        || FunctionRegistry.Instance.IsKnown(name)
-        || Instance.ContainsFunction(name)
-        || Instance.ContainsConstant(name)
-        || Instance.IsDeclaredName(name);
 
     /// <summary>
     /// v1.17.0 (P3): true when <paramref name="name"/> was seen in a declaration

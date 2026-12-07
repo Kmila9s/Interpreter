@@ -53,7 +53,7 @@ public class SelectionChoice
 public class SelectedAssignment : ISControl, IAssignment
 {
     /// <summary>The variables in scope during selector and value evaluation.</summary>
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
 
     /// <summary>Each choice's compiled assignment.</summary>
     internal IEnumerable<Operation> Assignments => _target.Assignments;
@@ -101,7 +101,7 @@ public class SelectedAssignment : ISControl, IAssignment
     /// </summary>
     /// <param name="variables">The variables in scope.</param>
     /// <param name="streamer">The token stream for parsing.</param>
-    public SelectedAssignment(HashSet<Variable> variables, TokenStream streamer)
+    public SelectedAssignment(AnalysisScope variables, TokenStream streamer)
     {
         _variables = variables;
         _streamer = streamer;
@@ -114,7 +114,7 @@ public class SelectedAssignment : ISControl, IAssignment
     /// <param name="variables">The variables in scope.</param>
     /// <param name="selectorExpression">The selector expression.</param>
     /// <param name="targetName">The target signal name.</param>
-    public SelectedAssignment(HashSet<Variable> variables, string selectorExpression, string targetName)
+    public SelectedAssignment(AnalysisScope variables, string selectorExpression, string targetName)
     {
         _variables = variables;
         _streamer = null;
@@ -331,7 +331,7 @@ public class SelectedAssignment : ISControl, IAssignment
     /// stream is on <paramref name="next"/>, the first token of the next statement (rule 26).
     /// </summary>
     private void MissingSemicolon(Token last, Token next) =>
-        SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-SEMICOLON", last,
+        _variables.Diagnostics.AddConformance("GHDL-MISSING-SEMICOLON", last,
             "';' expected at end of signal assignment",
             $"ends the selected assignment to '{TargetName}' after '{last.Value}' and reads '{next.Value}' as the next statement");
 

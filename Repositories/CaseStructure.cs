@@ -70,7 +70,7 @@ public class CaseWhenBranch
 public class CaseStructure : ISControl
 {
     /// <summary>The variables in scope during case selector and branch evaluation.</summary>
-    private readonly HashSet<Variable> _variables = new();
+    private readonly AnalysisScope _variables;
 
     /// <summary>1-based source line of the statement (errors in its selector report it).</summary>
     private int _line;
@@ -176,7 +176,7 @@ public class CaseStructure : ISControl
     /// </summary>
     /// <param name="Variables">The set of variables available in the current scope.</param>
     /// <param name="Tokenizer">The token stream to read the case structure from.</param>
-    public CaseStructure(HashSet<Variable> Variables, TokenStream Tokenizer)
+    public CaseStructure(AnalysisScope Variables, TokenStream Tokenizer)
     {
         _variables = Variables;
         _streamer = Tokenizer;
@@ -302,7 +302,7 @@ public class CaseStructure : ISControl
         if (IsKeywordIs(_streamer.Current)) _streamer.MoveNext(); // 'is'
         else if (EndClause.Is(_streamer.Current, "when"))
             // `case sel when …`: GHDL rejects the missing 'is'; the choices start here (rule 26).
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-IS", _streamer.Current!,
+            _variables.Diagnostics.AddConformance("GHDL-MISSING-IS", _streamer.Current!,
                 "'is' is expected instead of 'when'", "reads the case as if the 'is' were there");
         else _streamer.Expect(KEYWORDS); // 'is'
         if (IsMatching && _streamer.Current?.Value == "?") _streamer.MoveNext();
@@ -328,7 +328,7 @@ public class CaseStructure : ISControl
                 if (CompiledChoice.IsRange(ch)) continue;
                 var first = seenChoices.FirstOrDefault(prev => CaseChoice.Matches(prev.Choice, ch, numeric: true));
                 if (first.Choice is not null)
-                    SkipDiagnosticLog.Instance.AddConformance("GHDL-CASE-DUPLICATE", ch,
+                    _variables.Diagnostics.AddConformance("GHDL-CASE-DUPLICATE", ch,
                         $"duplicate choice with choice at line {first.Line}",
                         $"runs the first branch for {ch} (line {first.Line}); this one never runs", br.ConditionLine);
                 else seenChoices.Add((ch, br.ConditionLine));
@@ -353,7 +353,7 @@ public class CaseStructure : ISControl
             && !CoversEveryBitValue(seenChoices.Count))
         {
             // GHDL rejects it; when no branch matches, none runs (rule 26).
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-CASE-COVERAGE", "when",
+            _variables.Diagnostics.AddConformance("GHDL-CASE-COVERAGE", "when",
                 "missing choice(s)",
                 $"runs no branch when '{_selectorName}' matches none of them (as with 'when others => null')",
                 Branches.FirstOrDefault()?.ConditionLine ?? _line);
@@ -457,7 +457,7 @@ public class CaseStructure : ISControl
     /// </summary>
     private bool IsKnownChoiceConstant(string name)
         => _variables.Any(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
-           || PackageRegistry.Instance.ContainsConstant(name);
+           || _variables.Design.Packages.ContainsConstant(name);
 
     /// <summary>
     /// True when an in-scope variable/constant named <paramref name="name"/> is
@@ -535,10 +535,10 @@ public class CaseStructure : ISControl
                 // so the case-insensitive literal/signal collision can't hide one.
                 if (_streamer.Current?.Type == IDENTIFIERS
                     && _selector?.EnumTypeName is string enumT
-                    && EnumTypeRegistry.Instance.Literals(enumT) is { } selectorLits
+                    && _variables.Design.Enums.Literals(enumT) is { } selectorLits
                     && !selectorLits.Any(l => l.Equals(currentValue, StringComparison.OrdinalIgnoreCase))
                     && !IsValueOfEnumType(currentValue, enumT)
-                    && EnumTypeRegistry.Instance.IsAnyEnumLiteral(currentValue))
+                    && _variables.Design.Enums.IsAnyEnumLiteral(currentValue))
                     throw new ValidationException(
                         $"'{currentValue}' is not a literal of type '{enumT}'", _streamer.Current);
 
@@ -571,7 +571,7 @@ public class CaseStructure : ISControl
         // the branch's first statement, GHDL rejects it and Kmila reads the branch (rule 26).
         if (_streamer.Current?.Value == "=>") _streamer.MoveNext();
         else if ((branch.Choices.Count > 0 || branch.IsOthers) && _streamer.Current is { Type: IDENTIFIERS or KEYWORDS } statement)
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-ARROW", statement,
+            _variables.Diagnostics.AddConformance("GHDL-MISSING-ARROW", statement,
                 $"'=>' is expected instead of \"{statement.Value}\"", "reads the branch as if the '=>' were there");
         else
             throw new ParserException(

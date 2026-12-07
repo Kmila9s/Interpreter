@@ -7,9 +7,11 @@ namespace Interpreter.Services;
 /// <summary>
 /// Backwards-compatible facade that delegates to the new
 /// <see cref="LibraryCompiler.Services.LibraryCompiler"/> module while
-/// keeping the legacy <c>IEEELibraryLoader.Instance.EnsureLoaded()</c>
-/// call shape intact for existing callers (Interpreter test runner,
-/// Debugger Parser, in-process probes).
+/// keeping the <c>IEEELibraryLoader.Instance.EnsureLoaded(design)</c>
+/// call shape for its callers (Interpreter test runner, Debugger Parser,
+/// in-process probes). The instance is the one process-wide object the
+/// engine keeps (v3.2.7 C3): an immutable library, compiled once and then
+/// only read; each load is seeded from it explicitly.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -32,7 +34,7 @@ namespace Interpreter.Services;
 public sealed class IEEELibraryLoader
 {
     private static readonly IEEELibraryLoader _instance = new();
-    /// <summary>Process-wide singleton (legacy entry point).</summary>
+    /// <summary>The process-wide library (immutable once compiled; not ambient state: each load is seeded from it explicitly).</summary>
     public static IEEELibraryLoader Instance => _instance;
 
     private readonly object _lock = new();
@@ -57,13 +59,13 @@ public sealed class IEEELibraryLoader
     public string? StubRoot { get; private set; }
 
     /// <summary>
-    /// Seeds the current load's <see cref="FunctionRegistry"/> (<see cref="DesignContext"/>) with every IEEE
-    /// symbol the library compiler discovers; the compilation runs once per process (thread-safe), the seeding
-    /// in each load that asks (a name already there is replaced by the same signature).
+    /// Seeds the <see cref="FunctionRegistry"/> of the load <paramref name="design"/> with every IEEE symbol the
+    /// library compiler discovers; the compilation runs once per process (thread-safe), the seeding in each load
+    /// that asks (a name already there is replaced by the same signature).
     /// </summary>
-    public void EnsureLoaded()
+    public void EnsureLoaded(DesignContext design)
     {
-        var registry = FunctionRegistry.Instance;
+        var registry = design.Functions;
         foreach (var symbol in Symbols())
             registry.Register(new FunctionDefinition { Name = symbol.Name, PackageName = symbol.PackageName, IsFunction = symbol.IsFunction });
     }

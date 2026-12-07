@@ -13,15 +13,18 @@ namespace Interpreter.Models;
 public sealed class ImplicitSignal : Variable
 {
     private Process? _driver;
+    private readonly DesignContext _design;
 
     /// <summary>The implicit signal of <paramref name="source"/>'s <c>'delayed(T)</c>, read at <paramref name="line"/>.</summary>
+    /// <param name="design">The load it is declared in (its equivalent process is compiled there).</param>
     /// <param name="source">The signal <c>S</c>.</param>
     /// <param name="delayFs">The static time <c>T</c> in femtoseconds (0 when omitted).</param>
     /// <param name="line">The 1-based line of the expression that reads it.</param>
-    public ImplicitSignal(Variable source, long delayFs, int line)
+    public ImplicitSignal(DesignContext design, Variable source, long delayFs, int line)
         // A name no VHDL identifier can take (two underscores) that the equivalent assignment can still name.
         : base($"{source.Name}__delayed_{delayFs}fs", source.Value?.ToString() ?? string.Empty, source.Type)
     {
+        _design = design;
         Source = source;
         DelayFs = delayFs;
         Line = line;
@@ -45,7 +48,7 @@ public sealed class ImplicitSignal : Variable
 
     private Process BuildDriver()
     {
-        HashSet<Variable> scope = [Source, this];
+        var scope = new AnalysisScope(_design, [Source, this]);
         var assignment = new Operation($"{Name} <= transport {Source.Name} after {DelayFs} fs", scope, sourceLine: Line, validate: true);
         return Process.Implicit(scope, assignment, [Source], label: null);
     }

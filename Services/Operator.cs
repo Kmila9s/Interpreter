@@ -59,6 +59,9 @@ public partial class Operator {
     /// <summary>True for a logical operator used as a VHDL-2008 unary reduction (<c>and v</c>).</summary>
     public bool IsReduction { get; private set; }
 
+    /// <summary>A new operator of the same name and result arithmetic, as a unary reduction (<see cref="AsReduction"/>).</summary>
+    internal Operator ReductionCopy() => new Operator(OperatorName, _resultArith).AsReduction();
+
     /// <summary>This logical operator as a unary reduction: one operand, highest precedence.</summary>
     public Operator AsReduction()
     {
@@ -71,7 +74,12 @@ public partial class Operator {
     /// Initializes a new instance of the <see cref="Operator"/> class.
     /// </summary>
     /// <param name="Operator">The name of the operator.</param>
-    public Operator(string Operator){
+    /// <param name="resultArith">
+    /// The arithmetic of its result (a "Temp" of no type mark): the load's for the compiled expression
+    /// (<see cref="PackageRegistry.ArithmeticFor"/>), fixed when the expression is compiled (v3.2.5 C7).
+    /// </param>
+    public Operator(string Operator, Signedness resultArith){
+        _resultArith = resultArith;
         this.OperatorName = Operator;
         _op = Operator.ToLower();
         this.OperatorType = DefineOperatorType(Operator);

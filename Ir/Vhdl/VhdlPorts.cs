@@ -1,4 +1,5 @@
 using Interpreter.Models;
+using Interpreter.Services;
 using Parser.Models;
 
 namespace Interpreter.Ir.Vhdl;
@@ -12,7 +13,7 @@ namespace Interpreter.Ir.Vhdl;
 public static class VhdlPorts
 {
     // The port cells of each run's store, built once (a stimulus resolves one path per port, clock and initial).
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DesignCells, HashSet<Variable>> PortScopes = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DesignCells, AnalysisScope> PortScopes = new();
 
     /// <summary>
     /// The port of <paramref name="design"/> that <paramref name="path"/> names (case-insensitive, as VHDL)
@@ -21,7 +22,7 @@ public static class VhdlPorts
     public static IrPortRef? Resolve(IrDesign design, string path)
     {
         var cells = design.Cells;
-        var ports = PortScopes.GetValue(cells, _ => [.. design.Ports.Select(cells.Cell)]);
+        var ports = PortScopes.GetValue(cells, _ => new AnalysisScope(design.Context, design.Ports.Select(cells.Cell)));
         return AssignmentTarget.Resolve(path, ports) is { } target && cells.SignalOf(target.Base) is { } port
             ? new IrPortRef(port, target.IsPartial ? new IrPath(path, target) : null)
             : null;

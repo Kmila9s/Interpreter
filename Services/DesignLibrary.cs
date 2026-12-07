@@ -102,6 +102,11 @@ internal sealed class ConfigRecord
 /// </summary>
 internal sealed class DesignLibrary
 {
+    private DesignLibrary(SkipDiagnosticLog log) => _log = log;
+
+    /// <summary>Where the analysis of these sources reports (its load's log).</summary>
+    private readonly SkipDiagnosticLog _log;
+
     public Dictionary<string, EntityRecord> Entities { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ConfigRecord> Configurations { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -121,21 +126,20 @@ internal sealed class DesignLibrary
     /// each file): the load's last scan (<see cref="DesignContext.LastScan"/>, v3.2.7 C1) is
     /// reused while the file list, sizes and write times are unchanged.
     /// </summary>
-    public static DesignLibrary Scan(IReadOnlyList<string> files)
+    public static DesignLibrary Scan(DesignContext context, IReadOnlyList<string> files)
     {
-        var context = DesignContext.Current;
         string key = string.Join('\n', files.Select(f =>
         {
             var info = new FileInfo(f);
             return info.Exists ? $"{f}|{info.Length}|{info.LastWriteTimeUtc.Ticks}" : f;
         }));
         if (context.LastScan is { } last && last.Key == key) return last.Library;
-        var library = Read(files);
+        var library = Read(context, files);
         context.LastScan = (key, library);
         return library;
     }
 
-    private static DesignLibrary Read(IReadOnlyList<string> files)
+    private static DesignLibrary Read(DesignContext design, IReadOnlyList<string> files)
     {
         var sources = new List<(string File, string Text)>();
         foreach (var path in files)
@@ -146,28 +150,28 @@ internal sealed class DesignLibrary
             // F-G-10: never re-read an elaborator artefact (`_elaborated_<name>.vhd`).
             if (Path.GetFileName(path).StartsWith("_elaborated_", StringComparison.OrdinalIgnoreCase))
                 continue;
-            try { sources.Add((path, GenericPackages.Read(path))); }
+            try { sources.Add((path, GenericPackages.Read(design, path))); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 // The other files are still analysed; the log names the one left out and why.
-                SkipDiagnosticLog.Instance.AddWarning("VHD-FILE-UNREADABLE", path, $"\"{path}\" could not be read ({e.Message}); its design units are not available", file: path);
+                design.Diagnostics.AddWarning("VHD-FILE-UNREADABLE", path, $"\"{path}\" could not be read ({e.Message}); its design units are not available", file: path);
             }
         }
-        return FromSources(sources);
+        return FromSources(design.Diagnostics, sources);
     }
 
     /// <summary>The design units of in-memory sources, analysed in order.</summary>
-    public static DesignLibrary FromSources(IReadOnlyList<(string File, string Text)> sources)
+    public static DesignLibrary FromSources(SkipDiagnosticLog log, IReadOnlyList<(string File, string Text)> sources)
     {
-        var lib = new DesignLibrary();
-        var log = SkipDiagnosticLog.Instance.Entries;
-        int from = log.Count;
+        var lib = new DesignLibrary(log);
+        var entries = log.Entries;
+        int from = entries.Count;
         var stripped = sources.Select(s => (s.File, Text: VhdlText.StripLineComments(s.Text))).ToList();
         // Two passes so an architecture finds its entity in any file (G21).
         foreach (var (file, text) in stripped) lib.AddEntities(file, text);
         for (int i = 0; i < stripped.Count; i++) lib.AddArchitectures(stripped[i].File, stripped[i].Text, i);
         foreach (var (file, text) in stripped) lib.AddConfigurations(file, text);
-        lib.Notices = log.Skip(from).ToList();
+        lib.Notices = entries.Skip(from).ToList();
         return lib;
     }
 
@@ -353,7 +357,7 @@ internal sealed class DesignLibrary
     /// natural meaning and a conformance notice (rule 26, C13): an unknown aspect binds by default,
     /// text after the aspect that is not a map is ignored.
     /// </summary>
-    private static Binding? ParseBinding(string text, int line, string? file)
+    private Binding? ParseBinding(string text, int line, string? file)
     {
         text = text.Trim();
         string rest;
@@ -371,7 +375,7 @@ internal sealed class DesignLibrary
         else if (text.Equals("open", StringComparison.OrdinalIgnoreCase)) return new Binding(null, null, null, Open: true);
         else
         {
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-BINDING", text.Split(' ', 2)[0],
+            _log.AddConformance("GHDL-BINDING", text.Split(' ', 2)[0],
                 $"'entity', 'configuration' or 'open' expected in the binding indication \"use {text}\"",
                 "binds the instance by default (the entity with the component's name)", line, file: file);
             return null;
@@ -381,7 +385,7 @@ internal sealed class DesignLibrary
         string? gmap = VhdlUnitText.ExtractParenBlockAfter(rest, VhdlUnitText.GenericMapStartRe);
         string? pmap = VhdlUnitText.ExtractParenBlockAfter(rest, VhdlUnitText.PortMapStartRe);
         if (gmap is null && pmap is null)
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-BINDING", rest.Trim(),
+            _log.AddConformance("GHDL-BINDING", rest.Trim(),
                 $"missing \";\" at end of the binding indication \"use {text}\" (only a generic map and a port map may follow the entity aspect)",
                 $"ignores \"{rest.Trim()}\"", line, file: file);
         return binding with { GenericMap = gmap, PortMap = pmap };
@@ -417,7 +421,7 @@ internal sealed class DesignLibrary
     private static bool Is(string token, string word) => token.Equals(word, StringComparison.OrdinalIgnoreCase);
 
     /// <summary><c>for arch { use …; | component configuration | block configuration } end for;</c></summary>
-    private static BlockConfig ParseBlock(List<(string Value, int Line)> t, ref int i, string file)
+    private BlockConfig ParseBlock(List<(string Value, int Line)> t, ref int i, string file)
     {
         i++; // for
         var block = new BlockConfig { Architecture = t[i++].Value };

@@ -56,7 +56,7 @@ namespace Interpreter.Repositories;
 public class ForLoopStructure : ISControl
 {
     /// <summary>The variables in scope during range evaluation and loop body execution.</summary>
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
 
     /// <summary>
     /// The single Variable instance representing the loop iterator. Created
@@ -108,7 +108,7 @@ public class ForLoopStructure : ISControl
     /// </summary>
     /// <param name="Variables">The set of variables available in the current scope.</param>
     /// <param name="Tokenizer">The token stream to read the for loop structure from.</param>
-    public ForLoopStructure(HashSet<Variable> Variables, TokenStream Tokenizer)
+    public ForLoopStructure(AnalysisScope Variables, TokenStream Tokenizer)
     {
         _variables = Variables;
         _streamer = Tokenizer;
@@ -142,7 +142,7 @@ public class ForLoopStructure : ISControl
 
         if (_streamer.Current?.Value is "=" or ":=" && _streamer.Current is { } eq)
             // `for i = 0 to 7`: GHDL rejects it; Kmila reads it as `in` (rule 26).
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-FOR-IN", eq, $"'in' is expected instead of '{eq.Value}'", "reads it as 'in'");
+            _variables.Diagnostics.AddConformance("GHDL-FOR-IN", eq, $"'in' is expected instead of '{eq.Value}'", "reads it as 'in'");
         else if (_streamer.Current?.Value.ToLower() != "in")
             throw new ParserException("'in' expected after the loop parameter", _streamer.Current ?? _streamer.Previous);
         _streamer.MoveNext(); // consume 'in'
@@ -180,7 +180,7 @@ public class ForLoopStructure : ISControl
                 ExpectLoopKeyword();
                 Variable dynamicLoopVar = new(LoopVariableName, "0", Constants.DATATYPES.INTEGER);
                 _loopVar = dynamicLoopVar;
-                SyntetizeLoopBody([.. _variables, dynamicLoopVar]);
+                SyntetizeLoopBody(_variables.With([.. _variables, dynamicLoopVar]));
                 return;
             }
 
@@ -192,7 +192,7 @@ public class ForLoopStructure : ISControl
             {
                 effLeft = sig.LeftBound!.Value; effRight = sig.RightBound!.Value; effDownto = sig.IsDownto;
             }
-            else if (sig is null && PackageRegistry.Instance.LookupType(sigName) is { Kind: TypeKind.Array, IsUnconstrained: false } type)
+            else if (sig is null && _variables.Design.Packages.LookupType(sigName) is { Kind: TypeKind.Array, IsUnconstrained: false } type)
             {
                 // `T'range` of a constrained array type (`for i in mem_t'range`).
                 (effLeft, effRight) = type.DeclaredRange;
@@ -211,7 +211,7 @@ public class ForLoopStructure : ISControl
 
             Variable loopVar2 = new(LoopVariableName, RangeStart.ToString(), Constants.DATATYPES.INTEGER);
             _loopVar = loopVar2;
-            HashSet<Variable> loopVariables2 = [.. _variables, loopVar2];
+            var loopVariables2 = _variables.With([.. _variables, loopVar2]);
             SyntetizeLoopBody(loopVariables2);
             return;
         }
@@ -241,7 +241,7 @@ public class ForLoopStructure : ISControl
         // a parallel copy that body Operations don't see. Bench bug #14.
         Variable loopVar = new(LoopVariableName, RangeStart.ToString(), Constants.DATATYPES.INTEGER);
         _loopVar = loopVar;
-        HashSet<Variable> loopVariables = [.. _variables, loopVar];
+        var loopVariables = _variables.With([.. _variables, loopVar]);
 
         // Parse loop body
         SyntetizeLoopBody(loopVariables);
@@ -303,7 +303,7 @@ public class ForLoopStructure : ISControl
         int line = _streamer.Current?.SourceLine ?? 0;
         var compiled = ExpressionCompiler.Compile(expr, _variables, line);
         if (compiled.ReadsState) return (0, compiled);
-        return (Models.ElaborationValue.Int(compiled, expr, line, $"a bound of loop '{LoopVariableName}'", requireStatic: false), null);
+        return (Models.ElaborationValue.Int(compiled, _variables, expr, line, $"a bound of loop '{LoopVariableName}'", requireStatic: false), null);
     }
 
     /// <summary>Consumes the <c>loop</c> that ends the iteration scheme (required).</summary>
@@ -312,14 +312,14 @@ public class ForLoopStructure : ISControl
         if (_streamer.Current?.Value.ToLower() == "loop") { _streamer.MoveNext(); return; }
         if (_streamer.Current is null || EndClause.Is(_streamer.Current, "to") || EndClause.Is(_streamer.Current, "downto") || EndClause.Is(_streamer.Current, "generate"))
             throw new ParserException("'loop' expected after the for range", _streamer.Current ?? _streamer.Previous);
-        StatementHeader.ReportMissing(_streamer, "loop", "'for' range");
+        StatementHeader.ReportMissing(_streamer, "loop", "'for' range", _variables.Diagnostics);
     }
 
     /// <summary>
     /// Synthesizes the loop body.
     /// </summary>
     /// <param name="loopVariables">The variables in scope including the loop variable.</param>
-    private void SyntetizeLoopBody(HashSet<Variable> loopVariables)
+    private void SyntetizeLoopBody(AnalysisScope loopVariables)
     {
         // The loop parameter hides an object of the same name (a signal `i` of the design, C24b: fixed_pkg's
         // `for i in arg_int'range` read it instead): the scope compares by name, so it replaces it.

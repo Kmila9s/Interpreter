@@ -1,4 +1,5 @@
 using Parser.Models;
+using Interpreter.Services;
 
 namespace Interpreter.Models;
 
@@ -22,9 +23,9 @@ public sealed class IndexValue
     public string? Expression { get; }
 
     /// <summary>Variables the expression may reference, in expression mode.</summary>
-    public HashSet<Variable>? Scope { get; }
+    public AnalysisScope? Scope { get; }
 
-    private IndexValue(int? literal, Variable? source, string? expression, HashSet<Variable>? scope)
+    private IndexValue(int? literal, Variable? source, string? expression, AnalysisScope? scope)
     {
         _literal = literal;
         Source = source;
@@ -41,19 +42,19 @@ public sealed class IndexValue
     public static IndexValue Of(Variable source) => new(null, source, null, null);
 
     /// <summary>The value of <paramref name="expression"/> evaluated against <paramref name="scope"/>.</summary>
-    public static IndexValue Of(string expression, HashSet<Variable> scope) => new(null, null, expression, scope);
+    public static IndexValue Of(string expression, AnalysisScope scope) => new(null, null, expression, scope);
 
     /// <summary>
     /// Reads index text: an integer literal, a name declared in
     /// <paramref name="scope"/>, or any other expression over it.
     /// </summary>
-    public static IndexValue Parse(string text, HashSet<Variable> scope)
+    public static IndexValue Parse(string text, AnalysisScope scope)
     {
         text = text.Trim();
         if (int.TryParse(text, out int literal)) return Literal(literal);
         // A static expression (`4-1` after generic substitution, a constant `C`, `W-2`) is a
         // fixed index (G98: it was run-time, so its driver covered the whole signal).
-        if (StaticExpression.TryEvaluate(text, StaticExpression.ConstantsIn(scope), out long folded))
+        if (StaticExpression.TryEvaluate(text, StaticExpression.ConstantsIn(scope.Design.Packages, scope), out long folded))
             return Literal((int)folded);
         var named = scope.FirstOrDefault(v => v is not null && string.Equals(v.Name, text, StringComparison.OrdinalIgnoreCase));
         return named is not null ? Of(named) : Of(text, scope);

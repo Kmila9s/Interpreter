@@ -36,13 +36,14 @@ public class DeferredIndex
     /// <param name="high">The single-bit index, or the high bound of the slice.</param>
     /// <param name="low">The low bound of the slice, or equal to <paramref name="high"/> for a single bit.</param>
     /// <param name="isSlice">True when this represents a slice; false for a single-bit read.</param>
-    public DeferredIndex(Variable source, int high, int low, bool isSlice)
+    /// <param name="arith">The read's arithmetic, fixed when it is compiled (<see cref="ArithmeticOf"/>).</param>
+    public DeferredIndex(Variable source, int high, int low, bool isSlice, Signedness arith)
     {
         Source = source;
         High = high;
         Low = low;
         IsSlice = isSlice;
-        _arith = ArithmeticOf(source);
+        _arith = arith;
     }
 
     /// <summary>
@@ -68,7 +69,7 @@ public class DeferredIndex
     // the read is compiled (v3.2.5 C7).
     private readonly Signedness _arith;
     /// <summary>The arithmetic of a read of <paramref name="source"/>: its unit's (a part shares the source's name prefix; v3.2.5 C7).</summary>
-    internal static Signedness ArithmeticOf(Variable source) => Services.PackageRegistry.Instance.ArithmeticFor(source.Name);
+    internal static Signedness ArithmeticOf(Services.PackageRegistry packages, Variable source) => packages.ArithmeticFor(source.Name);
     private string? _name;
 
     /// <summary>

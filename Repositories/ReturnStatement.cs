@@ -27,7 +27,7 @@ namespace Interpreter.Repositories;
 public class ReturnStatement : ISControl
 {
     /// <summary>The variables in scope during return expression evaluation.</summary>
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
     /// <summary>The token stream used for parsing the return statement, or null if constructed explicitly.</summary>
     private readonly TokenStream? _streamer;
 
@@ -54,7 +54,7 @@ public class ReturnStatement : ISControl
     /// <param name="variables">The variables in scope.</param>
     /// <param name="streamer">The token stream for parsing.</param>
     /// <param name="returnShape">The function's return type and width (an untyped aggregate takes it), or null.</param>
-    public ReturnStatement(HashSet<Variable> variables, TokenStream streamer, Variable? returnShape = null)
+    public ReturnStatement(AnalysisScope variables, TokenStream streamer, Variable? returnShape = null)
     {
         _variables = variables;
         _streamer = streamer;

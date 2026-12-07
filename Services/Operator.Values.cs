@@ -363,7 +363,7 @@ public partial class Operator
 
     // The arithmetic of this operator's result (a "Temp" of no type mark), fixed when the
     // expression is compiled (v3.2.5 C7).
-    private readonly Signedness _resultArith = PackageRegistry.Instance.ArithmeticFor("Temp");
+    private readonly Signedness _resultArith;
 
     private static bool HasMeta(IrValue v, OperandForm f) =>
         f.Type == DATATYPES.STD_LOGIC_VECTOR && StdLogic.IsX(StripLiteralQuotes(Text(v)));

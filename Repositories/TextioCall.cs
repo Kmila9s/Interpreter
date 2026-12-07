@@ -76,7 +76,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
 
     /// <summary>Builds the call from its arguments.</summary>
     /// <exception cref="ParserException">Unsupported file, missing or undeclared arguments.</exception>
-    public static TextioCall Create(string name, SimpleStatement call, HashSet<Variable> scope)
+    public static TextioCall Create(string name, SimpleStatement call, AnalysisScope scope)
     {
         var args = call.CallArguments();
         int line = call.First.SourceLine;
@@ -110,7 +110,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
             // string'("…") or "…" [& …]: rendered once by the shared report renderer.
             var literal = value.SkipWhile(t => !t.IsStringLiteral).Select(t => t.Value).ToList();
             if (literal.Count > 0 && literal[^1] == ")") literal.RemoveAt(literal.Count - 1);
-            return new TextioCall(name, LineVariable(args[0][0], scope), ReportMessage.Compile(literal, scope).Render(Ir.Values.EvalContext.Elaboration(DesignContext.Current)), null, sourceLine: line);
+            return new TextioCall(name, LineVariable(args[0][0], scope), ReportMessage.Compile(literal, scope).Render(Ir.Values.EvalContext.Elaboration(scope.Design)), null, sourceLine: line);
         }
         if (value.Count == 1 && value[0].Value is { Length: 3 } c && c[0] == '\'' && c[2] == '\'')
             return new TextioCall(name, LineVariable(args[0][0], scope), c[1].ToString(), null, sourceLine: line);
@@ -122,7 +122,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     /// <c>file_open([status,] f, name [, mode])</c>: the status form when the first argument is not a
     /// file. The mode is <c>read_mode</c> when left out (LRM 5.5.2).
     /// </summary>
-    private static TextioCall FileOpen(IReadOnlyList<IReadOnlyList<Token>> args, SimpleStatement call, HashSet<Variable> scope, int line)
+    private static TextioCall FileOpen(IReadOnlyList<IReadOnlyList<Token>> args, SimpleStatement call, AnalysisScope scope, int line)
     {
         if (args.Count is < 2 or > 4 || args.Any(a => a.Count == 0))
             throw new ParserException("'file_open' expects ([status,] file, name [, mode])", call.First);
@@ -146,7 +146,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
             fileName: literal, fileNameObject: nameObject, mode: mode, status: status);
     }
 
-    private static Variable LineVariable(Token name, HashSet<Variable> scope) =>
+    private static Variable LineVariable(Token name, AnalysisScope scope) =>
         scope.FirstOrDefault(v => v.Name.Equals(name.Value, StringComparison.OrdinalIgnoreCase))
         ?? throw ParserException.UndeclaredVariable(name.Value, name);
 

@@ -46,7 +46,7 @@ public class Operation : IAssignment {
     /// <summary>
     /// Gets the variables of the operation.
     /// </summary>
-    public HashSet<Variable> Variables { get; private set; }
+    public AnalysisScope Variables { get; private set; }
 
 
     private string _rawData = string.Empty;
@@ -75,7 +75,7 @@ public class Operation : IAssignment {
     /// (rule 26, v3.2.5 I): a notice at its line and target, an error for the strict validator.
     /// </summary>
     private void Conformance(string ghdl, string executedAs) =>
-        SkipDiagnosticLog.Instance.AddConformance("GHDL-ASSIGN", Result?.Name ?? string.Empty, ghdl, executedAs, SourceLine);
+        Variables.Diagnostics.AddConformance("GHDL-ASSIGN", Result?.Name ?? string.Empty, ghdl, executedAs, SourceLine);
 
     /// <summary>
     /// The assignment's target (<see cref="Result"/> plus the index or range
@@ -144,7 +144,7 @@ public class Operation : IAssignment {
     /// the target): the statement readers pass true; a branch built while running
     /// (<see cref="Repositories.BranchTarget{T}"/>) and tests that build an operation by hand do not.
     /// </param>
-    public Operation(string RawData, HashSet<Variable> Variables, int sourceLine = 0, bool validate = false)
+    public Operation(string RawData, AnalysisScope Variables, int sourceLine = 0, bool validate = false)
     {
         SourceLine = sourceLine;
         this.Variables = Variables;
@@ -294,7 +294,7 @@ public class Operation : IAssignment {
     /// </summary>
     private void ValidatePartialTarget()
     {
-        if (Target is not { IsPartial: true, StaticIndices: { } idx } || Result.Size <= 0) return;
+        if (Target is not { IsPartial: true } || Target.StaticIndices(Ir.Values.EvalContext.Elaboration(Variables.Design)) is not { } idx || Result.Size <= 0) return;
         // A local whose range each call computes (`result (7 downto 0)` of float_pkg's normalize, G143): its
         // range is known only at the call, not from its shape at analysis.
         if (Result.RangePerCall) return;

@@ -84,7 +84,7 @@ public sealed class Activation
             {
                 var (local, left, right, downto, ascending) = Body.LocalRanges[range];
                 int at = Body.Formals.Count + local;
-                Elaborate(_cells[at], Bound(ctx, left), Bound(ctx, right), ascending is null ? downto : !ascending.Holds(ctx));
+                Elaborate(_cells[at], Bound(ctx, left), Bound(ctx, right), ascending is null ? downto : !ascending.Holds(ctx), ctx.Design.Packages.NumericIsBit);
                 range++;
             }
             else
@@ -102,14 +102,14 @@ public sealed class Activation
         : throw new SimulationRuntimeException($"the range of a local of \"{Body.Definition.Name}\" is not an integer: '{bound.Text}' is '{bound.Evaluate(ctx)}'");
 
     // A local given its range at the call: its width, and its declared value (each element's 'left).
-    private static void Elaborate(Variable cell, int left, int right, bool downto)
+    private static void Elaborate(Variable cell, int left, int right, bool downto, bool numericIsBit)
     {
         int count = Math.Max(0, downto ? left - right + 1 : right - left + 1);
         int unit = Math.Max(cell.ElementSize, 1);
         cell.SetDeclaredRange(left, right, downto);
         if (cell.ElementSize > 1) cell.ArrayLength = count;
-        string value = FieldCodec.ElementSlot(cell) is { } slot ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(slot), count))
-            : new string(FieldCodec.LogicLeft(cell), count * unit);
+        string value = FieldCodec.ElementSlot(cell) is { } slot ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(slot, numericIsBit), count))
+            : new string(FieldCodec.LogicLeft(cell, numericIsBit), count * unit);
         // The value first: the size setter shrinks an object whose value is still the one-character "U" to 1.
         cell.Value = value;
         cell.Size = count * unit;

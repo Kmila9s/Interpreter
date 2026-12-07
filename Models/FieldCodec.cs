@@ -18,16 +18,16 @@ public static class FieldCodec
     /// objects of those types today (LRM <c>'left</c> values arrive with the
     /// initial-value policy, v3.1.5).
     /// </summary>
-    public static string DefaultBits(RecordLayout layout) =>
-        string.Concat(layout.Fields.Select(DefaultBits));
+    public static string DefaultBits(RecordLayout layout, bool numericIsBit) =>
+        string.Concat(layout.Fields.Select(f => DefaultBits(f, numericIsBit)));
 
-    /// <summary>Default bits of one field (see <see cref="DefaultBits(RecordLayout)"/>).</summary>
-    public static string DefaultBits(FieldSlot field) => field.Kind switch
+    /// <summary>Default bits of one field (see <see cref="DefaultBits(RecordLayout, bool)"/>).</summary>
+    public static string DefaultBits(FieldSlot field, bool numericIsBit) => field.Kind switch
     {
-        FieldKind.Record => DefaultBits(field.Shape.Layout!),
+        FieldKind.Record => DefaultBits(field.Shape.Layout!, numericIsBit),
         FieldKind.Vector when field.Shape.ElementShape?.Layout is { } element =>
-            string.Concat(Enumerable.Repeat(DefaultBits(element), field.Width / Math.Max(element.Width, 1))),
-        FieldKind.Logic or FieldKind.Vector => new string(LogicLeft(field.Shape), field.Width),
+            string.Concat(Enumerable.Repeat(DefaultBits(element, numericIsBit), field.Width / Math.Max(element.Width, 1))),
+        FieldKind.Logic or FieldKind.Vector => new string(LogicLeft(field.Shape, numericIsBit), field.Width),
         // An element of an array of integers or reals (G129) starts at its type's 'left, as GHDL;
         // a record's integer field keeps 0 (the value Kmila gives it since v3.1.2).
         FieldKind.Integer when field.Name.Length == 0 => IntegerBits(field.Shape.ScalarRange?.Low ?? int.MinValue, field.Width),
@@ -39,10 +39,11 @@ public static class FieldCodec
     /// <c>T'left</c> of each logic element of an object, element or field of <paramref name="shape"/>: its
     /// innermost element's type decides (<c>'0'</c> over <c>bit</c>/<c>boolean</c>, <c>'U'</c> over std_ulogic; G146).
     /// </summary>
-    public static char LogicLeft(Variable shape)
+    /// <param name="numericIsBit">True when the load reads <c>signed</c>/<c>unsigned</c> from numeric_bit (<see cref="Services.PackageRegistry.NumericIsBit"/>).</param>
+    public static char LogicLeft(Variable shape, bool numericIsBit)
     {
         while (shape.ElementShape is { } element && !ReferenceEquals(element, shape)) shape = element;
-        return TypeMarks.LogicLeft(shape.TypeMark, shape.Type, Services.PackageRegistry.Instance.NumericIsBit);
+        return TypeMarks.LogicLeft(shape.TypeMark, shape.Type, numericIsBit);
     }
 
     /// <summary>Encodes <paramref name="value"/> as the <see cref="FieldSlot.Width"/> characters of <paramref name="field"/>.</summary>
@@ -115,7 +116,14 @@ public static class FieldCodec
     /// (type, width, enum literals, vector shape) — the template of field views
     /// and stimulus inputs; its value is the field's default.
     /// </summary>
-    public static Variable Template(FieldSlot field, string name)
+    public static Variable Template(FieldSlot field, string name) => Template(field, name, numericIsBit: false);
+
+    /// <summary>
+    /// <see cref="Template(FieldSlot, string)"/> in a load: <paramref name="numericIsBit"/> is its
+    /// <see cref="Services.PackageRegistry.NumericIsBit"/> (a <c>signed</c> field of numeric_bit starts at '0').
+    /// The two-argument form reads numeric_std's (the field outside any load, as before v3.2.7 C3c2).
+    /// </summary>
+    public static Variable Template(FieldSlot field, string name, bool numericIsBit)
     {
         var v = field.Kind switch
         {
@@ -124,10 +132,10 @@ public static class FieldCodec
             FieldKind.Boolean => new Variable(name, false, Constants.DATATYPES.BOOLEAN),
             FieldKind.Enum => new Variable(name, string.Empty, Constants.DATATYPES.INTEGER),
             FieldKind.Logic => new Variable(name, "U", Constants.DATATYPES.STD_LOGIC),
-            _ => new Variable(name, DefaultBits(field), Constants.DATATYPES.STD_LOGIC_VECTOR, field.Width),
+            _ => new Variable(name, DefaultBits(field, numericIsBit), Constants.DATATYPES.STD_LOGIC_VECTOR, field.Width),
         };
         if (field.Kind is FieldKind.Enum or FieldKind.Vector or FieldKind.Record) v.CopyShapeFrom(field.Shape);
-        v.Value = DecodeValue(field, DefaultBits(field));
+        v.Value = DecodeValue(field, DefaultBits(field, numericIsBit));
         return v;
     }
 

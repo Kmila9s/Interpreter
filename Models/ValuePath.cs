@@ -1,4 +1,5 @@
 using Parser.Models;
+using Interpreter.Services;
 
 namespace Interpreter.Models;
 
@@ -55,7 +56,7 @@ public sealed class ValuePath
     /// Parses <paramref name="text"/> against <paramref name="scope"/>; null when
     /// it is not a declared name followed only by index/slice/field selectors.
     /// </summary>
-    public static ValuePath? Parse(string text, HashSet<Variable> scope)
+    public static ValuePath? Parse(string text, AnalysisScope scope)
     {
         text = ObjectAliases.Rewrite(text, scope); // an alias of an object is its target (G138)
         text = MultiIndex.Rewrite(text, scope);   // m(i, j) of a matrix → m(i)(j) (G127)
@@ -147,21 +148,18 @@ public sealed class ValuePath
     /// The span when every index is a constant (else null), as written indices
     /// of <see cref="Base"/>: for a plain <c>v(i)</c>/<c>v(l downto r)</c> the
     /// indices themselves; for field paths of an object without a declared range
-    /// (records), the bit positions of the conventional <c>Size-1 downto 0</c>.
+    /// (records), the bit positions of the conventional <c>Size-1 downto 0</c>, read in <paramref name="ctx"/>.
     /// </summary>
-    public (int Left, int Right)? StaticIndices
+    public (int Left, int Right)? StaticIndices(Ir.Values.EvalContext ctx)
     {
-        get
-        {
-            if (Steps is [IndexStep { Left.StaticValue: int l } only])
-                return only.Right is null ? (l, l) : only.Right.StaticValue is int r ? (l, r) : null;
-            if (!HasField || Base.HasDeclaredRange
-                || Steps.Any(s => s is IndexStep { Left.StaticValue: null } or IndexStep { Right.StaticValue: null, Right: not null }))
-                return null;
-            if (Resolve(Ir.Values.EvalContext.Elaboration(Services.DesignContext.Current)) is not { } span) return null;
-            int size = Math.Max(Base.Size, span.Start + span.Width);
-            return (size - 1 - span.Start, size - span.Start - span.Width);
-        }
+        if (Steps is [IndexStep { Left.StaticValue: int l } only])
+            return only.Right is null ? (l, l) : only.Right.StaticValue is int r ? (l, r) : null;
+        if (!HasField || Base.HasDeclaredRange
+            || Steps.Any(s => s is IndexStep { Left.StaticValue: null } or IndexStep { Right.StaticValue: null, Right: not null }))
+            return null;
+        if (Resolve(ctx) is not { } span) return null;
+        int size = Math.Max(Base.Size, span.Start + span.Width);
+        return (size - 1 - span.Start, size - span.Start - span.Width);
     }
 
     /// <summary>

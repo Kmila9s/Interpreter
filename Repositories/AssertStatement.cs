@@ -34,7 +34,7 @@ namespace Interpreter.Repositories;
 /// </summary>
 public sealed class AssertStatement : ISControl, ISimpleStatement
 {
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
     /// <summary>1-based source line of the statement (errors in its condition report it).</summary>
     private int _line;
 
@@ -67,7 +67,7 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
     /// <summary>Creates an assert statement bound to the given variable scope and token stream.</summary>
     /// <param name="variables">The variable scope used to evaluate the condition.</param>
     /// <param name="streamer">The token stream positioned at the assert statement.</param>
-    public AssertStatement(HashSet<Variable> variables, TokenStream streamer)
+    public AssertStatement(AnalysisScope variables, TokenStream streamer)
     {
         _variables = variables;
         _streamer  = streamer;

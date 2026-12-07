@@ -47,7 +47,7 @@ public enum GenerateType
 public class GenerateBlock : ISControl
 {
     /// <summary>The variables in scope during generate block evaluation.</summary>
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
     /// <summary>The token stream used for parsing the generate block.</summary>
     private readonly TokenStream? _streamer;
 
@@ -113,7 +113,7 @@ public class GenerateBlock : ISControl
     /// </summary>
     /// <param name="variables">The variables in scope.</param>
     /// <param name="streamer">The token stream for parsing.</param>
-    public GenerateBlock(HashSet<Variable> variables, TokenStream streamer)
+    public GenerateBlock(AnalysisScope variables, TokenStream streamer)
     {
         _variables = variables;
         _streamer = streamer;
@@ -125,7 +125,7 @@ public class GenerateBlock : ISControl
     /// <param name="variables">The variables in scope.</param>
     /// <param name="streamer">The token stream for parsing.</param>
     /// <param name="label">The generate block label.</param>
-    public GenerateBlock(HashSet<Variable> variables, TokenStream streamer, string label)
+    public GenerateBlock(AnalysisScope variables, TokenStream streamer, string label)
     {
         _variables = variables;
         _streamer = streamer;
@@ -312,7 +312,7 @@ public class GenerateBlock : ISControl
         // Create loop variable
         // The generate parameter is a constant in each copy (LRM 11.8): readers may fold it.
         Variable loopVar = new(LoopVariableName, iterationValue.ToString(), Constants.DATATYPES.INTEGER) { IsConstant = true };
-        HashSet<Variable> iterationVariables = [.. _variables, loopVar];
+        var iterationVariables = _variables.With([.. _variables, loopVar]);
 
         // Create a new token stream from body tokens
         if (bodyTokens.Count == 0)
@@ -399,7 +399,7 @@ public class GenerateBlock : ISControl
     /// optional label — read by the same <see cref="SimpleStatement"/> as the
     /// architecture body.
     /// </summary>
-    private void ParseConcurrentStatement(TokenStream stream, HashSet<Variable> variables)
+    private void ParseConcurrentStatement(TokenStream stream, AnalysisScope variables)
     {
         string? label = null;
         if (stream.Current is { Type: IDENTIFIERS } head && stream.Peek()?.Value == ":")
@@ -420,7 +420,7 @@ public class GenerateBlock : ISControl
             Tasks.Add(ConcurrentStatements.ProcedureCall(stream, variables, label));
             return;
         }
-        var st = SimpleStatement.Read(stream, StatementRegion.Concurrent);
+        var st = SimpleStatement.Read(stream, StatementRegion.Concurrent, variables.Diagnostics);
         Tasks.Add(ConcurrentStatements.AssignmentTask(st.Text, variables, st.First.SourceLine));
     }
 
@@ -457,7 +457,7 @@ public class GenerateBlock : ISControl
             if (bodyTokens.Count > 0)
             {
                 TokenStream bodyStream = new(bodyTokens);
-                ParseGenerateBody(bodyStream, [.. _variables]);
+                ParseGenerateBody(bodyStream, _variables.With(_variables));
             }
         }
         else
@@ -485,7 +485,7 @@ public class GenerateBlock : ISControl
     /// aliases, attributes, components), read by the one declaration reader and visible in this copy
     /// of the body only (each iteration has its own).
     /// </summary>
-    private static void DeclareRegion(TokenStream stream, HashSet<Variable> variables)
+    private static void DeclareRegion(TokenStream stream, AnalysisScope variables)
     {
         var parser = new Services.VariableSyntetizer(stream, variables, IsSignal: true);
         parser.Syntetize();
@@ -500,14 +500,14 @@ public class GenerateBlock : ISControl
     /// <c>label : block [(guard)] [is] declarations begin statements end block [label];</c> inside a
     /// generate (C2): its declarations are local to this copy, its statements part of the body.
     /// </summary>
-    private void ParseBlock(TokenStream stream, HashSet<Variable> variables)
+    private void ParseBlock(TokenStream stream, AnalysisScope variables)
     {
         stream.MoveNext(); // block
         // A guard expression: the block's statements here are not guarded (no guarded assignment in a generate copy).
         for (int depth = 0; stream.Current?.Value == "(" || depth > 0; stream.MoveNext())
             depth += stream.Current?.Value switch { "(" => 1, ")" => -1, null => -depth, _ => 0 };
         if (EndClause.Is(stream.Current, "is")) stream.MoveNext();
-        var scope = new HashSet<Variable>(variables);
+        var scope = variables.With(variables);
         if (!EndClause.Is(stream.Current, "begin")) DeclareRegion(stream, scope);
         stream.MoveNext(); // begin
         while (stream.Current is not null && !(EndClause.Is(stream.Current, "end") && EndClause.Is(stream.Peek(), "block")))
@@ -516,10 +516,10 @@ public class GenerateBlock : ISControl
             try { DispatchBodyStatement(stream, scope); }
             catch (Exception e) when (e is ParserException or TokenStream.StreamerException)
             {
-                BrokenStatement.Skip(stream, start, e);
+                BrokenStatement.Skip(stream, start, e, variables.Diagnostics);
             }
         }
-        EndClause.Consume(stream, "block");
+        EndClause.Consume(stream, variables.Diagnostics, "block");
     }
 
     /// <summary>
@@ -527,7 +527,7 @@ public class GenerateBlock : ISControl
     /// </summary>
     /// <param name="stream">The token stream to parse from.</param>
     /// <param name="variables">The variables in scope for this generate body.</param>
-    private void ParseGenerateBody(TokenStream stream, HashSet<Variable> variables)
+    private void ParseGenerateBody(TokenStream stream, AnalysisScope variables)
     {
         int iterations = 0;
         const int maxIterations = 10000;
@@ -540,7 +540,7 @@ public class GenerateBlock : ISControl
             catch (Exception e) when (e is ParserException or TokenStream.StreamerException)
             {
                 // Rule 26 (I5): a statement with no possible meaning does nothing; the rest is read.
-                BrokenStatement.Skip(stream, start, e);
+                BrokenStatement.Skip(stream, start, e, variables.Diagnostics);
             }
         }
     }
@@ -554,7 +554,7 @@ public class GenerateBlock : ISControl
     /// assignments. Everything else is parsed as a concurrent (possibly labeled)
     /// assignment, where the C11/C8/C4/C5 validation runs.
     /// </summary>
-    private void DispatchBodyStatement(TokenStream stream, HashSet<Variable> variables)
+    private void DispatchBodyStatement(TokenStream stream, AnalysisScope variables)
     {
         if (stream.Current == null) return;
 
@@ -667,7 +667,7 @@ public class GenerateBlock : ISControl
     /// Dispatches an <c>if</c> at the current position as either a nested
     /// if-generate or a regular if-statement.
     /// </summary>
-    private void DispatchIfOrIfGenerate(TokenStream stream, HashSet<Variable> variables)
+    private void DispatchIfOrIfGenerate(TokenStream stream, AnalysisScope variables)
     {
         if (LooksLikeIfGenerate(stream))
         {
@@ -680,7 +680,7 @@ public class GenerateBlock : ISControl
             IfStructure ifStruct = new(variables, stream);
             ifStruct.Syntetize();
             Tasks.Add(ifStruct);
-            EndClause.Consume(stream, "if");
+            EndClause.Consume(stream, variables.Diagnostics, "if");
         }
     }
 

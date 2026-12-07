@@ -1,5 +1,6 @@
 using Parser.Models;
 using static Parser.Models.Constants;
+using Interpreter.Services;
 
 namespace Interpreter.Models;
 
@@ -36,7 +37,7 @@ public class DeferredFunction
     /// <summary>
     /// Gets the variables available for argument resolution.
     /// </summary>
-    public HashSet<Variable> Variables { get; }
+    public AnalysisScope Variables { get; }
 
     /// <summary>
     /// Creates a new deferred function call.
@@ -45,7 +46,7 @@ public class DeferredFunction
     /// <param name="arguments">The arguments (can be Variable objects or strings).</param>
     /// <param name="resultType">The expected result type.</param>
     /// <param name="variables">Available variables for argument resolution.</param>
-    public DeferredFunction(string functionName, object[] arguments, DATATYPES resultType, HashSet<Variable> variables)
+    public DeferredFunction(string functionName, object[] arguments, DATATYPES resultType, AnalysisScope variables)
     {
         FunctionName = functionName;
         Arguments = arguments;
@@ -56,8 +57,8 @@ public class DeferredFunction
             ? variables.FirstOrDefault(v => v.Name.Equals(s, StringComparison.OrdinalIgnoreCase)) ?? (object)s
             : arg)];
         // The arithmetic of each value-object argument and of the result, fixed now (v3.2.5 C7).
-        _argReads = [.. _arguments.Select(a => a is Variable v ? new Ir.Values.OperandCache(Services.PackageRegistry.Instance.ArithmeticFor(v.Name)) : null)];
-        _resultArith = Services.PackageRegistry.Instance.ArithmeticFor("Function-" + functionName);
+        _argReads = [.. _arguments.Select(a => a is Variable v ? new Ir.Values.OperandCache(variables.Design.Packages.ArithmeticFor(v.Name)) : null)];
+        _resultArith = variables.Design.Packages.ArithmeticFor("Function-" + functionName);
     }
 
     private readonly Signedness _resultArith;

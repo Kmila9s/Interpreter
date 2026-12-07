@@ -42,8 +42,8 @@ public sealed class TypeAttribute : IDeferredOperand
     /// <summary>
     /// <c>type'attribute[(argument)]</c> when <paramref name="type"/> names a scalar type, else null.
     /// </summary>
-    public static TypeAttribute? Of(string type, string attribute, Ir.IrExpr? argument, int line) =>
-        Scale.Of(type) is { } scale && IsTypeAttribute(attribute) ? new TypeAttribute(scale, attribute, argument, line) : null;
+    public static TypeAttribute? Of(string type, string attribute, Ir.IrExpr? argument, int line, PackageRegistry packages) =>
+        Scale.Of(type, packages) is { } scale && IsTypeAttribute(attribute) ? new TypeAttribute(scale, attribute, argument, line) : null;
 
     /// <inheritdoc />
     public Variable Evaluate(Ir.Values.EvalContext ctx)
@@ -88,7 +88,7 @@ public sealed class TypeAttribute : IDeferredOperand
     {
         private static readonly string[] Logic9 = [.. StdLogic.Values.Select(c => c.ToString())];
 
-        public static Scale? Of(string type) => type.ToLowerInvariant() switch
+        public static Scale? Of(string type, PackageRegistry packages) => type.ToLowerInvariant() switch
         {
             "bit" => new(type, ["0", "1"], DATATYPES.BIT, 0, 1),
             "boolean" => new(type, ["false", "true"], DATATYPES.BOOLEAN, 0, 1),
@@ -98,7 +98,7 @@ public sealed class TypeAttribute : IDeferredOperand
             "natural" => new(type, null, DATATYPES.INTEGER, 0, int.MaxValue),
             "positive" => new(type, null, DATATYPES.INTEGER, 1, int.MaxValue),
             "real" => new(type, null, DATATYPES.INTEGER, long.MinValue, long.MaxValue),
-            _ => PackageRegistry.Instance.LookupType(type) is { Kind: TypeKind.Enumeration, EnumValues: { Count: > 0 } values }
+            _ => packages.LookupType(type) is { Kind: TypeKind.Enumeration, EnumValues: { Count: > 0 } values }
                 ? new(type, values, DATATYPES.INTEGER, 0, values.Count - 1)
                 : null,
         };

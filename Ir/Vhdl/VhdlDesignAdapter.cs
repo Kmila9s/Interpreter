@@ -41,7 +41,7 @@ public static class VhdlDesignAdapter
     /// The interface of a unit known only by its declaration (an entity another file declares,
     /// read by the registry's scan): its ports and generics, no body.
     /// </summary>
-    public static IrDesign Interface(string name, IEnumerable<Variable> ports, IEnumerable<Variable> generics)
+    public static IrDesign Interface(DesignContext load, string name, IEnumerable<Variable> ports, IEnumerable<Variable> generics)
     {
         var cells = new Dictionary<IrSignal, Variable>();
         var scope = new IrScope();
@@ -55,6 +55,7 @@ public static class VhdlDesignAdapter
         var portList = ports.Where(p => p is not null).Select(p => Lower(p, IrObjectKind.Port)).ToList();
         return new IrDesign
         {
+            Context = load,
             Language = LanguageId,
             Name = name,
             Ports = portList,
@@ -83,6 +84,7 @@ public static class VhdlDesignAdapter
         if (arch is null)
             return new IrDesign
             {
+                Context = entity.Design,
                 Language = LanguageId,
                 Name = entity.Name,
                 Ports = ports,
@@ -120,10 +122,11 @@ public static class VhdlDesignAdapter
         var loopParameters = processes.SelectMany(p => IrWalk.Descendants(p.Body)).OfType<IrLoop>()
             .Select(l => l.Range?.LoopVar).OfType<Variable>().Distinct()
             .Select(v => { var signal = scope.Resolve(v)!; cells[signal] = v; return signal; }).ToList();
-        HashSet<Variable> visible = [.. objectCells, .. generics.Select(g => cells[g])];
+        var visible = new AnalysisScope(entity.Design, [.. objectCells, .. generics.Select(g => cells[g])]);
 
         return new IrDesign
         {
+            Context = entity.Design,
             Language = LanguageId,
             Name = entity.Name,
             Ports = ports,

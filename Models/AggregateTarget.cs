@@ -25,7 +25,7 @@ public sealed class AggregateTarget
     /// <c>&lt;=</c> comparison, a plain name).
     /// </summary>
     /// <exception cref="ValidationException">An element is undeclared, or a named choice is not a static index.</exception>
-    public static AggregateTarget? TryParse(string lhs, HashSet<Variable> scope, int sourceLine)
+    public static AggregateTarget? TryParse(string lhs, AnalysisScope scope, int sourceLine)
     {
         lhs = lhs.Trim();
         if (lhs.Length < 2 || lhs[0] != '(' || VhdlText.MatchingParen(lhs, 0) != lhs.Length - 1) return null;
@@ -67,7 +67,7 @@ public sealed class AggregateTarget
     /// «cannot handle IIR_KIND_CHOICE_BY_EXPRESSION»; checked against the LRM.) Positional
     /// elements, which come first, keep their places.
     /// </summary>
-    private static List<string> InPositionalOrder(IReadOnlyList<string> parts, HashSet<Variable> scope, int sourceLine)
+    private static List<string> InPositionalOrder(IReadOnlyList<string> parts, AnalysisScope scope, int sourceLine)
     {
         var positional = new List<string>();
         var named = new List<(int Choice, string Element)>();
@@ -94,7 +94,7 @@ public sealed class AggregateTarget
     /// otherwise. An aggregate target is as wide as the concatenation of its
     /// elements, so the right-hand side's width oracle answers for it too.
     /// </summary>
-    public int? StaticWidth(HashSet<Variable> scope) =>
+    public int? StaticWidth(AnalysisScope scope) =>
         ExpressionWidthInference.TryComputeWidth(string.Join(" & ", _texts), scope);
 
     /// <summary>Bit widths of the elements now (each at least 1) and their total.</summary>

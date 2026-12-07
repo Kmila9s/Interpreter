@@ -90,8 +90,10 @@ public class ComponentInstance
 /// </summary>
 public class EntityRegistry
 {
-    /// <summary>The entities of the current load (<see cref="DesignContext"/>, v3.2.7 C1).</summary>
-    public static EntityRegistry Instance => DesignContext.Current.Entities;
+    /// <summary>The entity registry of the load <paramref name="design"/>: it reads files as that load does.</summary>
+    internal EntityRegistry(DesignContext design) => _design = design;
+
+    private readonly DesignContext _design;
 
     private readonly Dictionary<string, EntityInfo> _entities = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _scannedFiles = new(StringComparer.OrdinalIgnoreCase);
@@ -119,8 +121,8 @@ public class EntityRegistry
         // Only the file's entity declarations are tokenized (v3.2.5 D10: the whole file was, and the
         // parse tokenizes it again; the extraction is DesignLibrary's).
         int entitiesFound = 0;
-        foreach (string entityText in DesignLibrary.EntityTexts(GenericPackages.Read(filePath)))
-            entitiesFound += ScanEntities(TokenStream.FromLines(DesignContext.Current.Parser, entityText.Split('\n')), filePath);
+        foreach (string entityText in DesignLibrary.EntityTexts(GenericPackages.Read(_design, filePath)))
+            entitiesFound += ScanEntities(TokenStream.FromLines(_design.Parser, entityText.Split('\n')), filePath);
         return entitiesFound;
     }
 

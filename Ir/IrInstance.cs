@@ -23,10 +23,10 @@ public sealed class IrInstance
 {
     private readonly ComponentInstance _parsed;
     private readonly IrScope _scope;
-    private readonly HashSet<Variable> _objects;
+    private readonly AnalysisScope _objects;
     private IReadOnlyList<IrAssociation>? _generics, _ports;
 
-    internal IrInstance(ComponentInstance parsed, IrScope scope, HashSet<Variable> objects)
+    internal IrInstance(ComponentInstance parsed, IrScope scope, AnalysisScope objects)
     {
         _parsed = parsed;
         _scope = scope;

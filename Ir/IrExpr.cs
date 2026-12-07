@@ -28,7 +28,8 @@ public sealed class IrExpr
     /// <summary>1-based source line (0 = unknown).</summary>
     public int SourceLine { get; }
 
-    internal IrExpr(object[] postfix, string text, int sourceLine)
+    /// <param name="packages">The load's packages: each operand's arithmetic (numeric_std or std_logic_arith) is fixed from them.</param>
+    internal IrExpr(object[] postfix, string text, int sourceLine, Services.PackageRegistry packages)
     {
         Postfix = postfix;
         Text = text;
@@ -37,17 +38,17 @@ public sealed class IrExpr
         // its read cache is built at its first evaluation.
         for (int k = 0; k < postfix.Length; k++)
             if (postfix[k] is Variable v)
-                (_arith ??= new Signedness[postfix.Length])[k] = Services.PackageRegistry.Instance.ArithmeticFor(v.Name);
+                (_arith ??= new Signedness[postfix.Length])[k] = packages.ArithmeticFor(v.Name);
     }
 
     /// <summary>
     /// An expression over the already-resolved infix items of a function argument
     /// (operands, deferred reads and calls, literals, operators).
     /// </summary>
-    internal static IrExpr FromInfix(List<object> items) =>
+    internal static IrExpr FromInfix(List<object> items, Services.PackageRegistry packages) =>
         new([.. new Repositories.ShuntingYard(ExpressionCompiler.WithUnarySigns(
                 [.. items.Select(i => i is Operator ? i : Operand(i))])).Result],
-            string.Join(" ", items), 0)
+            string.Join(" ", items), 0, packages)
         { Infix = items };
 
     /// <summary>An operand the evaluator understands: literals and bare tokens become constants.</summary>

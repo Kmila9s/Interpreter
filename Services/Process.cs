@@ -22,7 +22,7 @@ public partial class Process : ISControl
     /// <summary>
     /// Gets the signals and ports of the process.
     /// </summary>
-    public HashSet<Variable> SignalsPorts { get; private set; } = new();
+    public AnalysisScope SignalsPorts { get; }
 
     /// <summary>
     /// Gets the tasks of the process.
@@ -80,7 +80,7 @@ public partial class Process : ISControl
     /// <param name="SignalsPorts">The signals and ports of the process.</param>
     /// <param name="Streamer">The token stream.</param>
     /// <param name="Types">User types visible to the process declarative part (the architecture's).</param>
-    public Process(HashSet<Variable> SignalsPorts, TokenStream Streamer, TypeRegistry? Types = null)
+    public Process(AnalysisScope SignalsPorts, TokenStream Streamer, TypeRegistry? Types = null)
     {
         _streamer = Streamer;
         this.SignalsPorts = SignalsPorts;
@@ -99,7 +99,7 @@ public partial class Process : ISControl
     /// <param name="statement">The sequential form of the concurrent statement.</param>
     /// <param name="reads">What the statement reads (compiled condition, actuals): every signal they read is in the sensitivity list.</param>
     /// <param name="label">The statement label, or null.</param>
-    public static Process Implicit(HashSet<Variable> scope, object statement, IEnumerable<object> reads, string? label)
+    public static Process Implicit(AnalysisScope scope, object statement, IEnumerable<object> reads, string? label)
     {
         var process = new Process(scope, null!) { Label = label };
         process.Tasks.Add(statement);
@@ -121,7 +121,7 @@ public partial class Process : ISControl
     /// <param name="cancellationToken">Cancellation token.</param>
     public void Syntetize(CancellationToken cancellationToken)
     {
-        var progress = ProgressReporter.Instance;
+        var progress = SignalsPorts.Design.Progress;
         progress.ReportPhase(0.1f, "Parsing process", ProcessingPhase.ParsingProcess);
 
         // Check for cancellation before starting
@@ -155,7 +155,7 @@ public partial class Process : ISControl
         // R1 (LRM 11.3, G118): a process with a sensitivity list cannot wait, nor call a procedure that does.
         // Rule 26: it runs — suspending at its wait, and at its end waiting for its list — and says so.
         if (_hasSensitivityList && FirstWait is { } site)
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-WAIT-SENSITIVITY", "wait",
+            SignalsPorts.Diagnostics.AddConformance("GHDL-WAIT-SENSITIVITY", "wait",
                 Ir.Vhdl.VhdlWaitRules.SensitizedProcessWaits(site).Reason,
                 "suspends the process at that wait and, at the end of the process, waits for its sensitivity list", site.At.SourceLine);
         progress.ReportPhase(1f, $"Process complete ({Tasks.Count} tasks)", ProcessingPhase.ParsingProcess);
@@ -187,7 +187,7 @@ public partial class Process : ISControl
                     or "constant" or "signal" or "type" or "subtype" or "file" or "alias")
                 {
                     // `process (a begin`: GHDL rejects the list without its ')'; it ends here (rule 26).
-                    SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-PARENTHESIS", word,
+                    SignalsPorts.Diagnostics.AddConformance("GHDL-MISSING-PARENTHESIS", word,
                         $"')' is expected instead of '{word.Value}'", "ends the sensitivity list there");
                     goto listEnded;
                 }
@@ -206,7 +206,7 @@ public partial class Process : ISControl
                 var variable = SignalsPorts.FirstOrDefault(p => p.Name.Equals(varName, StringComparison.OrdinalIgnoreCase));
                 if (variable is null)
                     // Rule 26 (I5): a name declared nowhere is left out of the list; the process runs.
-                    SkipDiagnosticLog.Instance.AddConformance("BROKEN-NAME", _streamer.Previous!, $"no declaration for \"{varName}\"",
+                    SignalsPorts.Diagnostics.AddConformance("BROKEN-NAME", _streamer.Previous!, $"no declaration for \"{varName}\"",
                         "leaves it out of the sensitivity list", broken: true);
                 else if (name.Count > 1 || nameToken!.Type == QUALIFIED_IDENTIFIERS)
                     SensitiveParts.Add(Repositories.SensitivityPart.Compile(variable, name, SignalsPorts));
@@ -218,7 +218,7 @@ public partial class Process : ISControl
                     _streamer.MoveNext();
                 else if (_streamer.Current is { Type: IDENTIFIERS } missingComma)
                     // `process (a b)`: GHDL wants ')' there; Kmila reads the names as a list (rule 26).
-                    SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-COMMA", missingComma,
+                    SignalsPorts.Diagnostics.AddConformance("GHDL-MISSING-COMMA", missingComma,
                         $"')' is expected instead of \"{missingComma.Value}\"", $"reads '{missingComma.Value}' as one more name of the list");
             }
             _streamer.Expect(PARENTHESIS);
@@ -238,12 +238,12 @@ public partial class Process : ISControl
     public void SyntetizeBehaviour(CancellationToken cancellationToken)
     {
         // Signals/ports plus the process-local variables.
-        HashSet<Variable> allVariables = [.. SignalsPorts, .. _variables];
+        var allVariables = SignalsPorts.With([.. SignalsPorts, .. _variables]);
         new SequentialStatementReader(_streamer, allVariables, SequentialBody.Process, cancellationToken)
             .ReadUntil(Tasks, "end");
         // A variable declared among the statements (rule 26) is a process variable too.
         foreach (var declared in allVariables)
             if (!SignalsPorts.Contains(declared)) _variables.Add(declared);
-        EndClause.Consume(_streamer, "process", Label, allowPostponed: true);
+        EndClause.Consume(_streamer, SignalsPorts.Diagnostics, "process", Label, allowPostponed: true);
     }
 }

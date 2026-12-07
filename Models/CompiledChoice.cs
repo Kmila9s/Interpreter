@@ -29,7 +29,7 @@ public abstract class CompiledChoice
     /// Resolves <paramref name="text"/>, one choice as written, against <paramref name="scope"/>:
     /// literal bits first, then an object in scope, then a package constant, else the text.
     /// </summary>
-    public static CompiledChoice Resolve(string text, HashSet<Variable> scope)
+    public static CompiledChoice Resolve(string text, AnalysisScope scope)
     {
         string clean = text.Trim();
         if (RangeParts(clean) is var (left, right) && Bound(left, scope) is long l && Bound(right, scope) is long r)
@@ -38,7 +38,7 @@ public abstract class CompiledChoice
         var obj = scope.Find(clean);
         if (obj is { IsConstant: false }) return new LiveChoice(obj);
         if (obj is not null) return new FixedChoice(ValueText(obj));
-        if (PackageRegistry.Instance.GetConstant(clean) is { Value: not null } pkg) return new FixedChoice(ValueText(pkg));
+        if (scope.Design.Packages.GetConstant(clean) is { Value: not null } pkg) return new FixedChoice(ValueText(pkg));
         return new FixedChoice(clean);
     }
 
@@ -75,10 +75,10 @@ public abstract class CompiledChoice
     }
 
     /// <summary>A range bound: an integer, a constant, or an expression over constants.</summary>
-    private static long? Bound(string text, HashSet<Variable> scope)
+    private static long? Bound(string text, AnalysisScope scope)
     {
         if (HdlLiteral.TryParseInt(text, out long n)) return n;
-        return StaticExpression.TryEvaluate(text, StaticExpression.ConstantsIn(scope), out long folded) ? folded : null;
+        return StaticExpression.TryEvaluate(text, StaticExpression.ConstantsIn(scope.Design.Packages, scope), out long folded) ? folded : null;
     }
 
     private static string ValueText(Variable v) => CaseChoice.Clean(v.Value?.ToString() ?? string.Empty);

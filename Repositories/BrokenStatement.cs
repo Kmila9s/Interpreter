@@ -25,14 +25,14 @@ internal static class BrokenStatement
     /// Reports <paramref name="error"/> for the statement that starts at <paramref name="start"/>
     /// and leaves the stream after that statement. Returns the 1-based line of the statement.
     /// </summary>
-    public static int Skip(TokenStream stream, int start, Exception error)
+    public static int Skip(TokenStream stream, int start, Exception error, SkipDiagnosticLog log)
     {
         stream.Seek(start);
         var first = stream.Current;
         int line = error is ISourcePosition { Line: > 0 } at ? at.Line : first?.SourceLine ?? 0;
         string subject = error is ParserException { Context: { } context } ? context
             : error is TokenStream.StreamerException { Context: { } found } ? found : first?.Value ?? string.Empty;
-        SkipDiagnosticLog.Instance.AddConformance("BROKEN-STATEMENT", subject, Reason(error),
+        log.AddConformance("BROKEN-STATEMENT", subject, Reason(error),
             "runs the rest of the design: this statement does nothing", line, broken: true);
         SkipFrom(stream);
         return first?.SourceLine ?? line;

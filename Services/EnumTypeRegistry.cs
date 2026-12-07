@@ -26,8 +26,6 @@ namespace Interpreter.Services;
 /// </remarks>
 public sealed class EnumTypeRegistry
 {
-    /// <summary>The registry of the current load (<see cref="DesignContext"/>, v3.2.7 C1).</summary>
-    public static EnumTypeRegistry Instance => DesignContext.Current.Enums;
 
     // type name → its literals. Both type names and literals compare case-insensitively.
     private readonly Dictionary<string, string[]> _types = new(StringComparer.OrdinalIgnoreCase);

@@ -34,14 +34,14 @@ public sealed partial class AssignmentTarget
     public bool IsPartial => Path.Steps.Count > 0;
 
     /// <summary>The written part as constant indices of <see cref="Base"/> (see <see cref="ValuePath.StaticIndices"/>).</summary>
-    public (int Left, int Right)? StaticIndices => Path.StaticIndices;
+    public (int Left, int Right)? StaticIndices(Ir.Values.EvalContext ctx) => Path.StaticIndices(ctx);
 
     /// <summary>
     /// Resolves <paramref name="lhs"/> against <paramref name="scope"/>; null
     /// when it is not a declared object followed by index/slice/field selectors
     /// (e.g. the left operand of a <c>&lt;=</c> comparison).
     /// </summary>
-    public static AssignmentTarget? Resolve(string lhs, HashSet<Variable> scope) =>
+    public static AssignmentTarget? Resolve(string lhs, AnalysisScope scope) =>
         ValuePath.Parse(lhs, scope) is { } path ? new AssignmentTarget(path) : null;
 
     /// <summary>

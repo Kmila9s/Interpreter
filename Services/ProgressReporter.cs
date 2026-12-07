@@ -141,24 +141,20 @@ public class ProgressEventArgs : EventArgs
 /// <remarks>
 /// <para>Usage example:</para>
 /// <code>
-/// // Subscribe to progress updates
-/// ProgressReporter.Instance.ProgressChanged += (sender, e) =>
+/// // Subscribe to the progress of one load (DesignContext.Progress)
+/// var progress = new ProgressReporter();
+/// progress.ProgressChanged += (sender, e) =>
 /// {
 ///     var (progress, message) = e.Update.ToTuple();
 ///     Console.WriteLine($"{progress:P0} - {message}");
 /// };
 ///
-/// // Report progress from anywhere
-/// ProgressReporter.Instance.Report(0.5f, "Parsing architecture", ProcessingPhase.ParsingArchitecture);
+/// // Report progress from the analysis of that load
+/// design.Progress.Report(0.5f, "Parsing architecture", ProcessingPhase.ParsingArchitecture);
 /// </code>
 /// </remarks>
 public class ProgressReporter
 {
-    /// <summary>
-    /// The reporter of the current load (<see cref="DesignContext.Progress"/>, v3.2.7 C2): the one its host passed
-    /// (a build's, <c>DesignRequest.Progress</c>) or one nobody listens to.
-    /// </summary>
-    public static ProgressReporter Instance => DesignContext.Current.Progress;
 
     /// <summary>
     /// Event raised when progress is updated.

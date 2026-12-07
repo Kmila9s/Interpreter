@@ -14,10 +14,10 @@ namespace Interpreter.Repositories;
 /// </summary>
 internal sealed class BranchTarget<TBranch> where TBranch : notnull
 {
-    private readonly HashSet<Variable> _scope;
+    private readonly AnalysisScope _scope;
     private readonly Dictionary<TBranch, Operation> _assignments = new();
 
-    public BranchTarget(HashSet<Variable> scope) => _scope = scope;
+    public BranchTarget(AnalysisScope scope) => _scope = scope;
 
     /// <summary>Each branch's compiled assignment (its waveform holds the branch's delays).</summary>
     public IEnumerable<Operation> Assignments => _assignments.Values;
@@ -107,7 +107,7 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
             // Best effort (a valid design must not be rejected by Kmila's own failure here): the
             // assignment is built again when the IR is built (Prepared); if it still fails, the
             // branch stops the run with that reason when it runs. The log says why it was not checked now.
-            SkipDiagnosticLog.Instance.AddWarning("VHD-BRANCH-UNCHECKED", Text,
+            _scope.Diagnostics.AddWarning("VHD-BRANCH-UNCHECKED", Text,
                 $"the assignment '{AssignmentText(value)}' could not be checked when analysed ({e.GetType().Name}: {e.Message}); it is built again with the design's IR, and if it still fails the branch stops the run with that reason", sourceLine);
         }
     }

@@ -36,12 +36,12 @@ public sealed class Aggregate : IDeferredOperand
 
     /// <summary>The element values evaluated while running (for the objects they read).</summary>
     internal IEnumerable<Ir.IrExpr> ValueExpressions => _elements.Select(e => e.Value).OfType<Ir.IrExpr>();
-    private readonly HashSet<Variable> _scope;
+    private readonly AnalysisScope _scope;
 
     /// <summary>Element templates of arrays of vectors without one (by width), for nested aggregates.</summary>
     private readonly Dictionary<int, Variable> _unitShapes = [];
 
-    private Aggregate(Variable? shape, IReadOnlyList<Element> elements, HashSet<Variable> scope)
+    private Aggregate(Variable? shape, IReadOnlyList<Element> elements, AnalysisScope scope)
     {
         _shape = shape;
         _elements = elements;
@@ -60,7 +60,7 @@ public sealed class Aggregate : IDeferredOperand
     /// <paramref name="shape"/> (null: positional elements are concatenated as
     /// written). Identifiers in values and index choices resolve in <paramref name="scope"/>.
     /// </summary>
-    public static Aggregate Parse(string inner, Variable? shape, HashSet<Variable> scope)
+    public static Aggregate Parse(string inner, Variable? shape, AnalysisScope scope)
     {
         var elements = new List<Element>();
         foreach (string association in VhdlText.TopLevelSplit(inner, ","))
@@ -155,7 +155,7 @@ public sealed class Aggregate : IDeferredOperand
             }
         }
         for (int i = 0; i < parts.Length; i++)
-            parts[i] ??= others is not null ? FieldBits(ctx, others, layout.Fields[i]) : FieldCodec.DefaultBits(layout.Fields[i]);
+            parts[i] ??= others is not null ? FieldBits(ctx, others, layout.Fields[i]) : FieldCodec.DefaultBits(layout.Fields[i], ctx.Design.Packages.NumericIsBit);
         return string.Concat(parts);
     }
 
@@ -245,7 +245,7 @@ public sealed class Aggregate : IDeferredOperand
         return VectorIndexing.Fit(s, width);
     }
 
-    private static Choice ParseChoice(string text, Variable? shape, HashSet<Variable> scope)
+    private static Choice ParseChoice(string text, Variable? shape, AnalysisScope scope)
     {
         if (text.Equals("others", StringComparison.OrdinalIgnoreCase)) return new OthersChoice();
         if (shape?.Layout is not null) return new NameChoice(text);

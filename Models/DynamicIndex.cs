@@ -1,4 +1,5 @@
 using Parser.Models;
+using Interpreter.Services;
 
 namespace Interpreter.Models;
 
@@ -43,22 +44,23 @@ public class DynamicIndex
     /// <summary>Creates an identifier-mode dynamic index over <paramref name="source"/> using <paramref name="indexSource"/>.</summary>
     /// <param name="source">The vector/array signal being indexed.</param>
     /// <param name="indexSource">The variable whose current value is the index.</param>
-    public DynamicIndex(Variable source, Variable indexSource)
+    /// <param name="arith">The read's arithmetic, fixed when it is compiled (<see cref="DeferredIndex.ArithmeticOf"/>).</param>
+    public DynamicIndex(Variable source, Variable indexSource, Signedness arith)
     {
         Source = source;
         Index = IndexValue.Of(indexSource);
-        _arith = DeferredIndex.ArithmeticOf(source);
+        _arith = arith;
     }
 
     /// <summary>Creates an expression-mode dynamic index over <paramref name="source"/> evaluated against <paramref name="scope"/>.</summary>
     /// <param name="source">The vector/array signal being indexed.</param>
     /// <param name="indexExpression">The raw token-joined text of the index expression.</param>
     /// <param name="scope">The variables the index expression may reference.</param>
-    public DynamicIndex(Variable source, string indexExpression, HashSet<Variable> scope)
+    public DynamicIndex(Variable source, string indexExpression, AnalysisScope scope)
     {
         Source = source;
         Index = IndexValue.Of(indexExpression, scope);
-        _arith = DeferredIndex.ArithmeticOf(source);
+        _arith = DeferredIndex.ArithmeticOf(scope.Design.Packages, source);
     }
 
     /// <summary>
@@ -67,12 +69,12 @@ public class DynamicIndex
     /// result is indexed with its range (C12); one Kmila has no range for is indexed <c>(length-1 downto 0)</c>
     /// (a literal passed to a formal takes <c>(0 to length-1)</c> instead, G141).
     /// </summary>
-    public DynamicIndex(object call, string indexExpression, HashSet<Variable> scope)
+    public DynamicIndex(object call, string indexExpression, AnalysisScope scope)
     {
         Source = null!;
         Call = call;
         Index = IndexValue.Of(indexExpression, scope);
-        _arith = Services.PackageRegistry.Instance.ArithmeticFor(CallName);
+        _arith = scope.Design.Packages.ArithmeticFor(CallName);
     }
 
     /// <summary>
@@ -85,7 +87,7 @@ public class DynamicIndex
     private readonly bool _sliceDownto;
 
     /// <summary>A slice <c>(left to|downto right)</c> of the result of <paramref name="call"/> (C12).</summary>
-    public DynamicIndex(object call, string left, string right, bool downto, HashSet<Variable> scope) : this(call, left, scope)
+    public DynamicIndex(object call, string left, string right, bool downto, AnalysisScope scope) : this(call, left, scope)
     {
         SliceRight = IndexValue.Of(right, scope);
         _sliceDownto = downto;

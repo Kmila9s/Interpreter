@@ -37,7 +37,7 @@ public class DeferredAttribute
     public long? TimeArgFs { get; }
 
     /// <summary>The implicit signal `'delayed(T)` reads (LRM 16.2.3); null for every other attribute.</summary>
-    public ImplicitSignal? Implicit { get; }
+    public ImplicitSignal? Implicit { get; init; }
 
     /// <summary>
     /// The element or slice of <see cref="Signal"/> the attribute is of (<c>clk_in(i)'event</c>), or null
@@ -53,15 +53,13 @@ public class DeferredAttribute
     /// <param name="resultType">The data type of the attribute result.</param>
     /// <param name="timeArgFs">Optional time argument for 'stable(T), in fs; null for no-arg forms.</param>
     /// <param name="part">The element or slice the attribute is of; null for the whole signal.</param>
-    /// <param name="line">The 1-based line of the expression (where the implicit signal of `'delayed` reports).</param>
-    public DeferredAttribute(Variable signal, string attributeName, DATATYPES resultType, long? timeArgFs = null, DeferredIndex? part = null, int line = 0)
+    public DeferredAttribute(Variable signal, string attributeName, DATATYPES resultType, long? timeArgFs = null, DeferredIndex? part = null)
     {
         Signal = signal;
         Part = part;
         AttributeName = attributeName.ToLower();
         ResultType = resultType;
         TimeArgFs = timeArgFs;
-        if (AttributeName == "delayed") Implicit = new ImplicitSignal(signal, timeArgFs ?? 0, line);
     }
 
     /// <summary>

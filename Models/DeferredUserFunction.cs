@@ -64,7 +64,7 @@ public class DeferredUserFunction
             }
             if (actuals[i] is not { CallRange: null }) return null;
         }
-        return _described = SubprogramBody.Shaped(d, i => d.Parameters[i].CreateVariable(PackageRegistry.Instance, actuals[i]?.Value, actuals[i]), Variables);
+        return _described = SubprogramBody.Shaped(d, i => d.Parameters[i].CreateVariable(Variables.Design.Packages, actuals[i]?.Value, actuals[i]), Variables);
     }
 
     // The actuals as written, in formal order (null = none): their objects shape a described body.
@@ -82,7 +82,7 @@ public class DeferredUserFunction
     public int ReturnTypeSize { get; private set; }
 
     /// <summary>The objects visible at the call (what its actuals, and the body compiled for it, resolve against).</summary>
-    public HashSet<Variable> Variables { get; }
+    public AnalysisScope Variables { get; }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DeferredUserFunction"/> class.
@@ -99,7 +99,7 @@ public class DeferredUserFunction
         IReadOnlyList<string> argExpressions,
         DATATYPES returnType,
         int returnTypeSize,
-        HashSet<Variable> variables,
+        AnalysisScope variables,
         int line = 0,
         Variable? expected = null)
     {
@@ -110,9 +110,9 @@ public class DeferredUserFunction
         ReturnTypeSize = returnTypeSize;
         Variables = variables;
         _resultName = $"UserFunction-{functionName}";
-        _resultArith = PackageRegistry.Instance.ArithmeticFor(_resultName);
+        _resultArith = variables.Design.Packages.ArithmeticFor(_resultName);
         _definition = Services.OverloadResolution.Resolve(functionName, argExpressions, variables, line, expected);
-        if (_definition is not null && !ReferenceEquals(_definition, PackageRegistry.Instance.GetFunction(functionName)))
+        if (_definition is not null && !ReferenceEquals(_definition, variables.Design.Packages.GetFunction(functionName)))
         {
             // Another overload than the last declared (G110): its own return type and width.
             ReturnType = _definition.ReturnType;
@@ -124,8 +124,8 @@ public class DeferredUserFunction
             _args = [.. argExpressions.Select(a => ExpressionCompiler.Compile(a, variables))];
             return;
         }
-        _bound = ParameterAssociation.Bind(_definition.Parameters, argExpressions, functionName, line);
-        _args = [.. _bound.Select((a, i) => a is null ? null : ExpressionCompiler.Compile(a, variables, line, _definition.Parameters[i].AggregateShapeIn(PackageRegistry.Instance)))];
+        _bound = ParameterAssociation.Bind(_definition.Parameters, argExpressions, functionName, line, variables);
+        _args = [.. _bound.Select((a, i) => a is null ? null : ExpressionCompiler.Compile(a, variables, line, _definition.Parameters[i].AggregateShapeIn(variables.Design.Packages)))];
         // Compiled now, once (v3.2.5 D7): a body that does not compile, or a function that waits, is an
         // analysis error (v3.2.4 E).
         _body = SubprogramBody.For(_definition, variables);
@@ -135,7 +135,7 @@ public class DeferredUserFunction
     /// A call of <paramref name="definition"/> — a user-declared operator (<c>function "+" (l, r : complex)</c>)
     /// — with its operands, compiled already (<see cref="Services.UserOperators"/>, C24b).
     /// </summary>
-    internal DeferredUserFunction(FunctionDefinition definition, IReadOnlyList<Ir.IrExpr> operands, HashSet<Variable> variables, int line)
+    internal DeferredUserFunction(FunctionDefinition definition, IReadOnlyList<Ir.IrExpr> operands, AnalysisScope variables, int line)
     {
         FunctionName = definition.Name;
         _line = line;
@@ -146,7 +146,7 @@ public class DeferredUserFunction
         _returnTypeMark = definition.ReturnTypeMark ?? string.Empty;
         Variables = variables;
         _resultName = $"UserFunction-{definition.Name}";
-        _resultArith = PackageRegistry.Instance.ArithmeticFor(_resultName);
+        _resultArith = variables.Design.Packages.ArithmeticFor(_resultName);
         _args = [.. operands];
         _body = SubprogramBody.For(definition, variables);
     }

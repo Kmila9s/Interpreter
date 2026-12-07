@@ -207,8 +207,9 @@ public class TypeDefinition
     /// <summary>
     /// Creates a default value for this type.
     /// </summary>
+    /// <param name="numericIsBit">The load's <see cref="Services.PackageRegistry.NumericIsBit"/>.</param>
     /// <returns>Default value appropriate for the type kind.</returns>
-    public object GetDefaultValue()
+    public object GetDefaultValue(bool numericIsBit)
     {
         return Kind switch
         {
@@ -219,14 +220,14 @@ public class TypeDefinition
             TypeKind.Array when ArrayLength <= 0 || TotalSize < 0 => string.Empty,
             // A two-dimensional array (G127): each row its elements' defaults.
             TypeKind.Array when ElementShape is { ElementSize: > 1 } row && FieldCodec.ElementSlot(row) is { } rowSlot =>
-                string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(rowSlot), row.ArrayLength * ArrayLength)),
+                string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(rowSlot, numericIsBit), row.ArrayLength * ArrayLength)),
             TypeKind.Array => ElementShape?.Layout is { } element
-                ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(element), ArrayLength))
+                ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(element, numericIsBit), ArrayLength))
                 : FieldCodec.ElementSlot(ElementShape, ElementSize) is { } slot
-                    ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(slot), ArrayLength))
-                    : new string(ElementShape is { } shape ? FieldCodec.LogicLeft(shape)
-                        : TypeMarks.LogicLeft(BaseTypeName, BaseType, Services.PackageRegistry.Instance.NumericIsBit), TotalSize),
-            TypeKind.Record => FieldCodec.DefaultBits(Layout!),
+                    ? string.Concat(Enumerable.Repeat(FieldCodec.DefaultBits(slot, numericIsBit), ArrayLength))
+                    : new string(ElementShape is { } shape ? FieldCodec.LogicLeft(shape, numericIsBit)
+                        : TypeMarks.LogicLeft(BaseTypeName, BaseType, numericIsBit), TotalSize),
+            TypeKind.Record => FieldCodec.DefaultBits(Layout!, numericIsBit),
             TypeKind.Subtype => new string('U', TotalSize),
             _ => "U"
         };

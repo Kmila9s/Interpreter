@@ -19,7 +19,9 @@ public static class ParameterAssociation
     /// <param name="actuals">The association elements as written (<c>a</c> or <c>f =&gt; a</c>).</param>
     /// <param name="subprogram">The subprogram's name, for diagnostics.</param>
     /// <param name="line">1-based source line of the call (0 = unknown).</param>
-    public static string?[] Bind(IReadOnlyList<ParameterDefinition> formals, IReadOnlyList<string> actuals, string subprogram, int line)
+    /// <param name="scope">The analysis of the call: where a form GHDL rejects is reported.</param>
+    public static string?[] Bind(IReadOnlyList<ParameterDefinition> formals, IReadOnlyList<string> actuals, string subprogram, int line,
+        Services.AnalysisScope scope)
     {
         var bound = new string?[formals.Count];
         var given = new bool[formals.Count];
@@ -46,7 +48,7 @@ public static class ParameterAssociation
             }
             if (given[index])
                 // GHDL rejects it; the last association is the one that holds (rule 26).
-                Services.SkipDiagnosticLog.Instance.AddConformance("GHDL-ASSOCIATED-TWICE", formals[index].Name,
+                scope.Diagnostics.AddConformance("GHDL-ASSOCIATED-TWICE", formals[index].Name,
                     $"cannot match \"{subprogram}\" with actuals: formal \"{formals[index].Name}\" is associated twice",
                     $"uses the last actual of \"{formals[index].Name}\" ({actual})", line);
             given[index] = true;

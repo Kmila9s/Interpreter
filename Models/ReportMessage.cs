@@ -32,9 +32,9 @@ public sealed class ReportMessage
     internal IEnumerable<object> ReadItems => _parts.SelectMany(p => p.Reads);
 
     /// <summary>Compiles <paramref name="tokens"/> against <paramref name="scope"/>.</summary>
-    public static ReportMessage Compile(IReadOnlyList<string> tokens, HashSet<Variable> scope)
+    public static ReportMessage Compile(IReadOnlyList<string> tokens, AnalysisScope scope)
     {
-        Interpreter.Services.DesignContext.Current.Parser.Profile.RecordCompile();
+        scope.Parser.Profile.RecordCompile();
         return new ReportMessage(Parts(tokens, 0, tokens.Count, scope));
     }
 
@@ -78,7 +78,7 @@ public sealed class ReportMessage
         needSpace = true;
     }
 
-    private static List<Part> Parts(IReadOnlyList<string> tokens, int from, int to, HashSet<Variable> scope)
+    private static List<Part> Parts(IReadOnlyList<string> tokens, int from, int to, AnalysisScope scope)
     {
         var parts = new List<Part>();
         for (int i = from; i < to; i++)
@@ -195,7 +195,7 @@ public sealed class ReportMessage
             _object = obj; _caller = caller; _slice = slice; Consumed = consumed; Fallback = fallback;
         }
 
-        public static TypedString? TryCompile(IReadOnlyList<string> tokens, int start, int to, HashSet<Variable> scope, string caller)
+        public static TypedString? TryCompile(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope, string caller)
         {
             // Minimum: `<caller>` `(` `<name>` `)` → 4 tokens.
             if (start + 3 >= to || tokens[start + 1] != "(") return null;
@@ -214,14 +214,14 @@ public sealed class ReportMessage
         }
 
         // The tokens of a to_string call rendered one by one (no to_string match at the start).
-        private static List<Part> FallbackParts(IReadOnlyList<string> tokens, int start, HashSet<Variable> scope)
+        private static List<Part> FallbackParts(IReadOnlyList<string> tokens, int start, AnalysisScope scope)
         {
             var parts = new List<Part> { ObjectOrText(tokens[start], scope) };
             parts.AddRange(Parts(tokens, start + 1, start + 9, scope));
             return parts;
         }
 
-        private static Part ObjectOrText(string t, HashSet<Variable> scope) =>
+        private static Part ObjectOrText(string t, AnalysisScope scope) =>
             scope.Find(t) is { } v ? new ObjectValue(v) : new Fixed(t);
 
         /// <summary>The rendered value, or null when the slice falls outside it.</summary>
@@ -261,7 +261,7 @@ public sealed class ReportMessage
 
         public override IEnumerable<object> Reads => _value is { } value ? [value] : [];
 
-        public static Image? TryCompile(IReadOnlyList<string> tokens, int start, int to, HashSet<Variable> scope)
+        public static Image? TryCompile(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope)
         {
             if (start + 1 >= to || tokens[start + 1] != "(") return null;
             int close = Close(tokens, start + 1, to);

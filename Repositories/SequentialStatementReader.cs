@@ -34,14 +34,14 @@ public sealed class SequentialStatementReader
     public TokenStream Stream { get; }
 
     /// <summary>Objects visible to the statements (signals, ports, locals, loop parameters).</summary>
-    public HashSet<Variable> Scope { get; }
+    public AnalysisScope Scope { get; }
 
     /// <summary>Creates a reader for a process or subprogram body.</summary>
-    public SequentialStatementReader(TokenStream stream, HashSet<Variable> scope,
+    public SequentialStatementReader(TokenStream stream, AnalysisScope scope,
         SequentialBody body = SequentialBody.Process, CancellationToken cancellation = default)
         : this(stream, scope, body, cancellation, Array.Empty<string?>()) { }
 
-    private SequentialStatementReader(TokenStream stream, HashSet<Variable> scope, SequentialBody body,
+    private SequentialStatementReader(TokenStream stream, AnalysisScope scope, SequentialBody body,
         CancellationToken cancellation, IReadOnlyList<string?> loops)
     {
         Stream = stream;
@@ -59,7 +59,7 @@ public sealed class SequentialStatementReader
     public Variable? ReturnShape { get; init; }
 
     /// <summary>The same reader over another scope (a loop body sees its loop parameter).</summary>
-    public SequentialStatementReader WithScope(HashSet<Variable> scope) =>
+    public SequentialStatementReader WithScope(AnalysisScope scope) =>
         new(Stream, scope, _body, _cancellation, _loops) { ReturnShape = ReturnShape };
 
     /// <summary>The same reader inside a loop with the given label (null when unlabeled).</summary>
@@ -91,7 +91,7 @@ public sealed class SequentialStatementReader
             if (cur.Type == IDENTIFIERS && cur.Value.Equals("elseif", StringComparison.OrdinalIgnoreCase) && IsStopWord("elsif", stopWords))
             {
                 // `elseif`: GHDL reads it as a name; Kmila reads it as `elsif` (rule 26).
-                SkipDiagnosticLog.Instance.AddConformance("GHDL-ELSEIF", cur,
+                Scope.Diagnostics.AddConformance("GHDL-ELSEIF", cur,
                     "\"<=\" or \":=\" expected instead of an identifier", "reads 'elseif' as 'elsif'");
                 cur.Value = "elsif";
                 cur.Type = KEYWORDS;
@@ -105,7 +105,7 @@ public sealed class SequentialStatementReader
             {
                 // Rule 26 (I5): a statement of a process with no possible meaning does nothing and
                 // the rest runs; a subprogram body is reported whole instead (BrokenCall).
-                sink.Add(new NullStatement { SourceLine = BrokenStatement.Skip(Stream, start, e) });
+                sink.Add(new NullStatement { SourceLine = BrokenStatement.Skip(Stream, start, e, Scope.Diagnostics) });
             }
         }
     }
@@ -136,27 +136,27 @@ public sealed class SequentialStatementReader
             case "if":
                 var ifs = new IfStructure(this);
                 ifs.Syntetize();
-                EndClause.Consume(Stream, "if", label);
+                EndClause.Consume(Stream, Scope.Diagnostics, "if", label);
                 return ifs;
             case "case":
                 var cs = new CaseStructure(this);
                 cs.Syntetize();
-                EndClause.Consume(Stream, "case", label);
+                EndClause.Consume(Stream, Scope.Diagnostics, "case", label);
                 return cs;
             case "for":
                 var fl = new ForLoopStructure(this) { LoopLabel = label, SourceLine = cur.SourceLine };
                 fl.Syntetize();
-                EndClause.Consume(Stream, "loop", label);
+                EndClause.Consume(Stream, Scope.Diagnostics, "loop", label);
                 return fl;
             case "while":
                 var wl = new WhileLoopStructure(this) { LoopLabel = label, SourceLine = cur.SourceLine };
                 wl.Syntetize();
-                EndClause.Consume(Stream, "loop", label);
+                EndClause.Consume(Stream, Scope.Diagnostics, "loop", label);
                 return wl;
             case "loop":
                 var sl = new SimpleLoopStructure(this) { LoopLabel = label, SourceLine = cur.SourceLine };
                 sl.Syntetize();
-                EndClause.Consume(Stream, "loop", label);
+                EndClause.Consume(Stream, Scope.Diagnostics, "loop", label);
                 return sl;
             case "exit":
                 var exit = new ExitStatement(Scope, Stream) { SourceLine = cur.SourceLine };
@@ -177,7 +177,7 @@ public sealed class SequentialStatementReader
             case "return":
                 if (_body != SequentialBody.Subprogram)
                     // GHDL rejects it; the process activation ends there and it waits again (rule 26).
-                    SkipDiagnosticLog.Instance.AddConformance("GHDL-RETURN-IN-PROCESS", cur,
+                    Scope.Diagnostics.AddConformance("GHDL-RETURN-IN-PROCESS", cur,
                         "return statement not allowed in a process", "ends this activation of the process there");
                 var ret = new ReturnStatement(Scope, Stream, ReturnShape) { SourceLine = cur.SourceLine };
                 ret.Syntetize();
@@ -216,7 +216,7 @@ public sealed class SequentialStatementReader
         var declaration = new VariableSyntetizer(new TokenStream([.. Stream.Slice(from, Stream.Position)]), Scope);
         declaration.Syntetize(_cancellation);
         foreach (var declared in declaration.Variables) { Scope.Remove(declared); Scope.Add(declared); }
-        SkipDiagnosticLog.Instance.AddConformance("GHDL-LATE-DECLARATION", word,
+        Scope.Diagnostics.AddConformance("GHDL-LATE-DECLARATION", word,
             "declaration not allowed within statements",
             $"declares {string.Join(", ", declaration.Variables.Select(v => $"\"{v.Name}\""))} for the whole body, as if before 'begin'");
         return new NullStatement { SourceLine = word.SourceLine };
@@ -233,7 +233,7 @@ public sealed class SequentialStatementReader
         }
 
         int line = first.SourceLine;
-        var st = SimpleStatement.Read(Stream, StatementRegion.Sequential, Scope);
+        var st = SimpleStatement.Read(Stream, StatementRegion.Sequential, Scope.Diagnostics, Scope);
         if (st.IsCall) return StandardProcedures.Resolve(st, Scope);
 
         if (st.Operator is "<=" or ":=" && st.HasTopLevelWhen)
@@ -256,7 +256,7 @@ public sealed class SequentialStatementReader
             throw new ParserException($"{keyword.Value.ToLowerInvariant()} must be inside a loop", keyword);
         if (statement.Label is { } label && !_loops.Any(l => label.Equals(l, StringComparison.OrdinalIgnoreCase)))
         {
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-LOOP-LABEL", label, $"no declaration for \"{label}\"",
+            Scope.Diagnostics.AddConformance("GHDL-LOOP-LABEL", label, $"no declaration for \"{label}\"",
                 $"applies '{keyword.Value.ToLowerInvariant()}' to the innermost loop", keyword.SourceLine);
             statement.TargetInnermostLoop();
         }

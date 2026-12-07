@@ -32,7 +32,7 @@ namespace Interpreter.Repositories;
 /// </summary>
 public sealed class ReportStatement : ISControl, ISimpleStatement
 {
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
     private readonly TokenStream? _streamer;
 
     /// <summary>Raw expression text captured between <c>report</c> and the terminating <c>;</c> (severity clause included when present).</summary>
@@ -49,7 +49,7 @@ public sealed class ReportStatement : ISControl, ISimpleStatement
     /// </summary>
     /// <param name="variables">The variables in scope for the report expression.</param>
     /// <param name="streamer">The token stream positioned at the report statement.</param>
-    public ReportStatement(HashSet<Variable> variables, TokenStream streamer)
+    public ReportStatement(AnalysisScope variables, TokenStream streamer)
     {
         _variables = variables;
         _streamer = streamer;

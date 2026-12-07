@@ -106,9 +106,8 @@ public class SimulationRunner : IDisposable
             _cts.CancelAfter(TimeSpan.FromMilliseconds(wallMs));
         }
 
-        // The run reads the registries of the load its design comes from (v3.2.7 C1) and owns its state (C2), which
-        // the engine passes to everything it evaluates (C3a).
-        using var designScope = config.Design.Context.Enter();
+        // The run reads the registries of the load its design comes from (config.Design.Context, v3.2.7 C1) and owns
+        // its state (C2), which the engine passes to everything it evaluates (C3a).
         var simulation = new SimulationContext();
         simulation.Reports.OnReport += msg => OnReport?.Invoke(msg.Format(config.MessageFile));
 

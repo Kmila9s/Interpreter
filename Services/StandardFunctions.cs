@@ -173,17 +173,17 @@ public static partial class StandardFunctions
     /// <summary>
     /// Checks if a function name is a standard function.
     /// </summary>
-    public static bool IsStandardFunction(string name)
+    public static bool IsStandardFunction(PackageRegistry packages, string name)
     {
         // A function of an IEEE package Kmila reads verbatim (math_real's sqrt, exp, log…; C24b) runs its body, as in
         // GHDL — exactly GHDL's values (its sqrt(2.0) is 1.414213562373095, not the nearest double).
-        if (PackageRegistry.Instance.Overloads(name).Any(f => f is { HasBody: true, SourceFile: { } file } && file.StartsWith("ieee/", StringComparison.Ordinal)))
+        if (packages.Overloads(name).Any(f => f is { HasBody: true, SourceFile: { } file } && file.StartsWith("ieee/", StringComparison.Ordinal)))
             return false;
-        return IsNative(name);
+        return IsNative(packages, name);
     }
 
     /// <summary>True when Kmila implements <paramref name="name"/> itself (whatever the design or a verbatim package declares).</summary>
-    public static bool IsNative(string name)
+    public static bool IsNative(PackageRegistry packages, string name)
     {
         return name.ToLower() switch
         {
@@ -195,7 +195,7 @@ public static partial class StandardFunctions
             // IEEE aliases, unless the design declares its own function of that name (it hides them).
             // Type conversions between the numeric types (v3.2.5 E: `integer(r)`, `real(n)`).
             "integer" or "natural" or "positive" or "real" => true,
-            "to_slv" or "to_suv" or "to_bv" => PackageRegistry.Instance.GetFunction(name) is not { HasBody: true },
+            "to_slv" or "to_suv" or "to_bv" => packages.GetFunction(name) is not { HasBody: true },
             "unsigned" => true,
             "signed" => true,
             "resize" => true,
@@ -230,7 +230,7 @@ public static partial class StandardFunctions
     /// <summary>
     /// Evaluates a standard function call.
     /// </summary>
-    public static object EvaluateFunction(Ir.Values.EvalContext ctx, string functionName, object[] arguments, HashSet<Variable> variables)
+    public static object EvaluateFunction(Ir.Values.EvalContext ctx, string functionName, object[] arguments, AnalysisScope variables)
     {
         switch (Canonical(functionName))
         {

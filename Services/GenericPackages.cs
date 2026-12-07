@@ -21,43 +21,42 @@ public static partial class GenericPackages
     /// <summary>One generic constant: <c>WIDTH : natural [:= 8]</c>; or a generic package (<see cref="IsPackage"/>).</summary>
     internal sealed record GenericConstant(string Name, string Type, string? Default, bool IsPackage = false);
 
-    // The generic packages of the current load (v3.2.7 C1).
-    private static Dictionary<string, Generic> _catalog => DesignContext.Current.GenericPackages;
-
     /// <summary>Learns the generic packages declared in <paramref name="texts"/> (every file of the design).</summary>
-    public static void Collect(IEnumerable<string> texts)
+    public static void Collect(DesignContext design, IEnumerable<string> texts)
     {
+        var catalog = design.GenericPackages;
         var candidates = texts.Where(MayHold).ToList();
         foreach (var text in candidates)
-            foreach (var g in Find(text).Generics) _catalog[g.Name] = g;
+            foreach (var g in Find(catalog, text).Generics) catalog[g.Name] = g;
         // A body in another file than its declaration (`fixed_generic_pkg-body.vhdl`).
         foreach (var text in candidates)
-            foreach (var (name, body) in Find(text).Bodies)
-                if (_catalog.TryGetValue(name, out var g) && g.Body is null) _catalog[name] = g with { Body = body.Text, BodyContext = body.Context };
+            foreach (var (name, body) in Find(catalog, text).Bodies)
+                if (catalog.TryGetValue(name, out var g) && g.Body is null) catalog[name] = g with { Body = body.Text, BodyContext = body.Context };
     }
 
     /// <summary>The text of <paramref name="path"/> as every reader of the design sees it (<see cref="Expand"/>).</summary>
-    public static string Read(string path) => Expand(File.ReadAllText(path));
+    public static string Read(DesignContext design, string path) => Expand(design, File.ReadAllText(path));
 
     /// <summary>
     /// <paramref name="text"/> with its generic packages blanked and each instance appended as an
     /// ordinary package (the text unchanged when it has neither).
     /// </summary>
     /// <exception cref="ParserException">An instance of a generic package the design does not declare, or a generic map that does not fit it.</exception>
-    public static string Expand(string text)
+    public static string Expand(DesignContext design, string text)
     {
         if (!MayHold(text)) return text;
-        var found = Find(text);
+        var catalog = design.GenericPackages;
+        var found = Find(catalog, text);
         if (found.Blanks.Count == 0) return text;
-        foreach (var g in found.Generics) _catalog.TryAdd(g.Name, g);
+        foreach (var g in found.Generics) catalog.TryAdd(g.Name, g);
         foreach (var (name, body) in found.Bodies)
-            if (_catalog.TryGetValue(name, out var g) && g.Body is null) _catalog[name] = g with { Body = body.Text, BodyContext = body.Context };
+            if (catalog.TryGetValue(name, out var g) && g.Body is null) catalog[name] = g with { Body = body.Text, BodyContext = body.Context };
         var chars = text.ToCharArray();
         foreach (var (start, end) in found.Blanks)
             for (int i = start; i < end; i++)
                 if (chars[i] is not ('\n' or '\r')) chars[i] = ' ';
         var expanded = new StringBuilder(new string(chars));
-        foreach (var instance in found.Instances) expanded.Append('\n').Append(Instantiate(instance));
+        foreach (var instance in found.Instances) expanded.Append('\n').Append(Instantiate(catalog, instance));
         return expanded.ToString();
     }
 
@@ -72,7 +71,7 @@ public static partial class GenericPackages
     private sealed record Found(List<Generic> Generics, List<Instance> Instances, List<(int Start, int End)> Blanks,
         Dictionary<string, (string Text, string Context)> Bodies);
 
-    private static Found Find(string text)
+    private static Found Find(Dictionary<string, Generic> catalog, string text)
     {
         // Offsets of the scan view are the text's own: comments blanked, string contents masked.
         string scan = VhdlText.MaskStringLiterals(VhdlText.BlankLineComments(text));
@@ -102,7 +101,7 @@ public static partial class GenericPackages
         {
             string name = m.Groups["name"].Value;
             if (!found.Generics.Any(g => g.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
-                && !(_catalog.TryGetValue(name, out var known) && known.Line > 0)) continue;
+                && !(catalog.TryGetValue(name, out var known) && known.Line > 0)) continue;
             var bodyEnd = BodyEndRe(name).Match(scan, m.Index + m.Length);
             if (!bodyEnd.Success)
                 throw new ParserException($"the body of the generic package \"{name}\" has no 'end package body;': it could not be read",
@@ -137,9 +136,9 @@ public static partial class GenericPackages
     }
 
     /// <summary>The ordinary package an instance stands for.</summary>
-    private static string Instantiate(Instance instance)
+    private static string Instantiate(Dictionary<string, Generic> catalog, Instance instance)
     {
-        if (!_catalog.TryGetValue(instance.Of, out var g))
+        if (!catalog.TryGetValue(instance.Of, out var g))
             throw new ParserException(
                 $"package \"{instance.Name}\" instantiates \"{instance.Of}\", which is not a generic package of this design " +
                 "(declare it with 'package " + instance.Of + " is generic (…);', or check its name and library)", instance.Line, 0, instance.Of);

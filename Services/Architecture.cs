@@ -54,7 +54,7 @@ public class Architecture
     /// paying ~207 hashes per assignment × hundreds of assignments on the
     /// elaborated capstone. Null when synth hasn't started yet.
     /// </summary>
-    private HashSet<Variable>? _assignmentVariables;
+    private AnalysisScope? _assignmentVariables;
 
     /// <summary>
     /// Gets the internal signals of the architecture (read-only access).
@@ -74,7 +74,7 @@ public class Architecture
     /// </summary>
     public TypeRegistry CustomTypes { get; private set; } = new();
 
-    private Tokenizer _tokenizer = new(DesignContext.Current.Parser);
+    private readonly Tokenizer _tokenizer;
     private TokenStream _streamer = default!;
 
     /// <summary>
@@ -85,44 +85,20 @@ public class Architecture
     /// </summary>
     private readonly Stack<BlockStatement> _blockStack = new();
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="Architecture"/> class.
-    /// </summary>
+    /// <summary>The architecture, read in the load <paramref name="design"/>, of an entity with <paramref name="Ports"/> and <paramref name="Generics"/>.</summary>
+    /// <param name="design">The load it is read in: its registries, its log, its progress.</param>
     /// <param name="Ports">The ports of the entity.</param>
     /// <param name="Generics">The generics of the entity.</param>
-    public Architecture(HashSet<Variable> Ports, HashSet<Variable> Generics)
+    public Architecture(DesignContext design, HashSet<Variable> Ports, HashSet<Variable> Generics)
     {
+        Design = design;
+        _tokenizer = new(design.Parser);
         _ports = Ports;
         _generics = Generics;
     }
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="Architecture"/> class.
-    /// </summary>
-    /// <param name="Name">The name of the architecture.</param>
-    /// <param name="Ports">The ports of the entity.</param>
-    /// <param name="Generics">The generics of the entity.</param>
-    public Architecture(string Name, HashSet<Variable> Ports, HashSet<Variable> Generics)
-    {
-        this.Name = Name;
-        _ports = Ports;
-        _generics = Generics;
-    }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="Architecture"/> class.
-    /// </summary>
-    /// <param name="EntityName">The name of the entity.</param>
-    /// <param name="Name">The name of the architecture.</param>
-    /// <param name="Ports">The ports of the entity.</param>
-    /// <param name="Generics">The generics of the entity.</param>
-    public Architecture(string EntityName, string Name, HashSet<Variable> Ports, HashSet<Variable> Generics)
-    {
-        this.EntityName = EntityName;
-        this.Name = Name;
-        _ports = Ports;
-        _generics = Generics;
-    }
+    /// <summary>The load this architecture is read in.</summary>
+    public DesignContext Design { get; }
 
     /// <summary>
     /// Synthesizes the architecture from raw data.
@@ -143,7 +119,7 @@ public class Architecture
     public void Syntetize(IReadOnlyList<(int sourceLine, string text)> RawArchitectureWithLines,
                           CancellationToken cancellationToken = default)
     {
-        var progress = ProgressReporter.Instance;
+        var progress = Design.Progress;
         progress.ReportPhase(0f, "Tokenizing architecture", ProcessingPhase.Tokenizing);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -164,7 +140,7 @@ public class Architecture
         ConsumeHeaderIs();
         progress.ReportPhase(0.3f, "Found architecture", ProcessingPhase.ParsingArchitecture, $"{Name} of {EntityName}");
         progress.ReportPhase(0.4f, "Parsing signals and types", ProcessingPhase.ParsingSignals);
-        VariableSyntetizer syntetizer = new(_streamer, [.._ports, .._generics, .. EntityDeclarations], IsSignal: true, TypeRegistry: CustomTypes);
+        VariableSyntetizer syntetizer = new(_streamer, new AnalysisScope(Design, [.._ports, .._generics, .. EntityDeclarations]), IsSignal: true, TypeRegistry: CustomTypes);
         syntetizer.Syntetize(cancellationToken);
         _signals = syntetizer.Variables;
         _signals.UnionWith(EntityDeclarations);
@@ -191,7 +167,7 @@ public class Architecture
         if (Repositories.EndClause.Is(_streamer.Current, "is")) { _streamer.MoveNext(); return; }
         if (_streamer.Current is { Type: KEYWORDS } next)
         {
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-IS", next,
+            Design.Diagnostics.AddConformance("GHDL-MISSING-IS", next,
                 $"'is' is expected instead of '{next.Value}'", $"reads architecture \"{Name}\" as if the 'is' were there");
             return;
         }
@@ -205,7 +181,7 @@ public class Architecture
     /// <param name="cancellationToken">Cancellation token.</param>
     public void Syntetize(string[] RawArchitecture, CancellationToken cancellationToken)
     {
-        var progress = ProgressReporter.Instance;
+        var progress = Design.Progress;
         progress.ReportPhase(0f, "Tokenizing architecture", ProcessingPhase.Tokenizing);
 
         // Check for cancellation before starting
@@ -232,7 +208,7 @@ public class Architecture
 
         // Pass TypeRegistry to VariableSyntetizer for custom type parsing
         progress.ReportPhase(0.4f, "Parsing signals and types", ProcessingPhase.ParsingSignals);
-        VariableSyntetizer syntetizer = new(_streamer, [.._ports, .._generics, .. EntityDeclarations], IsSignal: true, TypeRegistry: CustomTypes);
+        VariableSyntetizer syntetizer = new(_streamer, new AnalysisScope(Design, [.._ports, .._generics, .. EntityDeclarations]), IsSignal: true, TypeRegistry: CustomTypes);
         syntetizer.Syntetize(cancellationToken);
         _signals = syntetizer.Variables;
         _signals.UnionWith(EntityDeclarations);
@@ -275,11 +251,11 @@ public class Architecture
         // precise-C10: publish THIS architecture's enum types (cleared + reloaded)
         // so CaseStructure can resolve a selector's enum type and its literals.
         // Done per architecture to avoid cross-architecture type-name leakage.
-        EnumTypeRegistry.Instance.LoadFrom(CustomTypes);
+        Design.Enums.LoadFrom(CustomTypes);
 
         // v0.13.0 Fix: Move comparators list outside the loop to prevent repeated allocation
         // Previously created a new List<Variable> on every iteration, causing memory pressure
-        HashSet<Variable> comparators = [.. _ports, .. _generics, .. _signals];
+        var comparators = new AnalysisScope(Design, [.. _ports, .. _generics, .. _signals]);
         // F-G-08 pass 5 (2026-07-22): stash the same set for reuse by
         // SyntetizeAssingations. Every concurrent assignment used to rebuild
         // this on-demand; on the elaborated capstone that was hundreds of
@@ -325,7 +301,7 @@ public class Architecture
         try { SyntetizeOneStatement(cancellationToken); }
         catch (Exception e) when (e is ParserException or TokenStream.StreamerException)
         {
-            Repositories.BrokenStatement.Skip(_streamer, start, e);
+            Repositories.BrokenStatement.Skip(_streamer, start, e, Design.Diagnostics);
         }
     }
 
@@ -333,7 +309,7 @@ public class Architecture
     {
         // Scope for every sub-construct. Set by SyntetizeBehaviour before the loop;
         // block-local signals are added to this same backing set as blocks open.
-        HashSet<Variable> comparators = _assignmentVariables ?? [.. _ports, .. _generics, .. _signals];
+        var comparators = _assignmentVariables ?? new AnalysisScope(Design, [.. _ports, .. _generics, .. _signals]);
         {
             // Check for labeled statements (label : process/for/if/etc or component instantiation)
             if (_streamer.Current?.Type == IDENTIFIERS)
@@ -410,7 +386,7 @@ public class Architecture
                                 // Case generate (VHDL-2008, G80): the simulator elaborates it to the
                                 // chosen alternative (GenerateUnroller); this analysis pass has no
                                 // model for it, so it is blackboxed like a failing for/if generate.
-                                SkipDiagnosticLog.Instance.AddInfo("VHD-CASE-GENERATE", label,
+                                Design.Diagnostics.AddInfo("VHD-CASE-GENERATE", label,
                                     $"case-generate \"{label}\" is elaborated by the simulator (it runs the chosen alternative); this view of the architecture (synthesis, flow) leaves it out",
                                     _streamer.Previous?.SourceLine ?? 0);
                                 while (_streamer.Current != null && !_streamer.Current.Value.Equals("generate", StringComparison.OrdinalIgnoreCase))
@@ -508,7 +484,7 @@ public class Architecture
                         ifStructure.Syntetize();
                         Tasks.Add(ifStructure);
                         // Consume 'end if ;' after the if structure
-                        EndClause.Consume(_streamer, "if");
+                        EndClause.Consume(_streamer, Design.Diagnostics, "if");
                         break;
                     case "with":
                         // With...select statement
@@ -553,7 +529,7 @@ public class Architecture
         bool pushed = false;
         try
         {
-            HashSet<Variable> scope = _assignmentVariables ?? [.. _ports, .. _generics, .. _signals];
+            var scope = _assignmentVariables ?? new AnalysisScope(Design, [.. _ports, .. _generics, .. _signals]);
 
             _streamer.Expect(KEYWORDS); // consume 'block'
 
@@ -602,7 +578,7 @@ public class Architecture
             _blockStack.Pop();
             pushed = false;
 
-            EndClause.Consume(_streamer, "block", label);
+            EndClause.Consume(_streamer, Design.Diagnostics, "block", label);
         }
         catch (OperationCanceledException)
         {
@@ -626,7 +602,7 @@ public class Architecture
     {
         int line = e is ISourcePosition { Line: > 0 } at ? at.Line : _streamer.Current?.SourceLine ?? 0;
         string reason = e is ParserException { Reason.Length: > 0 } p ? p.Reason : e.Message;
-        SkipDiagnosticLog.Instance.AddWarning("VHD-LEFT-OUT", label,
+        Design.Diagnostics.AddWarning("VHD-LEFT-OUT", label,
             $"Kmila could not read {what} \"{label}\" ({reason}); it is left out of this design", line);
     }
 
@@ -964,7 +940,7 @@ public class Architecture
             if (_profileStopwatch != null)
             {
                 _profileStopwatch.Stop();
-                DesignContext.Current.Parser.Profile.RecordSyntetizeAssignations(_profileStopwatch.ElapsedTicks);
+                Design.Parser.Profile.RecordSyntetizeAssignations(_profileStopwatch.ElapsedTicks);
             }
         }
     }
@@ -973,7 +949,7 @@ public class Architecture
     {
         // Strict shape (SimpleStatement): `<signal>{(…)|.field} <= <expr> ;` or
         // `<procedure>[(…)] ;` — anything else is a ParserException at the token.
-        var st = SimpleStatement.Read(_streamer, StatementRegion.Concurrent);
+        var st = SimpleStatement.Read(_streamer, StatementRegion.Concurrent, Design.Diagnostics);
         // (Procedure calls are routed to ConcurrentStatements.ProcedureCall before this.)
 
         // Gate a guarded assignment on its enclosing block's guard — genuine dynamic
@@ -988,7 +964,7 @@ public class Architecture
         }
 
         // F-G-08 pass 5: reuse the HashSet stashed by SyntetizeBehaviour.
-        var variables = _assignmentVariables ?? [.. _ports, .. _signals, .. _generics];
+        var variables = _assignmentVariables ?? new AnalysisScope(Design, [.. _ports, .. _signals, .. _generics]);
         Tasks.Add(ConcurrentStatements.AssignmentTask($"{st.Target} {st.Operator} {rhs}".Trim(), variables, st.First.SourceLine));
     }
 

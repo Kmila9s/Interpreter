@@ -40,7 +40,7 @@ public sealed partial class Waveform
     /// Parses the right-hand side <paramref name="rhs"/> of a signal assignment, compiling its
     /// delays against <paramref name="scope"/> (the objects visible to the assignment).
     /// </summary>
-    public static Waveform Parse(string rhs, HashSet<Variable>? scope = null, int line = 0)
+    public static Waveform Parse(string rhs, AnalysisScope scope, int line)
     {
         string text = rhs.Trim().TrimEnd(';').Trim();
         var mechanism = DelayMechanism.Inertial;
@@ -60,7 +60,7 @@ public sealed partial class Waveform
         }
         TimeExpr?[] delays = [.. elements.Select(e => e.After is null ? null : TimeExpr.Compile(e.After, scope, line))];
         long?[] folded = [.. elements.Select((e, i) => e.After is null ? 0L
-            : delays[i] is { IsStatic: true } d && d.TryEvaluateFs(Ir.Values.EvalContext.Elaboration(Services.DesignContext.Current), out long fs) ? (long?)fs : null)];
+            : delays[i] is { IsStatic: true } d && d.TryEvaluateFs(Ir.Values.EvalContext.Elaboration(scope.Design), out long fs) ? (long?)fs : null)];
         return new Waveform
         {
             Mechanism = mechanism, Reject = reject, Elements = elements, _folded = folded, _delays = delays,

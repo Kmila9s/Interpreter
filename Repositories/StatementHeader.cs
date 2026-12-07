@@ -63,10 +63,10 @@ internal static class StatementHeader
     /// Reports the missing <paramref name="closer"/> before the statement at the stream (rule 26),
     /// in GHDL's words, placed on that statement's first token as GHDL places it.
     /// </summary>
-    public static void ReportMissing(TokenStream stream, string closer, string header)
+    public static void ReportMissing(TokenStream stream, string closer, string header, SkipDiagnosticLog log)
     {
         var at = stream.Current!;
-        SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-" + closer.ToUpperInvariant(), at,
+        log.AddConformance("GHDL-MISSING-" + closer.ToUpperInvariant(), at,
             $"'{closer}' is expected here",
             $"ends the {header} before '{at.Value}' and reads it as the first statement of the body");
     }

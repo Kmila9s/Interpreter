@@ -70,13 +70,13 @@ public sealed class SubprogramBody
     /// activation applies. Its compile errors and its wait rules are the design's errors, as in GHDL,
     /// whether the subprogram is called or not (v3.2.4 E).
     /// </summary>
-    internal static SubprogramBody For(FunctionDefinition definition, HashSet<Variable> outer)
+    internal static SubprogramBody For(FunctionDefinition definition, AnalysisScope outer)
     {
         if (definition.CompiledBody is { } compiled) return compiled;
         var formals = definition.Parameters.Select(p =>
         {
-            var formal = p.CreateVariable(Services.PackageRegistry.Instance);
-            formal.FormalRangePerCall = p.RangePerCallIn(Services.PackageRegistry.Instance);
+            var formal = p.CreateVariable(outer.Design.Packages);
+            formal.FormalRangePerCall = p.RangePerCallIn(outer.Design.Packages);
             return formal;
         }).ToArray();
         return Compile(definition, formals, outer, b => definition.CompiledBody = b, () => definition.CompiledBody = null);
@@ -93,7 +93,7 @@ public sealed class SubprogramBody
     /// compiled for the shapes <paramref name="formal"/> gives its unconstrained formals, once per shape,
     /// outside the simulation. The simulation runs the single body (<see cref="For"/>).
     /// </summary>
-    internal static SubprogramBody Shaped(FunctionDefinition definition, Func<int, Variable> formal, HashSet<Variable> outer)
+    internal static SubprogramBody Shaped(FunctionDefinition definition, Func<int, Variable> formal, AnalysisScope outer)
     {
         var parameters = definition.Parameters;
         var key = new System.Text.StringBuilder();
@@ -109,28 +109,27 @@ public sealed class SubprogramBody
         return Compile(definition, formals, outer, b => definition.ShapedBodies[shape] = b, () => definition.ShapedBodies.Remove(shape));
     }
 
-    private static SubprogramBody Compile(FunctionDefinition definition, Variable[] formals, HashSet<Variable> outer,
+    private static SubprogramBody Compile(FunctionDefinition definition, Variable[] formals, AnalysisScope outer,
         Action<SubprogramBody> register, Action unregister)
     {
-        Interpreter.Services.DesignContext.Current.Parser.Profile.RecordCompile();
-        using var inFile = Services.SkipDiagnosticLog.InFile(definition.SourceFile);   // its notices cite its own file
-        using var localTypes = Services.ExpressionCompiler.WithLocalTypes(definition.LocalTypes);   // `t(x)` of its own subtypes
+        outer.Parser.Profile.RecordCompile();
         var locals = definition.LocalVariables.Select(Writable).ToArray();
         var body = new SubprogramBody(definition, formals, locals);
         register(body);
 
-        HashSet<Variable> scope = [.. formals, .. locals];
+        // Its notices cite its own file; `t(x)` sees its own subtypes.
+        var scope = outer.ForBody([.. formals, .. locals], definition.LocalTypes, definition.SourceFile);
         // The formals and locals hide outer objects of the same name; a package's subprogram sees no caller's objects.
         if (!definition.IsPackageMember) scope.UnionWith(outer);
         try
         {
             // The tokens as read, with their lines: the statements cite the lines the user wrote.
-            body.Tasks = ParseStatements(new TokenStream([.. definition.Body]), scope, ReturnShapeOf(definition));
+            body.Tasks = ParseStatements(new TokenStream([.. definition.Body]), scope, ReturnShapeOf(definition, scope.Design.Packages));
             body.Statements = Ir.Vhdl.VhdlStatementLowering.Lower(body.Tasks);
             // R2 (LRM 4.2): a function must not wait, directly or through a procedure it calls. Rule 26:
             // it runs, the wait doing nothing (a function evaluates in one instant), and says so.
             if (definition.IsFunction && Ir.Vhdl.VhdlWaitRules.FirstWait(body.Statements) is { } site)
-                SkipDiagnosticLog.Instance.AddConformance("GHDL-WAIT-IN-FUNCTION", "wait",
+                scope.Diagnostics.AddConformance("GHDL-WAIT-IN-FUNCTION", "wait",
                     Ir.Vhdl.VhdlWaitRules.FunctionWaits(definition.Name, site).Reason,
                     "evaluates the function in one instant: the wait does nothing", site.At.SourceLine, file: definition.SourceFile);
         }
@@ -166,7 +165,7 @@ public sealed class SubprogramBody
     }
 
     /// <summary>The statements of a subprogram body read from <paramref name="streamer"/> against <paramref name="scope"/>.</summary>
-    public static List<object> ParseStatements(TokenStream streamer, HashSet<Variable> scope, Variable? returnShape = null)
+    public static List<object> ParseStatements(TokenStream streamer, AnalysisScope scope, Variable? returnShape = null)
     {
         List<object> tasks = [];
         new SequentialStatementReader(streamer, scope, SequentialBody.Subprogram) { ReturnShape = returnShape }.ReadToEnd(tasks);
@@ -175,16 +174,16 @@ public sealed class SubprogramBody
 
     // A function's return type and width as an object (an untyped aggregate returned takes it); null for a procedure.
     // A record return type gives its layout, so `return (a => x, b => '1')` packs by field (C11).
-    private static Variable? ReturnShapeOf(FunctionDefinition definition)
+    private static Variable? ReturnShapeOf(FunctionDefinition definition, Services.PackageRegistry packages)
     {
         if (!definition.IsFunction) return null;
-        if (definition.CustomReturnTypeName is { } named && Services.PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Record, Layout: { } layout })
+        if (definition.CustomReturnTypeName is { } named && packages.LookupType(named) is { Kind: TypeKind.Record, Layout: { } layout })
             return new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { Size = layout.Width, Layout = layout, CustomTypeName = named };
         // A constrained array of reals, integers… (`return (x, 0.0, z)`, C24b): its element slots.
-        if (definition.CustomReturnTypeName is { } array && Services.PackageRegistry.Instance.LookupType(array) is { Kind: TypeKind.Array, IsUnconstrained: false, ElementSize: > 1 } type)
+        if (definition.CustomReturnTypeName is { } array && packages.LookupType(array) is { Kind: TypeKind.Array, IsUnconstrained: false, ElementSize: > 1 } type)
             return type.ShapeArray(new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { Size = type.TotalSize });
         // An array of logic of the design (ufixed): its type, for the overloads that differ in their result (`return saturate(…)`).
-        if (definition.CustomReturnTypeName is { } logic && Services.PackageRegistry.Instance.LookupType(logic) is { Kind: TypeKind.Array, ElementSize: <= 1 })
+        if (definition.CustomReturnTypeName is { } logic && packages.LookupType(logic) is { Kind: TypeKind.Array, ElementSize: <= 1 })
             return new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { TypeMark = logic.ToLowerInvariant() };
         return definition.ReturnTypeSize > 0
             ? new Variable("return", string.Empty, definition.ReturnType == Constants.DATATYPES.UNKNOWN ? Constants.DATATYPES.STD_LOGIC_VECTOR : definition.ReturnType)
@@ -200,7 +199,7 @@ public sealed class SubprogramBody
 
     /// <summary>A writable per-call copy of a declared local (its shape and initial value).</summary>
     // `0 to n - 1` → its bounds compiled against the body's slots; null when it has no direction (kept as declared).
-    private static (int, Ir.IrExpr, Ir.IrExpr, bool, Ir.IrExpr?)? CompileRange(int local, string range, HashSet<Variable> scope, FunctionDefinition definition)
+    private static (int, Ir.IrExpr, Ir.IrExpr, bool, Ir.IrExpr?)? CompileRange(int local, string range, AnalysisScope scope, FunctionDefinition definition)
     {
         int line = definition.Body.FirstOrDefault()?.SourceLine ?? 0;
         // The range of another object (`arg'range`, `arg'reverse_range`): its bounds and direction at the call.

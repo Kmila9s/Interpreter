@@ -19,8 +19,6 @@ namespace Interpreter.Services;
 /// </remarks>
 public sealed class FunctionRegistry
 {
-    /// <summary>The subprograms of the current load (<see cref="DesignContext"/>, v3.2.7 C1).</summary>
-    public static FunctionRegistry Instance => DesignContext.Current.Functions;
 
     private readonly Dictionary<string, FunctionDefinition> _byName = new(StringComparer.OrdinalIgnoreCase);
 

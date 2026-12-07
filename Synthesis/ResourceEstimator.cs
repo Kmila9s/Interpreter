@@ -35,7 +35,6 @@ public static class ResourceEstimator
     public static ResourceUsage Estimate(Netlist netlist, IrDesign design, FabricProfile? fabric = null)
     {
         fabric ??= FabricProfile.Default;
-        using var load = design.Context.Enter(); // the registries of the design's load (v3.2.7 C1)
         var widthOf = netlist.Nets.ToDictionary(n => n.Id, n => n.Width);
         var nameOf = netlist.Nets.ToDictionary(n => n.Id, n => n.Name);
         int flipFlops = 0, luts, dsps = 0;

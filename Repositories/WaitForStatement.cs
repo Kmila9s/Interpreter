@@ -36,7 +36,7 @@ namespace Interpreter.Repositories;
 public sealed class WaitForStatement : ISControl
 {
     private readonly TokenStream? _streamer;
-    private readonly HashSet<Variable>? _variables;
+    private readonly AnalysisScope _variables;
     /// <summary>1-based source line of the statement (errors in its condition/selector report it).</summary>
     private int _line;
 
@@ -105,13 +105,20 @@ public sealed class WaitForStatement : ISControl
     /// <summary>The signals the <c>on</c> list names whole: with <see cref="Parts"/>, an event on one of them resumes the wait.</summary>
     public HashSet<Variable> WholeSignals { get; } = new();
 
-    /// <summary>Creates a wait statement bound to the given token stream and optional variable scope.</summary>
+    /// <summary>Creates a wait statement bound to the given token stream and its analysis.</summary>
     /// <param name="streamer">The token stream positioned at the wait statement.</param>
-    /// <param name="variables">The variable scope used to evaluate any wait condition.</param>
-    public WaitForStatement(TokenStream streamer, HashSet<Variable>? variables = null)
+    /// <param name="variables">The analysis the statement is read in: the objects its condition and delay see.</param>
+    public WaitForStatement(TokenStream streamer, AnalysisScope variables)
     {
         _streamer = streamer;
         _variables = variables;
+    }
+
+    // A wait made from a sensitivity list, read from no text (On).
+    private WaitForStatement()
+    {
+        _streamer = null;
+        _variables = null!;   // never read: a wait made from a list is not read from text
     }
 
     /// <summary>
@@ -126,7 +133,7 @@ public sealed class WaitForStatement : ISControl
     /// </summary>
     internal static WaitForStatement On(IEnumerable<Variable> signals, IReadOnlyList<SensitivityPart> parts, int line)
     {
-        var wait = new WaitForStatement(null!) { _line = line };
+        var wait = new WaitForStatement() { _line = line };
         wait.Sensitivity.UnionWith(signals);
         wait.WholeSignals.UnionWith(signals);
         wait.Parts.AddRange(parts);
@@ -179,7 +186,7 @@ public sealed class WaitForStatement : ISControl
                     // `wait 10 ns;`: GHDL rejects the missing clause word; Kmila reads `for` when the
                     // rest is a time (it has a unit), else `until` (rule 26).
                     clause = RestHasTimeUnit() ? "for" : "until";
-                    SkipDiagnosticLog.Instance.AddConformance("GHDL-WAIT-CLAUSE", cur,
+                    _variables.Diagnostics.AddConformance("GHDL-WAIT-CLAUSE", cur,
                         "'on', 'until', 'for' or ';' expected", $"reads it as 'wait {clause} …'");
                     continue;
             }
@@ -227,7 +234,7 @@ public sealed class WaitForStatement : ISControl
             IsTerminal = false;
             return;
         }
-        if (delay is null || !delay.TryEvaluateFs(Ir.Values.EvalContext.Elaboration(Services.DesignContext.Current), out long fs))
+        if (delay is null || !delay.TryEvaluateFs(Ir.Values.EvalContext.Elaboration(_variables.Design), out long fs))
             throw new ParserException($"the delay of 'wait for {text}' is not a time: it needs a time unit or a time object (e.g. 'wait for 10 ns;')", tokens[0]);
         DelayFs = fs;
         // `wait for 0 ns` resumes in the next delta cycle (G116): timed, never terminal.
@@ -238,7 +245,6 @@ public sealed class WaitForStatement : ISControl
     /// <summary><c>wait on … [until …];</c> / <c>wait until …;</c>.</summary>
     private void SetCondition(List<List<Token>> on, List<string> until)
     {
-        if (_variables == null) { IsTerminal = true; return; }
         if (until.Count > 0) Condition = ExpressionCompiler.Compile(string.Join(" ", until), _variables, _line);
 
         if (on.Count > 0)
@@ -289,7 +295,7 @@ public sealed record SensitivityPart(Variable Signal, Ir.IrExpr Value, string Te
     internal static string BaseName(string first) => first.Split('.')[0];
 
     /// <summary>Compiles the name <paramref name="name"/> (its first token is <paramref name="signal"/>) in <paramref name="scope"/>.</summary>
-    internal static SensitivityPart Compile(Variable signal, IReadOnlyList<Token> name, HashSet<Variable> scope)
+    internal static SensitivityPart Compile(Variable signal, IReadOnlyList<Token> name, AnalysisScope scope)
     {
         string text = string.Join(' ', name.Select(t => t.Value));
         return new SensitivityPart(signal, ExpressionCompiler.Compile(text, scope, name[0].SourceLine), text);

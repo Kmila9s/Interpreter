@@ -26,7 +26,7 @@ namespace Interpreter.Repositories;
 /// </summary>
 public class ProcedureCallStatement : ISControl
 {
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
     private readonly TokenStream _streamer;
     private int _line;
 
@@ -69,7 +69,7 @@ public class ProcedureCallStatement : ISControl
             : null;
 
     /// <summary>The objects visible to the call.</summary>
-    internal HashSet<Variable> Scope => _variables;
+    internal AnalysisScope Scope => _variables;
 
     /// <summary>The called procedure, when it has a body.</summary>
     internal FunctionDefinition? Definition => _definition;
@@ -80,7 +80,7 @@ public class ProcedureCallStatement : ISControl
     /// when an actual's shape is known only while running.
     /// </summary>
     internal SubprogramBody? DescribedBody =>
-        _definition is null || NeedsRuntimeShape() ? null : _described ??= SubprogramBody.Shaped(_definition, i => FormalFor(Ir.Values.EvalContext.Elaboration(Services.DesignContext.Current), i, null), _variables);
+        _definition is null || NeedsRuntimeShape() ? null : _described ??= SubprogramBody.Shaped(_definition, i => FormalFor(Ir.Values.EvalContext.Elaboration(_variables.Design), i, null), _variables);
 
     private SubprogramBody? _described;
 
@@ -106,7 +106,7 @@ public class ProcedureCallStatement : ISControl
     /// <summary>Creates a procedure call read from <paramref name="streamer"/> (positioned on its name).</summary>
     /// <param name="variables">The objects visible to the call.</param>
     /// <param name="streamer">The token stream.</param>
-    public ProcedureCallStatement(HashSet<Variable> variables, TokenStream streamer)
+    public ProcedureCallStatement(AnalysisScope variables, TokenStream streamer)
     {
         _variables = variables;
         _streamer = streamer;
@@ -211,7 +211,7 @@ public class ProcedureCallStatement : ISControl
     {
         _definition = definition;
         var formals = definition.Parameters;
-        BoundActuals = ParameterAssociation.Bind(formals, _associations, ProcedureName, _line);
+        BoundActuals = ParameterAssociation.Bind(formals, _associations, ProcedureName, _line, _variables);
         _signalActuals = new Variable?[formals.Count];
         _valueActuals = new IrExpr?[formals.Count];
         _partTargets = new AssignmentTarget?[formals.Count];
@@ -236,12 +236,12 @@ public class ProcedureCallStatement : ISControl
                     _partTargets[i] = AssignmentTarget.Resolve(actual, _variables)
                         ?? throw new ParserException(
                             $"the actual of {formals[i].Mode.ToString().ToLowerInvariant()} signal formal \"{formals[i].Name}\" of \"{ProcedureName}\" must be a signal or a part of one (\"{actual}\" is neither)", _line, 0, actual);
-                _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShapeIn(Services.PackageRegistry.Instance));
+                _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShapeIn(_variables.Design.Packages));
                 refreshed.Add((i, _valueActuals[i]!));
                 continue;
             }
             _actualObjects[i] = obj;
-            _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShapeIn(Services.PackageRegistry.Instance));
+            _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShapeIn(_variables.Design.Packages));
             if (formals[i].Mode is ParameterMode.Out or ParameterMode.InOut && AssignmentTarget.Resolve(actual, _variables) is { } target)
                 copyOut.Add((i, target));
         }
@@ -254,10 +254,10 @@ public class ProcedureCallStatement : ISControl
     /// <summary>True when the statement at <paramref name="streamer"/> calls a declared procedure.</summary>
     /// <param name="streamer">The token stream, on the statement's first token.</param>
     /// <param name="variables">The objects in scope.</param>
-    public static bool IsProcedureCall(TokenStream streamer, HashSet<Variable> variables)
+    public static bool IsProcedureCall(TokenStream streamer, AnalysisScope variables)
     {
         if (streamer.Current?.Type != IDENTIFIERS) return false;
         string name = streamer.Current.Value;
-        return FunctionRegistry.Instance.Get(name) is { IsFunction: false };
+        return variables.Design.Functions.Get(name) is { IsFunction: false };
     }
 }

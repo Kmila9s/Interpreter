@@ -26,14 +26,13 @@ public sealed partial class TimeExpr
     public bool IsStatic => !_expr.ReadsState;
 
     /// <summary>
-    /// Compiles <paramref name="text"/> against <paramref name="scope"/> (null: literals and package
-    /// constants only); null when it does not compile.
+    /// Compiles <paramref name="text"/> against <paramref name="scope"/>; null when it does not compile.
     /// </summary>
-    public static TimeExpr? Compile(string text, HashSet<Variable>? scope, int line = 0)
+    public static TimeExpr? Compile(string text, AnalysisScope scope, int line = 0)
     {
         // `10ns` (no space) reads as `10 ns`: GHDL rejects the glued form, the meaning is clear (rule 26).
         string spaced = GluedUnit().Replace(text, "$1 $2");
-        try { return new TimeExpr(ExpressionCompiler.Compile(spaced, scope ?? [], line)); }
+        try { return new TimeExpr(ExpressionCompiler.Compile(spaced, scope, line)); }
         // Not a compilable expression: null is the contract; every caller reports it with the delay text and line (WaitForStatement, Waveform).
         catch (ParserException) { return null; }
     }
@@ -42,10 +41,10 @@ public sealed partial class TimeExpr
     /// Evaluates <paramref name="text"/> against <paramref name="scope"/> once (constant declarations,
     /// literal delays): false when it is not a time or cannot be evaluated.
     /// </summary>
-    public static bool TryEvaluateFs(string text, HashSet<Variable>? scope, out long fs)
+    public static bool TryEvaluateFs(string text, AnalysisScope scope, out long fs)
     {
         fs = 0;
-        return Compile(text, scope) is { } expr && expr.TryEvaluateFs(Ir.Values.EvalContext.Elaboration(Services.DesignContext.Current), out fs);
+        return Compile(text, scope) is { } expr && expr.TryEvaluateFs(Ir.Values.EvalContext.Elaboration(scope.Design), out fs);
     }
 
     /// <summary>The value in femtoseconds, in <paramref name="ctx"/>.</summary>
