@@ -32,7 +32,7 @@ internal static class VhdlStatementLowering
         WhileLoopStructure w => new IrLoop { SourceLine = w.SourceLine, Kind = IrLoopKind.While, Label = w.LoopLabel, Condition = w.Condition, Body = Lower(w.Tasks) },
         SimpleLoopStructure s => new IrLoop { SourceLine = s.SourceLine, Kind = IrLoopKind.Plain, Label = s.LoopLabel, Body = Lower(s.Tasks) },
         LoopControlStatement c => new IrLoopControl { SourceLine = c.SourceLine, IsExit = c is ExitStatement, Label = c.Label, Condition = c.Condition },
-        WaitForStatement w => new IrWait(w) { SourceLine = w.SourceLine },
+        WaitForStatement w => IrWait.From(w),
         ReturnStatement r => new IrReturn { SourceLine = r.SourceLine, Value = r.Expression },
         ProcedureCallStatement call => new IrCall(call) { SourceLine = call.SourceLine },
         ISimpleStatement simple => new IrAction(simple) { SourceLine = simple.SourceLine },

@@ -58,6 +58,19 @@ public sealed class Activation
         return null;
     }
 
+    /// <summary>
+    /// The actual that <paramref name="slot"/> reads now when it is a signal formal bound to a part of a signal (or stands
+    /// for one, through the formals of outer calls): the expression its copy is refreshed from; null otherwise. A wait on
+    /// such a formal waits on the signals that expression reads, and resumes only when its value changed (v3.2.7 C5).
+    /// </summary>
+    internal static Ir.IrExpr? PartReadOf(Activation? innermost, Variable slot)
+    {
+        for (var v = slot; v.SlotOwner is SubprogramBody && Of(innermost, v) is { } a; v = a._cells[v.SlotIndex])
+            foreach (var (formal, actual) in a._refreshed)
+                if (formal == v.SlotIndex) return actual;
+        return null;
+    }
+
     // The innermost activation of the slot's body, from innermost outward (null outside any: the slot is not running).
     private static Activation? Of(Activation? innermost, Variable slot)
     {

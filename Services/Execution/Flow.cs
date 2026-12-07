@@ -24,13 +24,13 @@ internal enum FlowKind : byte
 /// acts on, not an exception — <c>exit</c>, <c>next</c> and <c>return</c> unwind the frame
 /// stack, so they work the same before and after a process resumes from a <c>wait</c>.
 /// </summary>
-internal readonly record struct Flow(FlowKind Kind, string? Label = null, object? Value = null, WaitForStatement? Wait = null)
+internal readonly record struct Flow(FlowKind Kind, string? Label = null, object? Value = null, Ir.IrWait? Wait = null)
 {
     /// <summary>Go on.</summary>
     public static readonly Flow Next = default;
 
     /// <summary>Suspend on <paramref name="wait"/>.</summary>
-    public static Flow Suspend(WaitForStatement wait) => new(FlowKind.Suspend, Wait: wait);
+    public static Flow Suspend(Ir.IrWait wait) => new(FlowKind.Suspend, Wait: wait);
 
     /// <summary>Leave the loop <paramref name="label"/> names (the innermost one when null).</summary>
     public static Flow Exit(string? label) => new(FlowKind.Exit, label);

@@ -165,7 +165,7 @@ public static class VhdlDesignAdapter
                     SourceLine = p.SourceLine,
                     Origin = IrProcessOrigin.Equivalent,
                     SensitivityKind = IrSensitivityKind.Wait,
-                    Body = [.. p.Statements, new IrWait(WaitForStatement.On(InputSignals(call), call.SourceLine)) { SourceLine = call.SourceLine }],
+                    Body = [.. p.Statements, IrWait.OnSignals(InputSignals(call), [], call.SourceLine)],
                 };
             case Process p:
                 bool waits = p.FirstWait is not null;
@@ -181,12 +181,12 @@ public static class VhdlDesignAdapter
                         : p.IsEquivalent ? IrSensitivityKind.Implicit
                         : IrSensitivityKind.Explicit,
                     Sensitivity = waits ? [] : named([.. p.SensitiveList, .. partSignals]),
-                    SensitivityParts = waits ? [] : p.SensitiveParts,
+                    SensitivityPartReads = waits ? [] : [.. p.SensitiveParts.Select(s => s.Value)],
                     PartSignals = waits ? [] : named(partSignals),
                     Variables = [.. p.Variables.Where(v => v.AliasOf is null && v is not EnumLiteral).Select(v => lower(v, v.IsConstant ? IrObjectKind.Constant : IrObjectKind.Variable))],
                     // R1 under rule 26: a process with a list that also waits keeps the list as its final wait.
                     Body = waits && p.HasSensitivityList
-                        ? [.. p.Statements, new IrWait(WaitForStatement.On(p.SensitiveList, p.SensitiveParts, p.SourceLine)) { SourceLine = p.SourceLine }]
+                        ? [.. p.Statements, IrWait.OnSignals(p.SensitiveList, p.SensitiveParts, p.SourceLine)]
                         : p.Statements,
                 };
             case IAssignment assignment:

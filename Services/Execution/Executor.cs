@@ -70,7 +70,13 @@ internal sealed class Executor
     public SimulationEnd? Ended { get; private set; }
 
     /// <summary>The <c>wait</c> the last <see cref="Run"/> suspended on.</summary>
-    public WaitForStatement? SuspendedOn { get; private set; }
+    public Ir.IrWait? SuspendedOn { get; private set; }
+
+    /// <summary>
+    /// The signals the <c>wait</c> the last <see cref="Run"/> suspended on waits for, resolved where it suspended (with
+    /// the calls it is in present: a signal formal is its actual's signal, v3.2.7 C5).
+    /// </summary>
+    internal Ir.WaitKeys SuspendedKeys { get; private set; }
 
     /// <summary>The result of the function the last run returned from.</summary>
     private object? _returned;
@@ -159,21 +165,21 @@ internal sealed class Executor
     /// holds now, with the suspended calls' cells in place. A function in it that ends the
     /// simulation leaves <see cref="Ended"/> set and answers false.
     /// </summary>
-    public bool ConditionHolds(WaitForStatement wait) => InWait(() => wait.EvaluateCondition(Context), false);
+    public bool ConditionHolds(Ir.IrWait wait) => InWait(() => wait.Holds(Context), false);
 
     /// <summary>The current values of the signal <paramref name="parts"/> a wait or a sensitivity list names (C5/C6).</summary>
-    public Ir.IrValue[] PartValues(IReadOnlyList<SensitivityPart> parts) => InWait(() => parts.Select(p => p.Value.EvaluateArgument(Context, out _)).ToArray(), []);
+    public Ir.IrValue[] PartValues(IReadOnlyList<Ir.IrExpr> parts) => InWait(() => parts.Select(p => p.EvaluateArgument(Context, out _)).ToArray(), []);
 
     /// <summary>
     /// True when one of <paramref name="parts"/> differs from <paramref name="values"/> (an event on it,
     /// LRM 10.2); <paramref name="values"/> then takes the new values, so the next event is against them.
     /// </summary>
-    public bool PartsChanged(IReadOnlyList<SensitivityPart> parts, Ir.IrValue[] values) => InWait(() =>
+    public bool PartsChanged(IReadOnlyList<Ir.IrExpr> parts, Ir.IrValue[] values) => InWait(() =>
     {
         bool changed = false;
         for (int i = 0; i < values.Length; i++)
         {
-            var now = parts[i].Value.EvaluateArgument(Context, out _);
+            var now = parts[i].EvaluateArgument(Context, out _);
             if (now == values[i]) continue;
             values[i] = now;
             changed = true;
@@ -300,8 +306,9 @@ internal sealed class Executor
             switch (flow.Kind)
             {
                 case FlowKind.Suspend:
-                    SuspendedOn = flow.Wait;
-                    SuspendedDelayFs = flow.Wait!.IsTimed ? flow.Wait.CurrentDelayFs(Context) : 0;
+                    SuspendedOn = flow.Wait!;
+                    SuspendedDelayFs = flow.Wait.CurrentDelayFs(Context);
+                    SuspendedKeys = flow.Wait.OnEvents ? flow.Wait.Resolve(Context) : default;
                     return RunOutcome.Suspended;
                 case FlowKind.End:
                     Ended = (SimulationEnd)flow.Value!;

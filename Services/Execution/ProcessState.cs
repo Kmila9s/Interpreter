@@ -42,17 +42,17 @@ internal sealed class ProcessState
     public bool Triggered { get; set; }
 
     /// <summary>The <c>wait on/until</c> it is blocked on (cancelled when its timeout fires first).</summary>
-    public WaitForStatement? ConditionWait { get; set; }
+    public Ir.IrWait? ConditionWait { get; set; }
 
     /// <summary>
-    /// The values of the signal parts it is sensitive to — the <see cref="WaitForStatement.Parts"/> of
-    /// <see cref="ConditionWait"/>, or its list's <see cref="IrProcess.SensitivityParts"/> — when it
+    /// The values of the signal parts it is sensitive to — the <see cref="Ir.WaitKeys.Parts"/> of
+    /// <see cref="ConditionWait"/>, or its list's <see cref="IrProcess.SensitivityPartReads"/> — when it
     /// suspended (or last saw them change).
     /// </summary>
     public Ir.IrValue[] PartValues { get; set; } = [];
 
-    /// <summary>The signals <see cref="ConditionWait"/> is registered under (a signal formal is its actual signal).</summary>
-    public List<IrSignal> ConditionKeys { get; } = [];
+    /// <summary>The signals <see cref="ConditionWait"/> is registered under, resolved where it suspended (a signal formal is its actual's signal).</summary>
+    internal Ir.WaitKeys ConditionKeys { get; set; }
 
     /// <summary>The instant (fs) of the pending timeout of <c>wait … for</c>.</summary>
     public ulong? TimeoutFs { get; set; }

@@ -30,8 +30,8 @@ namespace Interpreter.Repositories;
 /// listed signals as <see cref="Sensitivity"/> and no condition: any event wakes it.</description></item>
 /// </list>
 ///
-/// In the IR it is an <see cref="Ir.IrWait"/>: the executor suspends the process on it
-/// and the engine decides when it resumes.
+/// It is what the front-end read: the IR's <see cref="Ir.IrWait"/> takes its clauses (v3.2.7 C5), and the
+/// executor suspends the process on that.
 /// </summary>
 public sealed class WaitForStatement : ISControl
 {
@@ -50,18 +50,8 @@ public sealed class WaitForStatement : ISControl
     /// </summary>
     public long DelayFs { get; private set; } = 0;
 
-    // The compiled delay of `wait for`, read each time the wait runs when it reads a
-    // signal or a variable (G112); null otherwise.
-    private Interpreter.Models.TimeExpr? _delay;
-
-    /// <summary>The timeout in fs when it is fixed when parsed; null when it reads objects (evaluated when the wait starts) or there is none.</summary>
-    internal long? StaticTimeoutFs => !IsTimed ? null : _delay is null ? DelayFs : null;
-
-    /// <summary>The delay of this execution in <paramref name="ctx"/>, in femtoseconds.</summary>
-    internal long CurrentDelayFs(Ir.Values.EvalContext ctx) =>
-        _delay is null ? DelayFs
-        : _delay.TryEvaluateFs(ctx, out long fs) ? fs
-        : throw new SimulationRuntimeException($"the delay of this 'wait for' is not a time now (its expression read a value without a time unit)", _line);
+    /// <summary>The compiled delay of <c>wait for</c> when it reads a signal or a variable (read each time the wait runs, G112); null otherwise.</summary>
+    internal Interpreter.Models.TimeExpr? Delay { get; private set; }
 
     /// <summary>True when this is <c>wait for X unit;</c> — schedule a resume.</summary>
     public bool IsTimed { get; private set; } = false;
@@ -112,35 +102,6 @@ public sealed class WaitForStatement : ISControl
     {
         _streamer = streamer;
         _variables = variables;
-    }
-
-    // A wait made from a sensitivity list, read from no text (On).
-    private WaitForStatement()
-    {
-        _streamer = null;
-        _variables = null!;   // never read: a wait made from a list is not read from text
-    }
-
-    /// <summary>
-    /// <c>wait on <paramref name="signals"/>;</c> at <paramref name="line"/> (a bare <c>wait;</c> when
-    /// there are none): the wait that ends the equivalent process of a concurrent procedure call (LRM 11.4).
-    /// </summary>
-    internal static WaitForStatement On(IEnumerable<Variable> signals, int line) => On(signals, [], line);
-
-    /// <summary>
-    /// <c>wait on</c> the whole <paramref name="signals"/> and the signal <paramref name="parts"/> at
-    /// <paramref name="line"/>: the final wait of a process whose sensitivity list names parts (C6).
-    /// </summary>
-    internal static WaitForStatement On(IEnumerable<Variable> signals, IReadOnlyList<SensitivityPart> parts, int line)
-    {
-        var wait = new WaitForStatement() { _line = line };
-        wait.Sensitivity.UnionWith(signals);
-        wait.WholeSignals.UnionWith(signals);
-        wait.Parts.AddRange(parts);
-        wait.Sensitivity.UnionWith(parts.Select(p => p.Signal));
-        if (wait.Sensitivity.Count == 0) wait.IsTerminal = true;
-        else wait.IsCondition = true;
-        return wait;
     }
 
     /// <summary>
@@ -229,7 +190,7 @@ public sealed class WaitForStatement : ISControl
         if (delay is { IsStatic: false })
         {
             // Over a signal or a variable: read each time the wait runs (G112).
-            _delay = delay;
+            Delay = delay;
             IsTimed = true;
             IsTerminal = false;
             return;
@@ -269,17 +230,6 @@ public sealed class WaitForStatement : ISControl
         if (Sensitivity.Count == 0) { IsTerminal = true; return; }
         IsCondition = true;
     }
-
-    /// <summary>
-    /// True when the process may resume: the <c>until</c> condition holds, or —
-    /// for <c>wait on</c> without a condition — any event on the sensitivity set.
-    /// </summary>
-    internal bool EvaluateCondition(Ir.Values.EvalContext ctx)
-    {
-        if (Condition == null) return IsCondition;
-        return Condition.Holds(ctx);
-    }
-
 }
 
 /// <summary>

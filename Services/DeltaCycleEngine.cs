@@ -74,7 +74,7 @@ public class DeltaCycleEngine : IDisposable
     /// <summary>
     /// F-G-13 MVP (2026-07-18): time-scheduled process wakes, keyed by the instant
     /// (fs). Populated at Initialize (time 0 for every process containing `wait`)
-    /// and each time a WaitForStatement yields (now + its delay).
+    /// and each time a <c>wait for</c> suspends one (now + its delay).
     /// </summary>
     private readonly SortedDictionary<ulong, List<ProcessState>> _pendingProcessWakes = new();
 
@@ -91,8 +91,8 @@ public class DeltaCycleEngine : IDisposable
     /// <summary>
     /// F-G-13b (Session 23, 2026-07-18): condition-blocked processes. When
     /// a <c>wait until &lt;cond&gt;</c> executes, the process is registered
-    /// under each signal in the wait's <see cref="WaitForStatement.Sensitivity"/>
-    /// set. After every delta-cycle signal-change burst, the engine walks
+    /// under each signal the wait waits for, resolved where it suspended
+    /// (<see cref="WaitKeys"/>). After every delta-cycle signal-change burst, the engine walks
     /// the intersection of changed signals × this map's keys and
     /// re-evaluates each blocked process's stored condition; on true the
     /// process is dequeued and rescheduled for the current instant via
@@ -175,15 +175,13 @@ public class DeltaCycleEngine : IDisposable
     /// F-G-13b: <paramref name="process"/> blocks on <paramref name="wait"/>: it is registered
     /// under each signal of the wait's sensitivity set.
     /// </summary>
-    private void RegisterConditionBlocked(ProcessState process, WaitForStatement wait)
+    private void RegisterConditionBlocked(ProcessState process, IrWait wait, WaitKeys keys)
     {
         process.ConditionWait = wait;
-        if (wait.Parts.Count > 0) process.PartValues = process.Executor.PartValues(wait.Parts);
-        // The signals themselves: a subprogram's signal formal forwards to its actual.
-        process.ConditionKeys.Clear();
-        foreach (var signal in wait.Sensitivity)
-            if (_store.SignalOf(signal) is { } key) process.ConditionKeys.Add(key);
-        foreach (var sig in process.ConditionKeys)
+        if (keys.Parts.Length > 0) process.PartValues = process.Executor.PartValues(keys.Parts);
+        // Resolved where it suspended: a subprogram's signal formal is its actual's signal (G147).
+        process.ConditionKeys = keys;
+        foreach (var sig in keys.All)
         {
             if (!_conditionBlocked.TryGetValue(sig, out var list))
                 _conditionBlocked[sig] = list = [];
@@ -197,7 +195,7 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private void UnregisterConditionBlocked(ProcessState process)
     {
-        foreach (var sig in process.ConditionKeys)
+        foreach (var sig in process.ConditionKeys.All)
         {
             if (_conditionBlocked.TryGetValue(sig, out var list))
             {
@@ -206,6 +204,7 @@ public class DeltaCycleEngine : IDisposable
             }
         }
         process.ConditionWait = null;
+        process.ConditionKeys = default;
     }
 
     /// <summary>
@@ -276,11 +275,11 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private bool SensitivityEvent(ProcessState process, IReadOnlyCollection<IrSignal> changedSignals)
     {
-        var wait = process.ConditionWait!;
-        if (wait.Parts.Count == 0) return true;
-        bool whole = wait.WholeSignals.Any(s => _store.SignalOf(s) is { } key && changedSignals.Contains(key));
+        var keys = process.ConditionKeys;
+        if (keys.Parts.Length == 0) return true;
+        bool whole = keys.Whole.Any(changedSignals.Contains);
         // The parts are read even when a whole signal changed, so their values stay current.
-        return process.Executor.PartsChanged(wait.Parts, process.PartValues) | whole;
+        return process.Executor.PartsChanged(keys.Parts, process.PartValues) | whole;
     }
 
     /// <summary>
@@ -660,7 +659,7 @@ public class DeltaCycleEngine : IDisposable
             if (_wakeBySignal.TryGetValue(signal, out var units))
                 foreach (var unit in units)
                     // `process (clk_in(2))` (C6): an event on clk_in wakes it only when clk_in(2) changed.
-                    if (!unit.Unit.PartSignals.Contains(signal) || unit.Executor.PartsChanged(unit.Unit.SensitivityParts, unit.PartValues))
+                    if (!unit.Unit.PartSignals.Contains(signal) || unit.Executor.PartsChanged(unit.Unit.SensitivityPartReads, unit.PartValues))
                         unit.Triggered = true;
     }
 
@@ -784,7 +783,7 @@ public class DeltaCycleEngine : IDisposable
     {
         using var owner = _signalScheduler.OwnedBy(unit);
         // The parts its list names, as they are now: their next change wakes it (C6).
-        if (unit.Unit.SensitivityParts.Count > 0) unit.PartValues = unit.Executor.PartValues(unit.Unit.SensitivityParts);
+        if (unit.Unit.SensitivityPartReads.Count > 0) unit.PartValues = unit.Executor.PartValues(unit.Unit.SensitivityPartReads);
         unit.Executor.Start(unit.Unit.Body);
         var outcome = unit.Executor.Run();
         if (outcome == RunOutcome.Suspended)
@@ -809,7 +808,7 @@ public class DeltaCycleEngine : IDisposable
             if (outcome == RunOutcome.Ended) { EndedBy(process.Executor); return; }
             if (outcome == RunOutcome.Suspended)
             {
-                YieldOnWait(process, process.Executor.SuspendedOn!, process.Executor.SuspendedDelayFs);
+                YieldOnWait(process, process.Executor.SuspendedOn!, process.Executor.SuspendedDelayFs, process.Executor.SuspendedKeys);
                 return;
             }
             if (!process.YieldedSinceStart)
@@ -827,10 +826,10 @@ public class DeltaCycleEngine : IDisposable
     /// condition-blocked, schedules a timed wake (the next delta for a zero delay),
     /// or marks it terminal, based on the wait's shape.
     /// </summary>
-    private void YieldOnWait(ProcessState process, WaitForStatement waitStmt, long delayFs)
+    private void YieldOnWait(ProcessState process, IrWait waitStmt, long delayFs, WaitKeys keys)
     {
         process.YieldedSinceStart = true;
-        if (!waitStmt.IsCondition && !waitStmt.IsTimed)
+        if (!waitStmt.OnEvents && !waitStmt.HasTimeout)
         {
             process.IsTerminated = true;
             return;
@@ -838,11 +837,11 @@ public class DeltaCycleEngine : IDisposable
         // A condition and a timeout (`wait until c for T`) wait for whichever comes
         // first; the other is cancelled on wake (WakeConditionBlockedProcesses,
         // DrainReadyProcessWakes).
-        if (waitStmt.IsCondition)
+        if (waitStmt.OnEvents)
         {
-            RegisterConditionBlocked(process, waitStmt);
+            RegisterConditionBlocked(process, waitStmt, keys);
         }
-        if (waitStmt.IsTimed)
+        if (waitStmt.HasTimeout)
         {
             if (delayFs <= 0)
             {
