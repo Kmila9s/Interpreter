@@ -111,16 +111,11 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
     /// <summary>Makes <paramref name="formalCell"/> (a signal formal's cell for one call) drive <paramref name="actual"/> (C3).</summary>
     internal static void DrivesPart(Variable formalCell, AssignmentTarget actual) => PartActuals.AddOrUpdate(formalCell, actual);
 
-    /// <summary>Drives <paramref name="value"/> from outside the design (the stimulus of an <c>inout</c> port, see <see cref="SignalScheduler.DriveExternal"/>).</summary>
-    public void DriveExternal(EvalContext ctx, SignalScheduler scheduler, object value)
+    /// <summary>Drives <paramref name="driven"/> from outside the design (the stimulus of an <c>inout</c> port, see <see cref="SignalScheduler.DriveExternal"/>).</summary>
+    public void DriveExternal(EvalContext ctx, SignalScheduler scheduler, Ir.IrValue driven)
     {
+        object value = Operator.BoxObject(driven, null);
         if (TryEncode(ctx, ref value, out var span)) scheduler.DriveExternal(ctx.ObjectOf(Base), value, span);
-    }
-
-    /// <summary>Writes <paramref name="value"/> now (variables, external stimulus).</summary>
-    public void WriteNow(EvalContext ctx, object value)
-    {
-        if (TryEncode(ctx, ref value, out var span)) Write(ctx, value, span);
     }
 
     /// <summary>

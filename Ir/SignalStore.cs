@@ -64,14 +64,14 @@ internal sealed class SignalStore
     /// </summary>
     public void Write(Values.EvalContext ctx, IrSignal signal, IrValue packed, IrPath? part, Services.SignalScheduler? scheduler)
     {
-        // The parsed objects take the value's text (what a stimulus always wrote).
-        string value = packed.ToString();
+        // A part is written through its target (C4c: the same encoding and checks as an assignment); the whole
+        // signal takes the value as its object holds it (Variable.Transform fits it to its shape).
         if (scheduler is not null && signal.PortMode == IrPortMode.InOut)
         {
-            if (part is not null) part.Target.DriveExternal(ctx, scheduler, value);
-            else scheduler.DriveExternal(Cell(signal), value);
+            if (part is not null) part.Target.DriveExternal(ctx, scheduler, packed);
+            else scheduler.DriveExternal(Cell(signal), Services.Operator.BoxObject(packed, null));
         }
-        else if (part is not null) part.Target.WriteNow(ctx, value);
-        else ctx.Write(Cell(signal), value);
+        else if (part is not null) part.Target.Assign(ctx, null, packed, 0, immediate: true);
+        else ctx.Write(Cell(signal), Services.Operator.BoxObject(packed, null));
     }
 }

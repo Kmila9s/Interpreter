@@ -226,14 +226,14 @@ public class Operation : IAssignment {
     }
 
     /// <summary>
-    /// Evaluates and writes the result immediately (function bodies and condition
-    /// evaluation). A part target writes only its part.
+    /// Evaluates and writes the value immediately (an assignment in a function body, or run with no
+    /// scheduler): through <see cref="Destination"/>, with the same fit and bound check as in a process (C4c).
+    /// Returns the object written (the first one of an aggregate target).
     /// </summary>
-    internal object Execute(Ir.Values.EvalContext ctx)
+    internal Variable Execute(Ir.Values.EvalContext ctx)
     {
         EnsureWritable();
-        if (Target is { IsPartial: false }) ctx.Write(Result, Evaluate(ctx));   // a whole object: written as is (C4c makes it go through the target)
-        else Destination.Assign(ctx, null, EvaluatePacked(ctx), SourceLine, immediate: true);
+        Destination.Assign(ctx, null, EvaluatePacked(ctx), SourceLine, immediate: true);
         return Result;
     }
 
