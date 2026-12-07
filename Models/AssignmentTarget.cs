@@ -80,9 +80,8 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
     public override void Schedule(EvalContext ctx, SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
         DelayMechanism mechanism, long rejectFs)
     {
-        var signal = ctx.ObjectOf(Base);
         // A signal formal associated with a part of a signal (C3): an assignment to it drives that part.
-        if (PartActuals.TryGetValue(signal, out var part))
+        if (Activation.PartActualOf(ctx.Activation, Base) is { } part)
         {
             if (IsPartial)
                 throw new SimulationRuntimeException(
@@ -90,6 +89,7 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
             part.Schedule(ctx, scheduler, elements, sourceLine, mechanism, rejectFs);
             return;
         }
+        var signal = ctx.ObjectOf(Base);
         (int Start, int Width)? span = null;
         var encoded = new WaveformElement[elements.Count];
         try
@@ -105,11 +105,6 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
         scheduler.ScheduleWaveform(signal, encoded, sourceLine, span, wholeDriver: IsPartial && !Path.IsStatic, mechanism, rejectFs);
     }
 
-    // The cells of signal formals whose actual is a part of a signal, and that part (C3).
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Variable, AssignmentTarget> PartActuals = new();
-
-    /// <summary>Makes <paramref name="formalCell"/> (a signal formal's cell for one call) drive <paramref name="actual"/> (C3).</summary>
-    internal static void DrivesPart(Variable formalCell, AssignmentTarget actual) => PartActuals.AddOrUpdate(formalCell, actual);
 
     /// <summary>Drives <paramref name="driven"/> from outside the design (the stimulus of an <c>inout</c> port, see <see cref="SignalScheduler.DriveExternal"/>).</summary>
     public void DriveExternal(EvalContext ctx, SignalScheduler scheduler, Ir.IrValue driven)

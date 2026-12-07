@@ -133,9 +133,8 @@ public class ProcedureCallStatement : ISControl
             // A formal whose range each call gives takes this actual's (v3.2.5 D7).
             cells[i] = _signalActuals[i] is { } signal ? ctx.ObjectOf(signal)
                 : Activation.CopyIn(body, i, values[i], body.Formals[i].FormalRangePerCall ? FormalFor(ctx, i, values[i]) : null);
-            if (_partTargets[i] is { } part) AssignmentTarget.DrivesPart(cells[i], part);
         }
-        return new Activation(body, cells, _copyOut, _refreshed, actualObjects);
+        return new Activation(body, cells, _copyOut, _refreshed, actualObjects, _partTargets);
     }
 
     /// <summary>The formal <paramref name="index"/> shaped for this call (an unconstrained formal takes its actual's shape).</summary>

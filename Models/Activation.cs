@@ -22,6 +22,8 @@ public sealed class Activation
     // or a slot of an outer call, whose value is theirs). The cell itself keeps the shape this call gives it.
     private readonly Ir.StoreCell?[] _values;
     private readonly (int Formal, AssignmentTarget Target)[] _copyOut;
+    // The part of a signal each out/inout signal formal drives, when its actual is a part (C3, v3.2.7 C4e); null otherwise.
+    private readonly AssignmentTarget?[]? _partActuals;
     private readonly (int Formal, Ir.IrExpr Actual)[] _refreshed;
     // The activation that was innermost when this one entered (its caller's, or an outer call of the same body).
     private Activation? _outer;
@@ -43,6 +45,17 @@ public sealed class Activation
         var own = a._values[slot.SlotIndex];
         if (own is null) next = a._cells[slot.SlotIndex];
         return own;
+    }
+
+    /// <summary>
+    /// The part of a signal that an assignment to <paramref name="slot"/> drives now: the actual of the signal formal it
+    /// is (or stands for, through the formals of outer calls), when that actual is a part of a signal; null otherwise.
+    /// </summary>
+    internal static AssignmentTarget? PartActualOf(Activation? innermost, Variable slot)
+    {
+        for (var v = slot; v.SlotOwner is SubprogramBody && Of(innermost, v) is { } a; v = a._cells[v.SlotIndex])
+            if (a._partActuals is { } parts && (uint)v.SlotIndex < (uint)parts.Length && parts[v.SlotIndex] is { } part) return part;
+        return null;
     }
 
     // The innermost activation of the slot's body, from innermost outward (null outside any: the slot is not running).
@@ -68,11 +81,15 @@ public sealed class Activation
     /// variable formal is copied to when the call ends; <paramref name="refreshed"/> the <c>in</c>
     /// signal formals associated with a part of a signal, re-read each time the call resumes;
     /// <paramref name="actualObjects"/> marks the formal cells that are the actual object itself (a signal formal
-    /// associated with a whole signal), whose value is the actual's — every other cell belongs to the call.
+    /// associated with a whole signal), whose value is the actual's — every other cell belongs to the call;
+    /// <paramref name="partActuals"/> the part of a signal each <c>out</c>/<c>inout</c> signal formal drives when its
+    /// actual is one (<c>p(q(3))</c>).
     /// </summary>
     internal Activation(SubprogramBody body, Variable[] formalCells,
-        (int Formal, AssignmentTarget Target)[] copyOut, (int Formal, Ir.IrExpr Actual)[] refreshed, bool[]? actualObjects = null)
+        (int Formal, AssignmentTarget Target)[] copyOut, (int Formal, Ir.IrExpr Actual)[] refreshed,
+        bool[]? actualObjects = null, AssignmentTarget?[]? partActuals = null)
     {
+        _partActuals = partActuals;
         Body = body;
         _cells = new Variable[body.SlotArray.Length];
         int at = 0;
