@@ -14,7 +14,7 @@ namespace Interpreter.Models;
 /// (plain, conditional, selected, procedure out-parameters), and the single
 /// place that turns an assignment into a write.
 /// </summary>
-public sealed partial class AssignmentTarget
+public sealed partial class AssignmentTarget : Ir.IrTarget
 {
     /// <summary>The name and selectors written.</summary>
     public ValuePath Path { get; }
@@ -29,6 +29,13 @@ public sealed partial class AssignmentTarget
     public IndexValue? Right => Path.Steps is [ValuePath.IndexStep only] ? only.Right : null;
 
     private AssignmentTarget(ValuePath path) => Path = path;
+
+    /// <inheritdoc/>
+    public override IReadOnlyList<AssignmentTarget> Elements => [this];
+
+    /// <inheritdoc/>
+    internal override Ir.IrAssignTarget Describe(Ir.IrScope scope) =>
+        new Ir.IrObjectTarget(scope.Resolve(Base), Base.Name, Ir.Vhdl.VhdlExpressionTree.PathOf(Path, scope));
 
     /// <summary>True when only part of <see cref="Base"/> is written.</summary>
     public bool IsPartial => Path.Steps.Count > 0;
@@ -49,7 +56,7 @@ public sealed partial class AssignmentTarget
     /// (<paramref name="immediate"/>), otherwise as a zero-delay scheduled
     /// update. A partial write whose selectors do not resolve is dropped.
     /// </summary>
-    public void Assign(EvalContext ctx, SignalScheduler? scheduler, object value, int sourceLine, bool immediate)
+    public override void Assign(EvalContext ctx, SignalScheduler? scheduler, object value, int sourceLine, bool immediate)
     {
         if (immediate || scheduler is null)
         {
@@ -69,7 +76,7 @@ public sealed partial class AssignmentTarget
     /// process's driver of <see cref="Base"/> (the part named by the selectors,
     /// resolved now; a dynamic index makes the driver cover the whole object).
     /// </summary>
-    public void Schedule(EvalContext ctx, SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
+    public override void Schedule(EvalContext ctx, SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
         DelayMechanism mechanism, long rejectFs)
     {
         var signal = ctx.ObjectOf(Base);

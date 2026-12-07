@@ -1,6 +1,5 @@
 using Interpreter.Interfaces;
 using Interpreter.Ir.Expressions;
-using Interpreter.Ir.Vhdl;
 using Interpreter.Models;
 using Interpreter.Repositories;
 using Interpreter.Services;
@@ -98,24 +97,19 @@ public sealed class IrAssign : IrStatement
     {
         get
         {
-            var scope = BoundScope;
-            var (destination, aggregate, text) = Assignment switch
+            var (destination, text) = Assignment switch
             {
-                Operation op => (op.Target, op.AggregateTarget, op.RawData),
-                ConditionalAssignment c => (c.Destination, c.AggregateDestination, c.TargetName),
-                SelectedAssignment s => (s.Destination, s.AggregateDestination, s.TargetName),
+                Operation op => (op.Destination, op.RawData),
+                ConditionalAssignment c => (c.Destination, c.TargetName),
+                SelectedAssignment s => (s.Destination, s.TargetName),
                 _ => throw new InvalidOperationException($"internal: assignment {Assignment.GetType().Name} has no IR target"),
             };
-            if (destination is not null) return ObjectTarget(destination, scope);
-            if (aggregate is not null) return new IrAggregateTarget([.. aggregate.Elements.Select(e => ObjectTarget(e, scope))]);
             // A target the parser could not resolve here (an object declared in a generate's own region):
             // described by its text; readers that need the object say so.
-            return new IrObjectTarget(null, TargetText, new IrOpaque(TargetText, $"the target of \"{text}\" (line {SourceLine}) is not resolved to a declared object"));
+            return destination?.Describe(BoundScope)
+                ?? new IrObjectTarget(null, TargetText, new IrOpaque(TargetText, $"the target of \"{text}\" (line {SourceLine}) is not resolved to a declared object"));
         }
     }
-
-    private static IrObjectTarget ObjectTarget(AssignmentTarget target, IrScope scope) =>
-        new(scope.Resolve(target.Base), target.Base.Name, VhdlExpressionTree.PathOf(target.Path, scope));
 
     /// <summary>The target as written (<c>y</c>, <c>q(3)</c>, <c>(a, b)</c>).</summary>
     public string TargetText => Assignment switch
@@ -222,8 +216,8 @@ public sealed class IrAssign : IrStatement
             // A branch target is the statement's own (one target for every branch).
             items.AddRange(IrReads.TargetIndexes(Assignment switch
             {
-                ConditionalAssignment c => c.Destination,
-                SelectedAssignment s => s.Destination,
+                ConditionalAssignment c => c.Destination as AssignmentTarget,
+                SelectedAssignment s => s.Destination as AssignmentTarget,
                 _ => null,
             }));
             return items;
@@ -268,20 +262,9 @@ public sealed class IrAssign : IrStatement
         op.EnsureWritable();
         object computedValue = op.Evaluate(ctx);
         if (op.IsVariableAssignment)
-        {
-            if (op.AggregateTarget is { } va) va.Assign(ctx, scheduler, computedValue, op.SourceLine, immediate: true);
-            else if (op.Target is { } vt) vt.Assign(ctx, scheduler, computedValue, op.SourceLine, immediate: true);
-            else throw new InvalidOperationException($"internal: variable assignment without a target at Line {op.SourceLine}");
-            return;
-        }
-        var waveform = op.WaveformValues(ctx, computedValue);
-        var mechanism = op.Waveform?.Mechanism ?? DelayMechanism.Inertial;
-        long rejectFs = op.RejectFs(ctx);
-        if (op.AggregateTarget is { } aggregate)
-            aggregate.Schedule(ctx, scheduler, waveform, op.SourceLine, mechanism, rejectFs);
-        else if (op.Target is { } target)
-            target.Schedule(ctx, scheduler, waveform, op.SourceLine, mechanism, rejectFs);
+            op.Destination.Assign(ctx, scheduler, computedValue, op.SourceLine, immediate: true);
         else
-            throw new InvalidOperationException($"signal assignment without a target at Line {op.SourceLine}");
+            op.Destination.Schedule(ctx, scheduler, op.WaveformValues(ctx, computedValue), op.SourceLine,
+                op.Waveform?.Mechanism ?? DelayMechanism.Inertial, op.RejectFs(ctx));
     }
 }

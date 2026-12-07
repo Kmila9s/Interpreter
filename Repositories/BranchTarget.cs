@@ -28,17 +28,8 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
     /// <summary>The target as written, with any index or range (<c>y</c>, <c>y(0)</c>, <c>v(3 downto 2)</c>).</summary>
     public string Text { get; private set; } = string.Empty;
 
-    /// <summary>The target resolved; null when undeclared.</summary>
-    public AssignmentTarget? Destination { get; private set; }
-
-    /// <summary>The aggregate target <c>(a, b)</c> of declared objects (G55); null for a name target.</summary>
-    public AggregateTarget? Aggregate { get; private set; }
-
-    /// <summary>True for an aggregate target.</summary>
-    public bool IsAggregate => Aggregate is not null;
-
-    /// <summary>True when the target is a declared object or an aggregate of them.</summary>
-    public bool IsDeclared => Destination is not null || IsAggregate;
+    /// <summary>The target resolved — a declared object or part, or an aggregate of them (G55); null when undeclared.</summary>
+    public Ir.IrTarget? Destination { get; private set; }
 
     /// <summary>The delay mechanism written after <c>&lt;=</c> (with the first branch), applied to every branch.</summary>
     private string _mechanism = string.Empty;
@@ -64,8 +55,7 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
     public void Set(string text)
     {
         Text = text.Trim();
-        Destination = AssignmentTarget.Resolve(Text, _scope);
-        Aggregate = Destination is null ? AggregateTarget.TryParse(Text, _scope, 0) : null;
+        Destination = Ir.IrTarget.Resolve(Text, _scope, 0);
     }
 
     /// <summary>

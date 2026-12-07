@@ -9,10 +9,10 @@ namespace Interpreter.Models;
 /// each written through its own <see cref="AssignmentTarget"/> in the same
 /// update — the right-hand side is evaluated once, with no temporary signal.
 /// </summary>
-public sealed class AggregateTarget
+public sealed class AggregateTarget : Ir.IrTarget
 {
     /// <summary>The element targets, leftmost first.</summary>
-    public IReadOnlyList<AssignmentTarget> Elements { get; }
+    public override IReadOnlyList<AssignmentTarget> Elements { get; }
 
     private readonly IReadOnlyList<string> _texts;
 
@@ -111,7 +111,7 @@ public sealed class AggregateTarget
     /// Writes <paramref name="value"/> over the elements, left to right, with the
     /// same immediate/scheduled semantics as <see cref="AssignmentTarget.Assign"/>.
     /// </summary>
-    public void Assign(Ir.Values.EvalContext ctx, SignalScheduler? scheduler, object value, int sourceLine, bool immediate)
+    public override void Assign(Ir.Values.EvalContext ctx, SignalScheduler? scheduler, object value, int sourceLine, bool immediate)
     {
         var (widths, total) = Widths(ctx);
         string bits = VectorIndexing.Fit(FieldCodec.LogicBits(value, total), total);
@@ -120,7 +120,7 @@ public sealed class AggregateTarget
     }
 
     /// <summary>Schedules the waveform <paramref name="elements"/> over the elements, left to right.</summary>
-    public void Schedule(Ir.Values.EvalContext ctx, SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
+    public override void Schedule(Ir.Values.EvalContext ctx, SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
         DelayMechanism mechanism, long rejectFs)
     {
         var (widths, total) = Widths(ctx);
@@ -132,4 +132,8 @@ public sealed class AggregateTarget
                 sourceLine, mechanism, rejectFs);
         }
     }
+
+    /// <inheritdoc/>
+    internal override Ir.IrAssignTarget Describe(Ir.IrScope scope) =>
+        new Ir.IrAggregateTarget([.. Elements.Select(e => (Ir.IrObjectTarget)e.Describe(scope))]);
 }

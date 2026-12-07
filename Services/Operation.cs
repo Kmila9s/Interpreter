@@ -77,12 +77,17 @@ public class Operation : IAssignment {
     private void Conformance(string ghdl, string executedAs) =>
         Variables.Diagnostics.AddConformance("GHDL-ASSIGN", Result?.Name ?? string.Empty, ghdl, executedAs, SourceLine);
 
+    /// <summary>What the assignment writes: an object or a part of it, or an aggregate of them (G55).</summary>
+    public Ir.IrTarget Destination { get; }
+
     /// <summary>
-    /// The assignment's target (<see cref="Result"/> plus the index or range
-    /// written, if any); null when this operation is a condition, not an
-    /// assignment to a declared object.
+    /// The assignment's object target (<see cref="Result"/> plus the index or range
+    /// written, if any); null for an aggregate target.
     /// </summary>
-    public AssignmentTarget? Target { get; private set; }
+    public AssignmentTarget? Target => Destination as AssignmentTarget;
+
+    // The shape an untyped aggregate value takes: the part or object written; none for an aggregate target.
+    private Variable? ValueShape => Target is { } target ? target.Path.StaticShape ?? Result : null;
 
     /// <summary>
     /// The delay mechanism and waveform of a signal assignment
@@ -130,9 +135,6 @@ public class Operation : IAssignment {
     /// </summary>
     public bool IsVariableAssignment { get; private set; }
 
-    /// <summary>The aggregate target of <c>(a, b) &lt;= value</c> (G55); null for any other assignment.</summary>
-    public AggregateTarget? AggregateTarget { get; private set; }
-
     /// <summary>
     /// Initializes a new instance of the <see cref="Operation"/> class.
     /// </summary>
@@ -159,13 +161,12 @@ public class Operation : IAssignment {
         _lhs = lhs;
         _rhs = rhs;
         IsVariableAssignment = assignOp == ":=";
-        AggregateTarget = AggregateTarget.TryParse(lhs, this.Variables, SourceLine);
-        Target = AggregateTarget is null ? AssignmentTarget.Resolve(lhs, this.Variables) : null;
+        string targetName = lhs[..^TargetSelectors(lhs).Length].Trim();
+        Destination = Ir.IrTarget.Resolve(lhs, this.Variables, SourceLine)
+            ?? throw new Parser.Models.ParserException($"no declaration for \"{targetName}\" (the target of '{RawData.Trim()}')", SourceLine, 0, targetName);
         if (Target?.Path.FieldError is { } fieldError)
             throw new Parser.Models.ParserException(fieldError, SourceLine, 0, lhs);
-        string targetName = lhs[..^TargetSelectors(lhs).Length].Trim();
-        Result = Target?.Base ?? AggregateTarget?.Elements[0].Base
-            ?? throw new Parser.Models.ParserException($"no declaration for \"{targetName}\" (the target of '{RawData.Trim()}')", SourceLine, 0, targetName);
+        Result = Destination.Elements[0].Base;
         RawData = rhs;
         if (!IsVariableAssignment)
         {
@@ -173,7 +174,7 @@ public class Operation : IAssignment {
             RawData = Waveform.FirstValue;
             if (Waveform.Elements.Count > 1)
                 _laterElements = [.. Waveform.Elements.Skip(1).Select(e => ExpressionCompiler.Compile(e.Value, this.Variables, SourceLine,
-                    AggregateTarget is not null ? null : Target?.Path.StaticShape ?? Result))];
+                    ValueShape))];
         }
         // v1.18.0 (P4/C8): a signal assignment whose target is an input port is
         // illegal — GHDL: `port "X" can't be assigned`.
@@ -191,18 +192,18 @@ public class Operation : IAssignment {
 
         // The value (or condition) expression, compiled once; an untyped aggregate takes the target's shape.
         var compiler = new ExpressionCompiler(RawData, Variables, SourceLine,
-            shape: AggregateTarget is not null ? null : Target?.Path.StaticShape ?? Result);
+            shape: ValueShape);
         Expr = compiler.Compile();
 
         // v1.19.0 (P4/C4+C5): type/width validation of the target.
         if (validate)
         {
-            if (AggregateTarget is null)
+            if (Destination is AggregateTarget aggregate) ValidateAggregateTargetWidth(aggregate);
+            else
             {
                 ValidatePartialTarget();
                 ValidateAssignmentTypeWidth();
             }
-            else ValidateAggregateTargetWidth();
         }
     }
 
@@ -229,9 +230,8 @@ public class Operation : IAssignment {
     {
         EnsureWritable();
         var value = Evaluate(ctx);
-        if (AggregateTarget is { } aggregate) aggregate.Assign(ctx, null, value, SourceLine, immediate: true);
-        else if (Target is { IsPartial: true } part) part.Assign(ctx, null, value, SourceLine, immediate: true);
-        else ctx.Write(Result, value);
+        if (Target is { IsPartial: false }) ctx.Write(Result, value);   // a whole object: written as is (C4c makes it go through the target)
+        else Destination.Assign(ctx, null, value, SourceLine, immediate: true);
         return Result;
     }
 
@@ -274,15 +274,15 @@ public class Operation : IAssignment {
     /// aggregate target, or nothing for a condition.
     /// </summary>
     public IEnumerable<Variable> WrittenObjects =>
-        AggregateTarget is { } aggregate ? aggregate.Elements.Select(e => e.Base) : [Result];
+        Destination.Elements.Select(e => e.Base);
 
     /// <summary>
     /// G55: an aggregate target takes a value of exactly its total width when
     /// both widths are certain (GHDL rejects the mismatch at analysis).
     /// </summary>
-    private void ValidateAggregateTargetWidth()
+    private void ValidateAggregateTargetWidth(AggregateTarget aggregate)
     {
-        if (AggregateTarget?.StaticWidth(Variables) is int targetWidth
+        if (aggregate.StaticWidth(Variables) is int targetWidth
             && ExpressionWidthInference.TryComputeWidth(RawRhs, Variables) is int w && w != targetWidth)
             Conformance($"width mismatch: {targetWidth}-bit aggregate target assigned a {w}-bit value", "aligns the value to the right (truncated on the left or extended with '0')");
     }

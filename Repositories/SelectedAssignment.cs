@@ -83,13 +83,10 @@ public class SelectedAssignment : ISControl, IAssignment
     /// <summary>
     /// Gets the target variable.
     /// </summary>
-    public Variable? Target => _target.Destination?.Base;
+    public Variable? Target => (_target.Destination as AssignmentTarget)?.Base;
 
-    /// <summary>The written target resolved (whole, or the bit/range written); null when undeclared.</summary>
-    public AssignmentTarget? Destination => _target.Destination;
-
-    /// <summary>True for an aggregate target <c>(a, b) &lt;= …</c> (G55).</summary>
-    public bool HasAggregateTarget => _target.IsAggregate;
+    /// <summary>The written target resolved (whole, a bit/range, or an aggregate of them); null when undeclared.</summary>
+    public Ir.IrTarget? Destination => _target.Destination;
 
     /// <summary>
     /// Gets the list of selection choices.
@@ -125,7 +122,7 @@ public class SelectedAssignment : ISControl, IAssignment
     }
 
     /// <summary>True when the target names a declared object (or an aggregate of them): an assignment to anything else does nothing.</summary>
-    internal bool TargetDeclared => _target.IsDeclared;
+    internal bool TargetDeclared => _target.Destination is not null;
 
     /// <summary>The assignment of <paramref name="choice"/>, compiled now if the analysis could not check it (see <see cref="BranchTarget{TBranch}.Prepared"/>).</summary>
     internal Operation Prepared(SelectionChoice choice) => _target.Prepared(choice, choice.ValueExpression);
@@ -197,9 +194,6 @@ public class SelectedAssignment : ISControl, IAssignment
 
     /// <summary>The compiled assignment of <paramref name="choice"/>, or null when it did not compile.</summary>
     internal Operation? AssignmentOf(SelectionChoice choice) => _target.CompiledFor(choice);
-
-    /// <summary>An aggregate target <c>(a, b) &lt;= …</c>, or null.</summary>
-    internal AggregateTarget? AggregateDestination => _target.Aggregate;
 
     /// <summary>True for a VHDL-2008 selected variable assignment (<c>:=</c>).</summary>
     internal bool IsVariableAssignment => _target.Operator == ":=";
