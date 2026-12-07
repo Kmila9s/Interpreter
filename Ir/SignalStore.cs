@@ -5,9 +5,8 @@ namespace Interpreter.Ir;
 /// <summary>
 /// The values of one run of a design (v3.2.5 D1, D9): every run starts its own store
 /// (<see cref="Start"/>), so «Run again» starts from the declared values. Each object of the design
-/// has a cell here by its index (<see cref="IrSignal.Index"/>); while the run executes on a thread
-/// (<see cref="Values.EvalContext"/>), the design's objects read and write their cells (the parsed
-/// objects hold no run's values). The App only sees <see cref="IrSignal"/>s and the engine's
+/// has a cell here by its index (<see cref="IrSignal.Index"/>); the run's evaluation reads and writes
+/// them through its context (<see cref="Values.EvalContext"/>: the parsed objects hold no run's values). The App only sees <see cref="IrSignal"/>s and the engine's
 /// <c>Read</c>/<c>Deposit</c>.
 /// </summary>
 internal sealed class SignalStore
@@ -31,7 +30,7 @@ internal sealed class SignalStore
         foreach (var signal in objects)
         {
             var v = cells.Cell(signal);
-            store._values[signal.Index] ??= new StoreCell(v.OwnValue, Vhdl.VhdlTypes.KindOf(v), v.EnumLiterals);
+            store._values[signal.Index] ??= new StoreCell(v.Value, Vhdl.VhdlTypes.KindOf(v), v.EnumLiterals);
         }
         return store;
     }
@@ -47,8 +46,12 @@ internal sealed class SignalStore
     public Variable Cell(IrSignal signal) => _cells.Cell(signal);
 
     /// <summary>The value <paramref name="signal"/> holds now (read by index: any thread).</summary>
-    public IrValue Read(IrSignal signal) =>
-        _values[signal.Index] is { } cell ? cell.Packed : StoreCell.PackedOf(Cell(signal));
+    public IrValue Read(IrSignal signal)
+    {
+        if (_values[signal.Index] is { } cell) return cell.Packed;
+        var declared = Cell(signal);
+        return IrValues.Of(declared.Value, Vhdl.VhdlTypes.KindOf(declared), declared.EnumLiterals);
+    }
 
     /// <inheritdoc cref="DesignCells.SignalOf"/>
     public IrSignal? SignalOf(Variable cell) => _cells.SignalOf(cell);
@@ -57,18 +60,18 @@ internal sealed class SignalStore
     /// Writes <paramref name="packed"/> to <paramref name="signal"/> (or to its <paramref name="part"/>)
     /// from outside the design: an <c>inout</c> port through <paramref name="scheduler"/>'s external
     /// driver (its value is the resolution with the design's own drivers), anything else at once.
-    /// Runs with the run's context (the objects write their cells).
+    /// <paramref name="ctx"/> is the run's context (it writes the run's cells).
     /// </summary>
-    public void Write(IrSignal signal, IrValue packed, IrPath? part, Services.SignalScheduler? scheduler)
+    public void Write(Values.EvalContext ctx, IrSignal signal, IrValue packed, IrPath? part, Services.SignalScheduler? scheduler)
     {
         // The parsed objects take the value's text (what a stimulus always wrote).
         string value = packed.ToString();
         if (scheduler is not null && signal.PortMode == IrPortMode.InOut)
         {
-            if (part is not null) part.Target.DriveExternal(scheduler, value);
+            if (part is not null) part.Target.DriveExternal(ctx, scheduler, value);
             else scheduler.DriveExternal(Cell(signal), value);
         }
-        else if (part is not null) part.Target.WriteNow(value);
-        else Cell(signal).Value = value;
+        else if (part is not null) part.Target.WriteNow(ctx, value);
+        else ctx.Write(Cell(signal), value);
     }
 }

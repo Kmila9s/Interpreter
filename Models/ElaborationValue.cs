@@ -20,7 +20,7 @@ internal static class ElaborationValue
 
     /// <summary><see cref="Of(string, HashSet{Variable}, int, string, bool)"/> of an expression already compiled from <paramref name="text"/>.</summary>
     public static Variable Of(Ir.IrExpr expression, string text, int line, string what, bool requireStatic = true) =>
-        Checked(expression, text, line, what, requireStatic).EvaluateResult();
+        Checked(expression, text, line, what, requireStatic).EvaluateResult(Ir.Values.EvalContext.Elaboration(Services.DesignContext.Current));
 
     /// <summary>
     /// <paramref name="expression"/>, after reporting (as GHDL rejects it) a read of an object that changes where
@@ -55,7 +55,7 @@ internal static class ElaborationValue
 
     /// <summary>The truth of <paramref name="text"/> (see <see cref="Of"/>).</summary>
     public static bool Bool(string text, HashSet<Variable> scope, int line, string what) =>
-        Checked(ExpressionCompiler.Compile(text, scope, line), text, line, what, requireStatic: true).Holds();
+        Checked(ExpressionCompiler.Compile(text, scope, line), text, line, what, requireStatic: true).Holds(Ir.Values.EvalContext.Elaboration(Services.DesignContext.Current));
 
     /// <summary>The first object of <paramref name="postfix"/> whose value changes while simulating (a signal, a variable, a port).</summary>
     private static Variable? ChangingObject(IEnumerable<object> postfix)

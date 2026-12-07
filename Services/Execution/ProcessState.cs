@@ -11,10 +11,10 @@ namespace Interpreter.Services.Execution;
 /// </summary>
 internal sealed class ProcessState
 {
-    public ProcessState(IrProcess unit, SignalScheduler scheduler, Action<int> conditionTaken)
+    public ProcessState(IrProcess unit, Ir.Values.EvalContext context, SignalScheduler scheduler, Action<int> conditionTaken)
     {
         Unit = unit;
-        Executor = new Executor(scheduler, conditionTaken, Describe(unit));
+        Executor = new Executor(context, scheduler, conditionTaken, Describe(unit));
     }
 
     /// <summary>The unit it runs.</summary>

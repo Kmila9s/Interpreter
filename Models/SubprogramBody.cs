@@ -50,6 +50,12 @@ public sealed class SubprogramBody
     /// <summary>The formals whose range each call gives (their actual's, v3.2.5 D7): the activation applies it to their slots.</summary>
     internal int[] PerCallFormals { get; private set; } = [];
 
+    /// <summary>
+    /// By slot: true when each call gives the slot its range (a formal whose range is the actual's, a local whose range
+    /// reads the parameters), so its shape while a call runs is its cell's (<see cref="Ir.Values.EvalContext.ShapeOf"/>).
+    /// </summary>
+    internal bool[] ShapedPerCall { get; private set; } = [];
+
     private SubprogramBody(FunctionDefinition definition, Variable[] formals, Variable[] locals)
     {
         Definition = definition;
@@ -60,7 +66,7 @@ public sealed class SubprogramBody
     /// <summary>
     /// The body of <paramref name="definition"/>, compiled once (v3.2.5 D7) with its formals as
     /// declared and the objects of <paramref name="outer"/> visible to it: a formal whose range each
-    /// call gives (<see cref="ParameterDefinition.RangePerCall"/>) is read with the range the call's
+    /// call gives (<see cref="ParameterDefinition.RangePerCallIn"/>) is read with the range the call's
     /// activation applies. Its compile errors and its wait rules are the design's errors, as in GHDL,
     /// whether the subprogram is called or not (v3.2.4 E).
     /// </summary>
@@ -69,8 +75,8 @@ public sealed class SubprogramBody
         if (definition.CompiledBody is { } compiled) return compiled;
         var formals = definition.Parameters.Select(p =>
         {
-            var formal = p.CreateVariable();
-            formal.FormalRangePerCall = p.RangePerCall;
+            var formal = p.CreateVariable(Services.PackageRegistry.Instance);
+            formal.FormalRangePerCall = p.RangePerCallIn(Services.PackageRegistry.Instance);
             return formal;
         }).ToArray();
         return Compile(definition, formals, outer, b => definition.CompiledBody = b, () => definition.CompiledBody = null);
@@ -153,6 +159,9 @@ public sealed class SubprogramBody
         // Each slot reads its value in the current activation of this body (v3.2.5 D7).
         for (int i = 0; i < body.SlotArray.Length; i++) (body.SlotArray[i].SlotOwner, body.SlotArray[i].SlotIndex) = (body, i);
         body.PerCallFormals = [.. formals.Select((f, i) => (f, i)).Where(x => x.f.FormalRangePerCall).Select(x => x.i)];
+        body.ShapedPerCall = new bool[body.SlotArray.Length];
+        foreach (int f in body.PerCallFormals) body.ShapedPerCall[f] = true;
+        foreach (var range in body.LocalRanges) body.ShapedPerCall[formals.Length + range.Local] = true;
         return body;
     }
 

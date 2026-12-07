@@ -61,6 +61,8 @@ public class SignalScheduler
     private sealed class SignalDrivers
     {
         public required Variable Signal;
+        /// <summary>The cell that holds the signal's value in the attached run (<see cref="Attach"/>); null for an object outside a run's store.</summary>
+        public StoreCell? Cell;
         public readonly List<Driver> Drivers = [];
         /// <summary>True for a resolved type (std_logic…): looked up once, at the first driver.</summary>
         public bool? Resolved;
@@ -71,6 +73,9 @@ public class SignalScheduler
 
         /// <summary><paramref name="value"/> packed as a value of this signal.</summary>
         public IrValue Pack(object? value) => IrValues.Of(value, Kind, Signal.EnumLiterals);
+
+        /// <summary>The value the signal holds now: its run cell's, or its own.</summary>
+        public IrValue Current => Cell?.Packed ?? Pack(Signal.Value);
 
         /// <summary>
         /// An assigned <paramref name="value"/> packed as a driving value: the whole signal's (an
@@ -203,15 +208,27 @@ public class SignalScheduler
         }
     }
 
+    // The run whose cells the signals' resolved values go to (v3.2.7 C3b); null: the objects' own values (a test's scheduler).
+    private SignalStore? _store;
+
+    /// <summary>Makes this scheduler write the resolved values of the design's signals to <paramref name="store"/>'s cells (a run's).</summary>
+    internal void Attach(SignalStore store)
+    {
+        lock (_lock) _store = store;
+    }
+
     private SignalDrivers SignalOf(Variable target)
     {
         if (!_signals.TryGetValue(target, out var signal))
+        {
             _signals[target] = signal = new SignalDrivers
             {
                 Signal = target,
-                Initial = StoreCell.PackedOf(target),
+                Cell = target.SlotOwner is DesignCells cells ? _store?.CellOf(cells, target.SlotIndex) : null,
                 Kind = Ir.Vhdl.VhdlTypes.KindOf(target),
             };
+            signal.Initial = signal.Current;
+        }
         return signal;
     }
 
@@ -230,14 +247,14 @@ public class SignalScheduler
     /// </summary>
     private static IrValue Write(SignalDrivers signal, IrValue packed)
     {
-        if (StoreCell.Of(signal.Signal) is { } cell)
+        if (signal.Cell is { } cell)
         {
             cell.Write(packed);
             return packed;
         }
         // An object outside a run's store (a test's own scheduler): its setter fits the value to its shape.
         signal.Signal.Value = Operator.Box(packed, null)!;
-        return StoreCell.PackedOf(signal.Signal);
+        return signal.Current;
     }
 
     /// <summary>
@@ -276,7 +293,7 @@ public class SignalScheduler
             if (!resolved && signal.Drivers.Count > 0 && (!partial || signal.Drivers.Exists(d => d.Covers is null)))
                 throw SeveralSources(signal, line);
             driver = new Driver { Owner = owner, Value = signal.Initial };
-            if (partial) driver.Covers = new bool[Width(signal.Signal)];
+            if (partial) driver.Covers = new bool[signal.Current.ToString().Length];
             signal.Drivers.Add(driver);
         }
         if (driver.Covers is { } covers)
@@ -295,8 +312,6 @@ public class SignalScheduler
         }
         return driver;
     }
-
-    private static int Width(Variable v) => v.Value?.ToString()?.Length ?? 0;
 
     /// <summary>
     /// Deletes the transactions <paramref name="t"/> preempts on its driver:
@@ -392,7 +407,7 @@ public class SignalScheduler
                     }
                     if (n > 0) w.RemoveRange(0, n);
                 }
-                var before = StoreCell.PackedOf(signal.Signal);
+                var before = signal.Current;
                 var after = Resolved(signal);
                 if (before != after && before != Write(signal, after))
                 {
@@ -416,7 +431,7 @@ public class SignalScheduler
     {
         var drivers = signal.Drivers;
         if (drivers.Count == 1 && drivers[0].Covers is null) return drivers[0].Value;
-        string current = StoreCell.PackedOf(signal.Signal).ToString();
+        string current = signal.Current.ToString();
         var result = current.ToCharArray();
         var driven = new bool[result.Length];
         foreach (var d in drivers)
@@ -482,32 +497,5 @@ public class SignalScheduler
     public ulong? NextScheduledFs
     {
         get { lock (_lock) return _future.Count > 0 ? _future.Keys.First() : null; }
-    }
-
-    /// <summary>Forgets every driver and pending transaction.</summary>
-    public void Clear()
-    {
-        lock (_lock)
-        {
-            _signals.Clear();
-            _active.Clear();
-            _activeSet.Clear();
-            _future.Clear();
-            _pendingNow = 0;
-        }
-    }
-
-    /// <summary>Drops the transactions due in the next delta.</summary>
-    public void ClearCurrent()
-    {
-        lock (_lock)
-        {
-            foreach (var signal in _active)
-                foreach (var driver in signal.Drivers)
-                    driver.Waveform.RemoveAll(t => t.Now);
-            _active.Clear();
-            _activeSet.Clear();
-            _pendingNow = 0;
-        }
     }
 }

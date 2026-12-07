@@ -43,17 +43,21 @@ public class DeltaCycleEngine : IDisposable
 
     /// <summary>The objects that hold the design's values (its ports and body objects are the run's signals).</summary>
     private SignalStore _store = null!;
-    // The run's evaluation context (store, scheduler, rules): ambient while a synchronous segment runs (D4).
-    private Ir.Values.EvalContext? _context;
+    // The run's evaluation context (its store, rules, simulation state), passed to everything the run evaluates (v3.2.7 C3a).
+    private Ir.Values.EvalContext _context = null!;
+
+    /// <summary>
+    /// What this run owns (v3.2.7 C3a): <c>now</c> and the signal attributes, the messages the design prints
+    /// (<see cref="SimulationContext.Reports"/>) and its <c>std.textio</c> state; given to <see cref="Initialize"/> by
+    /// the runner that listens to its messages, or the engine's own.
+    /// </summary>
+    public SimulationContext Simulation { get; private set; } = new();
 
     /// <summary>
     /// True for a strict run (rule 26): the run stops where GHDL stops (a width mismatch is GHDL's
     /// «bound check failure»); false runs permissively. Set before <see cref="Initialize"/>.
     /// </summary>
     public bool Strict { get; set; }
-
-    // The run's context while the engine executes or writes (a segment without awaits; no-op before Initialize).
-    private Ir.Values.EvalContext.Scope EnterRun() => _context?.Enter() ?? default;
 
     /// <summary>The signals written from outside the design at the current instant (<see cref="Deposit"/>) that changed.</summary>
     private readonly HashSet<IrSignal> _deposited = new();
@@ -429,15 +433,14 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     public void Deposit(IrSignal signal, IrValue value, IrPath? part = null)
     {
-        using var run = EnterRun();
         var old = _store.Read(signal);
-        _store.Write(signal, value, part, _signalScheduler);
+        _store.Write(_context, signal, value, part, _signalScheduler);
         var at = new SimTime(_nowFs, 0);
         var now = _store.Read(signal);
         _signalHistory.RecordChange(signal, at, now);
         if (old == now) return;
         _deposited.Add(signal);
-        SignalAttributeHandler.Instance.OnDeposit(signal, old, at);
+        Simulation.Signals.OnDeposit(signal, old, at);
     }
 
     /// <summary>A clock edge from outside the design: <paramref name="clock"/> goes to the other level.</summary>
@@ -449,19 +452,21 @@ public class DeltaCycleEngine : IDisposable
     }
 
     /// <summary>
-    /// Initializes the engine with a new run of <paramref name="design"/>: its own store, started
-    /// from the declared values under <paramref name="seed"/> (<see cref="RunSeed.Declared"/> when
-    /// null), then its objects (ports and body signals) and its concurrent units, in declaration order.
+    /// Initializes the engine with a new run of <paramref name="design"/> that owns <paramref name="simulation"/> (its
+    /// own when null): its own store, started from the declared values under <paramref name="seed"/>
+    /// (<see cref="RunSeed.Declared"/> when null), then its objects (ports and body signals) and its concurrent units,
+    /// in declaration order.
     /// </summary>
-    public void Initialize(IrDesign design, RunSeed? seed = null)
+    public void Initialize(IrDesign design, RunSeed? seed = null, SimulationContext? simulation = null)
     {
         if (!design.HasBody)
             throw new InvalidOperationException(
                 $"design '{design.Name}' has no architecture: nothing to simulate (add an architecture, or simulate a unit that has one)");
-        _store = InitialValueSeeder.Seed(design, seed ?? RunSeed.Declared);
-        _context = new Ir.Values.EvalContext(_store, Strict);
-        using var run = EnterRun();   // the objects read their cells while the processes are set up
-        SignalAttributeHandler.Instance.Attach(_store);
+        Simulation = simulation ?? new SimulationContext();
+        _context = InitialValueSeeder.Start(design, seed ?? RunSeed.Declared, Simulation, Strict);
+        _store = _context.Store!;
+        Simulation.Signals.Attach(_store);
+        _signalScheduler.Attach(_store);
 
         // F-G-08 (2026-07-15): opt-out of history recording via env var to
         // dodge lock-per-signal-change overhead on large designs. Behavioural
@@ -488,7 +493,7 @@ public class DeltaCycleEngine : IDisposable
         // the events of its sensitivity (all of them at time 0).
         foreach (var unit in design.Processes)
         {
-            var state = new ProcessState(unit, _signalScheduler, _conditionTaken);
+            var state = new ProcessState(unit, _context, _signalScheduler, _conditionTaken);
             if (state.WaitDriven)
             {
                 ScheduleProcessWake(state, atFs: 0);
@@ -599,7 +604,7 @@ public class DeltaCycleEngine : IDisposable
 
         // `'event` is instant-scoped: the instant boundary clears it, so the next
         // instant's events start from a clean slate.
-        SignalAttributeHandler.Instance.ClearEventsAtInstantEnd();
+        Simulation.Signals.ClearEventsAtInstantEnd();
     }
 
     /// <summary>
@@ -609,9 +614,8 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private bool RunInstantStart()
     {
-        using var run = EnterRun();
         _currentDelta = 0;
-        SignalAttributeHandler.Instance.EnterTime(_nowFs);
+        Simulation.Signals.EnterTime(_nowFs);
 
         // Transactions maturing at this time update their signals before any
         // process resumes (LRM §14.7.5.3): a process woken now reads them. The
@@ -680,12 +684,11 @@ public class DeltaCycleEngine : IDisposable
         // every delta so `HadEventThisDelta` reads reflect only this delta's
         // transitions. Instant-scoped `_activeFlags` are untouched — end-of-instant
         // clear stays in `ClearEventsAtInstantEnd`.
-        SignalAttributeHandler.Instance.BeginDelta();
+        Simulation.Signals.BeginDelta();
 
         // A pause (a breakpoint hit in the previous delta's frame, or the user) holds the
         // run here, between deltas: the instant's remaining deltas run after Resume.
         await PauseGateAsync();
-        using var run = EnterRun();
 
         // The sensitivity-driven units an event woke (every one at time 0, and the
         // ones that read 'stable/now on every delta), in declaration order.
@@ -760,7 +763,7 @@ public class DeltaCycleEngine : IDisposable
             oldValues[signal] = oldValuesThisDelta.GetValueOrDefault(cell);
             if (values != null) values[signal] = value;
         }
-        SignalAttributeHandler.Instance.OnDeltaCommit(oldValues, timeMoment);
+        Simulation.Signals.OnDeltaCommit(oldValues, timeMoment);
 
         // The changed signals, the source line of each and their new values (a snapshot
         // the subscriber can safely retain: nothing here is reused).
@@ -967,34 +970,6 @@ public class DeltaCycleEngine : IDisposable
             OnFrameEmitted += OnceHandler;
             Resume();
         }
-    }
-
-    /// <summary>
-    /// Resets the engine for a new simulation.
-    /// </summary>
-    public void Reset()
-    {
-        Stop();
-
-        _cts = new CancellationTokenSource();
-        _pauseCts = new CancellationTokenSource();
-        _nowFs = 0;
-        _currentDelta = 0;
-        _deltaWakes.Clear();
-        _deposited.Clear();
-        _commits = 0;
-        EndRequest = null;
-        _isRunning = true;
-
-        _signalScheduler.Clear();
-        _signalHistory.Clear();
-        _sensitive.Clear();
-        _wakeBySignal.Clear();
-        _pendingProcessWakes.Clear();
-        _conditionBlocked.Clear();
-        SignalAttributeHandler.Instance.Reset();
-
-        _isInitialized = false;
     }
 
     private bool _disposed;

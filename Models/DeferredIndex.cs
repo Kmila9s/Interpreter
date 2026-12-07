@@ -51,16 +51,16 @@ public class DeferredIndex
     /// wrapping the result so it slots into the existing expression-stack
     /// evaluator unchanged.
     /// </summary>
-    public Variable Evaluate()
+    public Variable Evaluate(Ir.Values.EvalContext ctx)
     {
-        var (name, value, type) = Read();
+        var (name, value, type) = Read(ctx);
         return new Variable(name, value, type);
     }
 
     /// <summary>The current value packed, and its form (what <see cref="Evaluate"/> returns, without the object; v3.2.5 C4).</summary>
-    internal Ir.IrValue EvaluateValue(out Ir.Values.OperandForm form)
+    internal Ir.IrValue EvaluateValue(Ir.Values.EvalContext ctx, out Ir.Values.OperandForm form)
     {
-        var (name, value, type) = Read();
+        var (name, value, type) = Read(ctx);
         return Ir.Values.ValueSetter.Packed(name, value, type, _arith, out form);
     }
 
@@ -71,30 +71,41 @@ public class DeferredIndex
     internal static Signedness ArithmeticOf(Variable source) => Services.PackageRegistry.Instance.ArithmeticFor(source.Name);
     private string? _name;
 
-    /// <summary>The characters of this element or slice in <paramref name="vec"/>, a value of <see cref="Source"/> (now, or its <c>'last_value</c>).</summary>
-    internal string Of(string vec)
+    /// <summary>
+    /// The characters of this element or slice in <paramref name="vec"/>, a value of <see cref="Source"/> (now, or its
+    /// <c>'last_value</c>), with the range <see cref="Source"/> has in <paramref name="ctx"/>.
+    /// </summary>
+    internal string Of(Ir.Values.EvalContext ctx, string vec) => Of(ctx.ShapeOf(Source), vec);
+
+    private string Of(Variable shape, string vec)
     {
-        int width = IsSlice ? VectorIndexing.RangeWidth(Source, High, Low) : (Source.ElementSize > 1 ? Source.ElementSize : 1);
+        int width = IsSlice ? VectorIndexing.RangeWidth(shape, High, Low) : (shape.ElementSize > 1 ? shape.ElementSize : 1);
         var span = vec.Length == 0 ? null
-            : IsSlice ? VectorIndexing.Range(Source, High, Low, vec.Length)
-            : VectorIndexing.Element(Source, High, vec.Length);
+            : IsSlice ? VectorIndexing.Range(shape, High, Low, vec.Length)
+            : VectorIndexing.Element(shape, High, vec.Length);
         return span is { } s ? vec.Substring(s.Start, s.Width) : new string('U', width);
     }
 
-    /// <summary>The type of the part: what <see cref="Evaluate"/> reads it as.</summary>
-    internal Constants.DATATYPES Type => Read().Type;
-
     // The element or slice read now: its name, text and type.
-    private (string Name, object Value, Constants.DATATYPES Type) Read()
+    private (string Name, object Value, Constants.DATATYPES Type) Read(Ir.Values.EvalContext ctx)
     {
-        bool element = Source.ElementSize > 1;
-        string value = Of(Source.Value?.ToString() ?? "");
+        var shape = ctx.ShapeOf(Source);
+        string value = Of(shape, ctx.Read(Source)?.ToString() ?? "");
         _name ??= VectorIndexing.PartName(Source.Name, High, IsSlice ? Low : null);
         // An integer, enumeration or real element is decoded (G129).
-        if (!IsSlice && FieldCodec.ElementSlot(Source) is { } slot)
+        if (!IsSlice && FieldCodec.ElementSlot(shape) is { } slot)
             return (_name, FieldCodec.DecodeValue(slot, value), Constants.DATATYPES.INTEGER);
-        return (_name, value, Source.Type == Constants.DATATYPES.STRING
-            ? (IsSlice ? Constants.DATATYPES.STRING : Constants.DATATYPES.CHARACTER)
-            : IsSlice || element ? Constants.DATATYPES.STD_LOGIC_VECTOR : Constants.DATATYPES.STD_LOGIC);
+        return (_name, value, TypeIn(shape));
     }
+
+    /// <summary>The type of the part as <see cref="Source"/> is declared (its shape before any call gives it another).</summary>
+    internal Constants.DATATYPES DeclaredType =>
+        !IsSlice && FieldCodec.ElementSlot(Source) is not null ? Constants.DATATYPES.INTEGER : TypeIn(Source);
+
+    // The type of the part of an object of shape `shape` that is not a decoded element: a string's slice or character,
+    // else a vector (a slice, or an element of an array of vectors) or one bit.
+    private Constants.DATATYPES TypeIn(Variable shape) =>
+        Source.Type == Constants.DATATYPES.STRING
+            ? (IsSlice ? Constants.DATATYPES.STRING : Constants.DATATYPES.CHARACTER)
+            : IsSlice || shape.ElementSize > 1 ? Constants.DATATYPES.STD_LOGIC_VECTOR : Constants.DATATYPES.STD_LOGIC;
 }

@@ -45,17 +45,17 @@ public sealed partial class TimeExpr
     public static bool TryEvaluateFs(string text, HashSet<Variable>? scope, out long fs)
     {
         fs = 0;
-        return Compile(text, scope) is { } expr && expr.TryEvaluateFs(out fs);
+        return Compile(text, scope) is { } expr && expr.TryEvaluateFs(Ir.Values.EvalContext.Elaboration(Services.DesignContext.Current), out fs);
     }
 
-    /// <summary>The value in femtoseconds.</summary>
+    /// <summary>The value in femtoseconds, in <paramref name="ctx"/>.</summary>
     /// <returns>False when the expression is not a time (no unit) or cannot be evaluated now.</returns>
-    public bool TryEvaluateFs(out long fs)
+    public bool TryEvaluateFs(Ir.Values.EvalContext ctx, out long fs)
     {
         fs = 0;
         Ir.IrValue value;
         Ir.Values.OperandForm form;
-        try { value = _expr.EvaluateArgument(out form); }
+        try { value = _expr.EvaluateArgument(ctx, out form); }
         // Cannot be evaluated now (e.g. an object without a value yet): false is the contract; the callers raise the error with the delay text and line.
         catch (SimulationRuntimeException) { return false; }
         if (!PhysicalTime.IsTimeMark(form.TypeMark)) return false;

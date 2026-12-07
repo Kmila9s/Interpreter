@@ -25,10 +25,6 @@ internal enum RunOutcome
 /// </summary>
 internal sealed class Executor
 {
-    // Subprogram calls nested on this thread (the executor never yields while running):
-    // one depth for procedures (frames) and functions (nested runs) alike.
-    [ThreadStatic] private static int t_depth;
-
     // Its frames: where it is, kept while a process waits.
     private readonly Stack<Frame> _frames = new();
     private readonly Action<int>? _conditionTaken;
@@ -42,15 +38,20 @@ internal sealed class Executor
     private readonly string? _owner;
 
     /// <summary>Creates an executor with an empty frame stack.</summary>
+    /// <param name="context">The run it executes in (its values, rules and call chain).</param>
     /// <param name="scheduler">Where signal assignments go; null in a function body (every write immediate).</param>
     /// <param name="conditionTaken">Told the source line of each <c>if</c>/<c>case</c> branch taken (breakpoints).</param>
     /// <param name="owner">The process it runs, as the user knows it; null in a function body.</param>
-    public Executor(SignalScheduler? scheduler, Action<int>? conditionTaken, string? owner = null)
+    public Executor(Ir.Values.EvalContext context, SignalScheduler? scheduler, Action<int>? conditionTaken, string? owner = null)
     {
+        Context = context;
         Scheduler = scheduler;
         _conditionTaken = conditionTaken;
         _owner = owner;
     }
+
+    /// <summary>The run this executor executes in: what its statements evaluate with.</summary>
+    public Ir.Values.EvalContext Context { get; }
 
     /// <summary>Where signal assignments go; null in a function body.</summary>
     public SignalScheduler? Scheduler { get; }
@@ -89,11 +90,11 @@ internal sealed class Executor
     /// <summary>Enters <paramref name="activation"/> and runs its body next (a procedure call).</summary>
     public void PushCall(Activation activation, int line)
     {
-        if (t_depth >= Activation.MaxDepth)
+        if (Context.Depth >= Activation.MaxDepth)
             throw new SimulationRuntimeException(
                 $"subprogram calls nested deeper than {Activation.MaxDepth} (\"{activation.Body.Definition.Name}\")", line);
-        t_depth++;
-        activation.Enter();
+        Context.Depth++;
+        activation.Enter(Context);
         var call = new CallFrame { Body = activation.Body.Statements, Activation = activation, Line = line };
         _frames.Push(call);
         if (_callSite is null && activation.Body.Definition.SourceFile is not null) SetCallSite(call);
@@ -124,7 +125,7 @@ internal sealed class Executor
         if (!anyCall) return;
         var frames = _frames.ToArray(); // top first
         for (int i = frames.Length - 1; i >= 0; i--)
-            if (frames[i] is CallFrame call) call.Activation.Reinstate();
+            if (frames[i] is CallFrame call) call.Activation.Reinstate(Context);
     }
 
     /// <summary>
@@ -133,22 +134,22 @@ internal sealed class Executor
     /// </summary>
     public RunOutcome Run()
     {
-        int saved = t_depth;
-        var current = Activation.Current;   // the activations this run enters are this process's; the caller's come back after
+        int saved = Context.Depth;
+        var current = Context.Activation;   // the activations this run enters are this process's; the caller's come back after
         foreach (var frame in _frames)
         {
-            if (frame is CallFrame) t_depth++;
+            if (frame is CallFrame) Context.Depth++;
             else if (frame is LoopFrame loop) loop.Spins = 0; // it suspended: not a runaway
         }
-        if (t_depth > saved) Reinstate();
+        if (Context.Depth > saved) Reinstate();
         if (Scheduler is not null) Scheduler.CallSiteLine = _callSite?.Line; // a resume inside such a call
         try { return Loop(); }
         catch (FunctionEndedRun e) { Unwind(); Ended = e.End; return RunOutcome.Ended; }
         catch { Unwind(); throw; }
         finally
         {
-            t_depth = saved;
-            Activation.Current = current;
+            Context.Depth = saved;
+            Context.Activation = current;
             if (Scheduler is not null) Scheduler.CallSiteLine = null; // the next process reports its own lines
         }
     }
@@ -158,10 +159,10 @@ internal sealed class Executor
     /// holds now, with the suspended calls' cells in place. A function in it that ends the
     /// simulation leaves <see cref="Ended"/> set and answers false.
     /// </summary>
-    public bool ConditionHolds(WaitForStatement wait) => InWait(wait.EvaluateCondition, false);
+    public bool ConditionHolds(WaitForStatement wait) => InWait(() => wait.EvaluateCondition(Context), false);
 
     /// <summary>The current values of the signal <paramref name="parts"/> a wait or a sensitivity list names (C5/C6).</summary>
-    public Ir.IrValue[] PartValues(IReadOnlyList<SensitivityPart> parts) => InWait(() => parts.Select(p => p.Value.EvaluateArgument(out _)).ToArray(), []);
+    public Ir.IrValue[] PartValues(IReadOnlyList<SensitivityPart> parts) => InWait(() => parts.Select(p => p.Value.EvaluateArgument(Context, out _)).ToArray(), []);
 
     /// <summary>
     /// True when one of <paramref name="parts"/> differs from <paramref name="values"/> (an event on it,
@@ -172,7 +173,7 @@ internal sealed class Executor
         bool changed = false;
         for (int i = 0; i < values.Length; i++)
         {
-            var now = parts[i].Value.EvaluateArgument(out _);
+            var now = parts[i].Value.EvaluateArgument(Context, out _);
             if (now == values[i]) continue;
             values[i] = now;
             changed = true;
@@ -183,7 +184,7 @@ internal sealed class Executor
     /// <summary>Reads <paramref name="read"/> where the process waits (<paramref name="ended"/> when a function in it ended the run).</summary>
     private T InWait<T>(Func<T> read, T ended)
     {
-        var current = Activation.Current;
+        var current = Context.Activation;
         try
         {
             Reinstate(); // a wait inside a procedure reads its formals: its calls' cells first
@@ -192,7 +193,7 @@ internal sealed class Executor
         catch (FunctionEndedRun e) { Ended = e.End; return ended; }
         catch (SimulationRuntimeException e) when (!e.Located) { throw Locate(e); } // the wait may be in a body of another file
         catch (Exception e) when (IsKmilaFailure(e)) { throw Internal(e); }
-        finally { Activation.Current = current; }
+        finally { Context.Activation = current; }
     }
 
     /// <summary>
@@ -200,11 +201,11 @@ internal sealed class Executor
     /// stack, and returns the value (null when the body ends without one). A <c>wait</c> in it
     /// (or in a procedure it calls) is an error, as in VHDL.
     /// </summary>
-    public static object? RunFunction(Activation activation, int line)
+    public static object? RunFunction(Ir.Values.EvalContext ctx, Activation activation, int line)
     {
-        var x = new Executor(scheduler: null, conditionTaken: null);
-        int saved = t_depth;
-        var current = Activation.Current;
+        var x = new Executor(ctx, scheduler: null, conditionTaken: null);
+        int saved = ctx.Depth;
+        var current = ctx.Activation;
         try
         {
             x.PushCall(activation, line);
@@ -217,7 +218,7 @@ internal sealed class Executor
             return x._returned;
         }
         catch { x.Unwind(); throw; }
-        finally { t_depth = saved; Activation.Current = current; }
+        finally { ctx.Depth = saved; ctx.Activation = current; }
     }
 
     /// <summary>
@@ -292,7 +293,7 @@ internal sealed class Executor
             var frame = _frames.Peek();
             if (frame.Pc >= frame.Body.Count)
             {
-                if (!frame.Again()) Pop();
+                if (!frame.Again(Context)) Pop();
                 continue;
             }
             var flow = frame.Body[frame.Pc++].Execute(this);
@@ -300,7 +301,7 @@ internal sealed class Executor
             {
                 case FlowKind.Suspend:
                     SuspendedOn = flow.Wait;
-                    SuspendedDelayFs = flow.Wait!.IsTimed ? flow.Wait.CurrentDelayFs() : 0;
+                    SuspendedDelayFs = flow.Wait!.IsTimed ? flow.Wait.CurrentDelayFs(Context) : 0;
                     return RunOutcome.Suspended;
                 case FlowKind.End:
                     Ended = (SimulationEnd)flow.Value!;
@@ -347,9 +348,9 @@ internal sealed class Executor
         var frame = _frames.Pop();
         if (frame is CallFrame call)
         {
-            t_depth--;
+            Context.Depth--;
             if (ReferenceEquals(call, _callSite)) SetCallSite(null);
-            call.Activation.Leave(call.Line); // back to the caller's cells, copy-out
+            call.Activation.Leave(Context, call.Line); // back to the caller's cells, copy-out
         }
         return frame;
     }
@@ -359,7 +360,7 @@ internal sealed class Executor
     {
         while (_frames.Count > 0)
             if (_frames.Pop() is CallFrame call)
-                call.Activation.Unbind();
+                call.Activation.Unbind(Context);
         SetCallSite(null);
     }
 }

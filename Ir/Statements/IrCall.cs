@@ -63,7 +63,7 @@ public sealed class IrCall(ProcedureCallStatement call) : IrStatement
     internal override Flow Execute(Executor x)
     {
         // A procedure without a body (known only by its signature) does nothing.
-        if (Call.Activate() is { } activation) x.PushCall(activation, Call.SourceLine);
+        if (Call.Activate(x.Context) is { } activation) x.PushCall(activation, Call.SourceLine);
         return Flow.Next;
     }
 }

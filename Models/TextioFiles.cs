@@ -6,12 +6,14 @@ namespace Interpreter.Models;
 /// <summary>
 /// The files of <c>std.textio</c> a design uses (C8–C10): declared open
 /// (<c>file f : text open read_mode is "data.txt";</c>) or opened with <c>file_open</c>, for
-/// reading, writing or appending. Read files are found relative to <see cref="BaseDirectory"/>
-/// (the project folder, where GHDL's working directory would be: the load's, v3.2.7 C1); a file the run wrote is read
-/// from where it was written. Written files go to <see cref="OutputDirectory"/>, never inside the
-/// project (rule 4), and the run says where. Every run starts from the declared opens
+/// reading, writing or appending. Read files are found relative to the load's
+/// <see cref="Services.DesignContext.TextioDirectory"/> (the project folder, where GHDL's working directory would be,
+/// v3.2.7 C1); a file the run wrote is read from where it was written. Written files go to <see cref="OutputDirectory"/>,
+/// never inside the project (rule 4), and the run says where. Every run starts from the declared opens
 /// (<see cref="StartRun"/>): readers at their first line, written files empty. What is open and written
-/// belongs to the run (<see cref="Services.SimulationContext"/>, v3.2.7 C2); the declared opens to the design.
+/// belongs to the run (<see cref="Services.SimulationContext"/>, v3.2.7 C2), reached through the evaluation's context
+/// (v3.2.7 C3a); the declared opens to the design, whose readers are open during its load too
+/// (<see cref="Services.DesignContext.Elaboration"/>: an initializer may read a file).
 /// </summary>
 public static class TextioFiles
 {
@@ -30,55 +32,55 @@ public static class TextioFiles
     // The open each file object was declared with (the design's, its load's context); what is open now and what was
     // written (the run's).
     internal sealed record DeclaredOpen(string Path, Mode Mode);
-    private static ConditionalWeakTable<Variable, DeclaredOpen> Declared => Services.DesignContext.Current.TextioDeclared;
-    private static ConditionalWeakTable<Variable, OpenFile> Files => Services.SimulationContext.Current.OpenFiles;
-    private static Dictionary<string, string> Written => Services.SimulationContext.Current.WrittenFiles;
-
-    /// <summary>The folder relative file names are opened from: the load's (<see cref="Services.DesignContext.TextioDirectory"/>); the current directory when unset.</summary>
-    public static string? BaseDirectory => Services.DesignContext.Current.TextioDirectory;
 
     /// <summary>The folder written files go to (rule 4: never the project): a temporary folder.</summary>
     public static string OutputDirectory { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kmila-textio");
 
-    /// <summary>Declares <paramref name="file"/> opened for reading on <paramref name="path"/>.</summary>
-    public static void OpenRead(Variable file, string path) => Declare(file, path, Mode.Read);
-
-    /// <summary>Declares <paramref name="file"/> opened on <paramref name="path"/> in <paramref name="mode"/> (its open at the start of every run).</summary>
-    public static void Declare(Variable file, string path, Mode mode)
+    /// <summary>
+    /// Declares <paramref name="file"/> of <paramref name="design"/> opened on <paramref name="path"/> in
+    /// <paramref name="mode"/> (its open at the start of every run).
+    /// </summary>
+    internal static void Declare(Services.DesignContext design, Variable file, string path, Mode mode)
     {
-        Declared.AddOrUpdate(file, new DeclaredOpen(path, mode));
-        // A reader is ready now; a written file is created when a run starts (StartRun), never while reading the design.
-        if (mode == Mode.Read) Open(file, path, mode, 0);
+        design.TextioDeclared.AddOrUpdate(file, new DeclaredOpen(path, mode));
+        // A reader is ready during the load too; a written file is created when a run starts (StartRun), never while
+        // reading the design.
+        if (mode == Mode.Read) Open(design.Elaboration, file, path, mode, 0);
     }
 
-    /// <summary>Before a run: every declared file open again as declared (readers at their first line, written files empty).</summary>
-    public static void StartRun()
+    /// <summary>Before a run: every file <paramref name="ctx"/>'s design declares open again as declared (readers at their first line, written files empty).</summary>
+    internal static void StartRun(Ir.Values.EvalContext ctx)
     {
-        Files.Clear();
-        Written.Clear();
-        foreach (var (file, open) in Declared) Open(file, open.Path, open.Mode, 0);
+        var run = ctx.Simulation;
+        run.OpenFiles.Clear();
+        run.WrittenFiles.Clear();
+        foreach (var (file, open) in ctx.Design.TextioDeclared) Open(run, file, open.Path, open.Mode, 0);
     }
 
     /// <summary><c>file_open(f, name, mode)</c>: opens <paramref name="file"/>; an already open file is an error (LRM 5.5.2).</summary>
-    public static void Open(Variable file, string path, Mode mode, int line)
+    internal static void Open(Ir.Values.EvalContext ctx, Variable file, string path, Mode mode, int line) =>
+        Open(ctx.Simulation, file, path, mode, line);
+
+    private static void Open(Services.SimulationContext run, Variable file, string path, Mode mode, int line)
     {
-        if (line > 0 && Files.TryGetValue(file, out var open))
+        if (line > 0 && run.OpenFiles.TryGetValue(file, out var open))
             throw new SimulationRuntimeException($"file_open: file \"{file.Name}\" is already open (on \"{open.Path}\"); close it first with file_close", line);
         var f = new OpenFile { Path = path, Mode = mode };
         if (mode != Mode.Read)
         {
+            var written = run.WrittenFiles;
             f.WrittenTo = WritePath(path);
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(f.WrittenTo)!);
-            if (mode == Mode.Write || !Written.ContainsKey(path)) File.WriteAllText(f.WrittenTo, string.Empty);
-            if (!Written.ContainsKey(path))
-                Services.ReportBus.Instance.Emit($"kmila: file \"{path}\" of \"{file.Name}\" is written to {f.WrittenTo} (outside the project)", severity: null, line);
-            Written[path] = f.WrittenTo;
+            if (mode == Mode.Write || !written.ContainsKey(path)) File.WriteAllText(f.WrittenTo, string.Empty);
+            if (!written.ContainsKey(path))
+                run.Reports.Emit($"kmila: file \"{path}\" of \"{file.Name}\" is written to {f.WrittenTo} (outside the project)", severity: null, line);
+            written[path] = f.WrittenTo;
         }
-        Files.AddOrUpdate(file, f);
+        run.OpenFiles.AddOrUpdate(file, f);
     }
 
     /// <summary><c>file_close(f)</c>: closing a file that is not open does nothing (LRM 5.5.2).</summary>
-    public static void Close(Variable file) => Files.Remove(file);
+    internal static void Close(Ir.Values.EvalContext ctx, Variable file) => ctx.Simulation.OpenFiles.Remove(file);
 
     // Where a written file goes: its name under OutputDirectory (a rooted name or one that climbs out keeps only its file name).
     private static string WritePath(string path)
@@ -88,18 +90,18 @@ public static class TextioFiles
         return full.StartsWith(root, StringComparison.Ordinal) ? full : System.IO.Path.Combine(root, System.IO.Path.GetFileName(path));
     }
 
-    private static OpenFile Opened(Variable file, int line, Mode want)
+    private static OpenFile Opened(Ir.Values.EvalContext ctx, Variable file, int line, Mode want)
     {
-        if (!Files.TryGetValue(file, out var f))
+        if (!ctx.Simulation.OpenFiles.TryGetValue(file, out var f))
             throw new SimulationRuntimeException($"file \"{file.Name}\" is not open", line);
         if ((want == Mode.Read) != (f.Mode == Mode.Read))
             throw new SimulationRuntimeException(
                 $"file \"{file.Name}\" is open for {(f.Mode == Mode.Read ? "reading" : "writing")} (\"{f.Path}\"); it cannot be {(want == Mode.Read ? "read" : "written")}", line);
         if (want == Mode.Read && f.Lines is null)
         {
-            string full = Written.TryGetValue(f.Path, out var written) ? written
+            string full = ctx.Simulation.WrittenFiles.TryGetValue(f.Path, out var written) ? written
                 : System.IO.Path.IsPathRooted(f.Path) ? f.Path
-                : System.IO.Path.Combine(BaseDirectory ?? Directory.GetCurrentDirectory(), f.Path);
+                : System.IO.Path.Combine(ctx.Design.TextioDirectory ?? Directory.GetCurrentDirectory(), f.Path);
             if (!File.Exists(full)) throw new SimulationRuntimeException($"cannot open file \"{f.Path}\" (looked for {full})", line);
             f.Lines = File.ReadAllLines(full);
         }
@@ -107,16 +109,16 @@ public static class TextioFiles
     }
 
     /// <summary><c>writeline(f, l)</c> on a file the design opened for writing or appending.</summary>
-    public static void WriteLine(Variable file, string text, int line) =>
-        File.AppendAllText(Opened(file, line, Mode.Write).WrittenTo!, text + "\n");
+    internal static void WriteLine(Ir.Values.EvalContext ctx, Variable file, string text, int line) =>
+        File.AppendAllText(Opened(ctx, file, line, Mode.Write).WrittenTo!, text + "\n");
 
     /// <summary><c>endfile(f)</c>.</summary>
-    public static bool EndOfFile(Variable file) => Opened(file, 0, Mode.Read) is var f && f.Next >= f.Lines!.Length;
+    internal static bool EndOfFile(Ir.Values.EvalContext ctx, Variable file) => Opened(ctx, file, 0, Mode.Read) is var f && f.Next >= f.Lines!.Length;
 
     /// <summary><c>readline(f, l)</c>: the next line's text.</summary>
-    public static string ReadLine(Variable file, int line)
+    internal static string ReadLine(Ir.Values.EvalContext ctx, Variable file, int line)
     {
-        var f = Opened(file, line, Mode.Read);
+        var f = Opened(ctx, file, line, Mode.Read);
         if (f.Next >= f.Lines!.Length) throw new SimulationRuntimeException("file \"" + file.Name + "\": end of file reached", line);
         return f.Lines[f.Next++];
     }

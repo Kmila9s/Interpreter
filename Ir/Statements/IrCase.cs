@@ -79,30 +79,30 @@ public sealed class IrCase : IrStatement
     private bool? _static;
 
     // The branch the selector picks now (-1: none, or no selector).
-    private int Picked()
+    private int Picked(Values.EvalContext ctx)
     {
         // A choice naming an object that changes, or a slice of the selector: matched every time, as text.
         _static ??= Selection.Branches.All(b => b.Compiled.All(c => c.IsStatic)) && !Selection.HasSelectorSlice;
-        if (_static != true || !TrySelectorValue(out var selector))
-            return Selection.SelectorValue() is { } text ? Selection.SelectBranch(text) : -1;
+        if (_static != true || !TrySelectorValue(ctx, out var selector))
+            return Selection.SelectorValue(ctx) is { } text ? Selection.SelectBranch(ctx, text) : -1;
         if (_memo is { } memo && memo.Selector == selector) return memo.Picked;
         // The selector's text, from the value just read (an expression is evaluated once).
-        int picked = Selection.SelectBranch(CaseChoice.Clean(selector.ToString()));
+        int picked = Selection.SelectBranch(ctx, CaseChoice.Clean(selector.ToString()));
         _memo = new Memo(selector, picked);
         return picked;
     }
 
     // The selector's value now, packed: its expression's, or its object's.
-    private bool TrySelectorValue(out IrValue value)
+    private bool TrySelectorValue(Values.EvalContext ctx, out IrValue value)
     {
         if (Selection.HasExpressionSelector && Selection.CompiledSelectorExpression is { } expression)
         {
-            value = expression.EvaluateArgument(out _);
+            value = expression.EvaluateArgument(ctx, out _);
             return true;
         }
         if (Selection.Selector is { } selector)
         {
-            value = StoreCell.PackedOf(selector);
+            value = ctx.ReadPacked(selector);
             return true;
         }
         value = default;
@@ -115,7 +115,7 @@ public sealed class IrCase : IrStatement
 
     internal override Flow Execute(Executor x)
     {
-        int picked = Picked();
+        int picked = Picked(x.Context);
         if (picked < 0) return Flow.Next;
         x.ConditionTaken(Selection.Branches[picked].ConditionLine);
         x.PushBlock(BranchBodies[picked]);

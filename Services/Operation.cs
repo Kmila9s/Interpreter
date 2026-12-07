@@ -31,7 +31,7 @@ public enum SignalAttributeType
 /// Text without an assignment operator compiles as a plain expression whose result goes to a
 /// scratch <see cref="Result"/>; conditions use <see cref="IrExpr"/> directly.
 /// </summary>
-public class Operation : IOperation, IAssignment {
+public class Operation : IAssignment {
     /// <summary>
     /// Gets the result of the operation.
     /// </summary>
@@ -106,19 +106,19 @@ public class Operation : IOperation, IAssignment {
     /// The waveform to schedule, given the first element's value
     /// <paramref name="first"/>: every element with its delay evaluated now.
     /// </summary>
-    public IReadOnlyList<WaveformElement> WaveformValues(object first)
+    internal IReadOnlyList<WaveformElement> WaveformValues(Ir.Values.EvalContext ctx, object first)
     {
         if (Waveform is not { } w) return [new WaveformElement(first, 0)];
         if (w.IsPlain) return [new WaveformElement(first, 0)];
         var result = new WaveformElement[w.Elements.Count];
-        result[0] = new(first, w.ElementDelayFs(0, SourceLine));
+        result[0] = new(first, w.ElementDelayFs(ctx, 0, SourceLine));
         for (int i = 1; i < result.Length; i++)
-            result[i] = new(_laterElements![i - 1].Evaluate(), w.ElementDelayFs(i, SourceLine));
+            result[i] = new(_laterElements![i - 1].Evaluate(ctx), w.ElementDelayFs(ctx, i, SourceLine));
         return result;
     }
 
-    /// <summary>The pulse-rejection limit in fs (negative = the first delay).</summary>
-    public long RejectFs => Waveform?.RejectFs(SourceLine) ?? -1;
+    /// <summary>The pulse-rejection limit in fs now (negative = the first delay).</summary>
+    internal long RejectFs(Ir.Values.EvalContext ctx) => Waveform?.RejectFs(ctx, SourceLine) ?? -1;
 
     /// <summary>
     /// True for variable assignments (<c>:=</c>) inside a process body.
@@ -211,11 +211,7 @@ public class Operation : IOperation, IAssignment {
     /// against its operands' current values and returns the result without
     /// writing anything. Shared by <see cref="Execute"/> and <see cref="Assign"/>.
     /// </summary>
-    public object Evaluate() => Expr.Evaluate(Result?.Name);
-
-    /// <summary><see cref="Evaluate"/> with the result's type, width and type mark.</summary>
-    public Variable EvaluateResult() => Expr.EvaluateResult(Result?.Name);
-
+    internal object Evaluate(Ir.Values.EvalContext ctx) => Expr.Evaluate(ctx, Result?.Name);
 
 
     /// <summary>The target must be writable: VHDL forbids assigning an input port.</summary>
@@ -229,31 +225,16 @@ public class Operation : IOperation, IAssignment {
     /// Evaluates and writes the result immediately (function bodies and condition
     /// evaluation). A part target writes only its part.
     /// </summary>
-    public object Execute()
+    internal object Execute(Ir.Values.EvalContext ctx)
     {
         EnsureWritable();
-        var value = Evaluate();
-        if (AggregateTarget is { } aggregate) aggregate.Assign(null, value, SourceLine, immediate: true);
-        else if (Target is { IsPartial: true } part) part.Assign(null, value, SourceLine, immediate: true);
-        else Result.Value = value;
+        var value = Evaluate(ctx);
+        if (AggregateTarget is { } aggregate) aggregate.Assign(ctx, null, value, SourceLine, immediate: true);
+        else if (Target is { IsPartial: true } part) part.Assign(ctx, null, value, SourceLine, immediate: true);
+        else ctx.Write(Result, value);
         return Result;
     }
 
-    /// <summary>
-    /// Executes the operation.
-    /// </summary>
-    /// <param name="Items">The items of the operation.</param>
-    /// <param name="CurrentIndex">The current index of the operation.</param>
-    /// <returns>The result of the operation.</returns>
-    public object Execute(object[] Items, int CurrentIndex = 0) => throw new NotImplementedException();
-
-    /// <summary>
-    /// Executes the operation.
-    /// </summary>
-    /// <param name="leftSideOperator">The left side operator of the operation.</param>
-    /// <param name="rightSideOperator">The right side operator of the operation.</param>
-    /// <returns>The result of the operation.</returns>
-    public object Execute(Variable leftSideOperator, Variable rightSideOperator) => throw new NotImplementedException();
     
 
     /// <summary>The target as written (the text before the assignment operator).</summary>

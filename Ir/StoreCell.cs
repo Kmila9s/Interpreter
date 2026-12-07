@@ -10,7 +10,7 @@ namespace Interpreter.Ir;
 /// the other form on demand, once per write. The object form goes when every reader takes packed
 /// values (residue of D9).
 /// </summary>
-internal sealed class StoreCell(object value, IrTypeKind kind, IReadOnlyList<string>? enumLiterals) : IValueCell
+internal sealed class StoreCell(object value, IrTypeKind kind, IReadOnlyList<string>? enumLiterals)
 {
     private object? _value = value;
     private IrValue _packed;
@@ -43,24 +43,5 @@ internal sealed class StoreCell(object value, IrTypeKind kind, IReadOnlyList<str
         _packed = packed;
         _packedValid = true;
         _value = null;
-    }
-
-    /// <summary>
-    /// The run's store cell that holds <paramref name="v"/>'s value now — following a signal formal to its
-    /// actual —, resolved once; null when the value is not in a store (a subprogram's own cell, or none).
-    /// </summary>
-    public static StoreCell? Of(Variable v)
-    {
-        var cell = v.ValueCell;
-        while (cell is Variable alias) cell = alias.ValueCell;
-        return cell as StoreCell;
-    }
-
-    /// <summary>The packed value of <paramref name="v"/>: its run cell's, or its value read with its type.</summary>
-    public static IrValue PackedOf(Variable v)
-    {
-        if (Of(v) is { } cell) return cell.Packed;
-        var held = v.Cell;
-        return IrValues.Of(held.Value, Vhdl.VhdlTypes.KindOf(held), held.EnumLiterals);
     }
 }

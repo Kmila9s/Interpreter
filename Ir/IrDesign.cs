@@ -51,6 +51,12 @@ public sealed class IrDesign
     /// <summary>The parsed object behind each of its signals, numbered: each run's <see cref="SignalStore"/> holds their values by that number.</summary>
     internal DesignCells Cells { get; init; } = null!;
 
+    /// <summary>
+    /// The <c>for</c> parameters of the processes (v3.2.7 C3b): objects of the run like the process variables (each run
+    /// holds their values), not described as the process's objects.
+    /// </summary>
+    internal IReadOnlyList<IrSignal> LoopParameters { get; init; } = [];
+
     /// <summary>Where the design's objects resolve when its statements are described (v3.2.4 D).</summary>
     internal IrScope Scope { get; init; } = new();
 

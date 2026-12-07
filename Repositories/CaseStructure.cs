@@ -130,10 +130,10 @@ public class CaseStructure : ISControl
     /// <c>with &lt;expr&gt; select</c>. Returns an empty string when there is no
     /// expression to evaluate.
     /// </summary>
-    public string EvaluateSelectorExpression()
+    internal string EvaluateSelectorExpression(Ir.Values.EvalContext ctx)
     {
         if (_selectorExpression is null) return string.Empty;
-        string value = _selectorExpression.Evaluate()?.ToString() ?? "";
+        string value = _selectorExpression.Evaluate(ctx)?.ToString() ?? "";
         return value.Replace("\"", "").Replace("'", "").Trim();
     }
 
@@ -192,14 +192,14 @@ public class CaseStructure : ISControl
     /// The selector's value now, without quotes: an expression selector evaluated, a sliced
     /// selector's slice (range-aware); null when the case has no selector it can read.
     /// </summary>
-    public string? SelectorValue()
+    internal string? SelectorValue(Ir.Values.EvalContext ctx)
     {
-        if (HasExpressionSelector) return EvaluateSelectorExpression();
+        if (HasExpressionSelector) return EvaluateSelectorExpression(ctx);
         if (_selector is null) return null;
-        string value = CaseChoice.Clean(_selector.Value?.ToString() ?? "");
+        string value = CaseChoice.Clean(ctx.Read(_selector)?.ToString() ?? "");
         if (HasSelectorSlice && value.Length > 0)
         {
-            var (startPos, width) = _selector.SliceToSpan(_selectorSliceHigh, _selectorSliceLow, value.Length);
+            var (startPos, width) = ctx.ShapeOf(_selector).SliceToSpan(_selectorSliceHigh, _selectorSliceLow, value.Length);
             if (startPos >= 0 && width > 0 && startPos + width <= value.Length) value = value.Substring(startPos, width);
         }
         return value;
@@ -210,9 +210,9 @@ public class CaseStructure : ISControl
     /// (compiled once, G106/G107), else <c>others</c>; -1 when none. The single matcher of
     /// every case path (process, resumable after <c>wait</c>, subprogram body).
     /// </summary>
-    public int SelectBranch(string selectorValue)
+    internal int SelectBranch(Ir.Values.EvalContext ctx, string selectorValue)
     {
-        return CompiledChoice.Select(Branches, b => b.IsOthers, b => b.Compiled, selectorValue, IsMatching, numeric: HasExpressionSelector);
+        return CompiledChoice.Select(ctx, Branches, b => b.IsOthers, b => b.Compiled, selectorValue, IsMatching, numeric: HasExpressionSelector);
     }
 
     /// <summary>

@@ -214,8 +214,8 @@ public partial class Operator {
     };
 
     /// <summary>Publishes a numeric_std assertion warning (<c>NUMERIC_STD.&lt;what&gt;</c>), as GHDL prints it.</summary>
-    internal static void NumericStdWarning(string what) =>
-        ReportBus.Instance.Emit($"NUMERIC_STD.{what}", "assertion warning", file: "numeric_std-body.vhdl");
+    internal static void NumericStdWarning(Ir.Values.EvalContext ctx, string what) =>
+        ctx.Simulation.Reports.Emit($"NUMERIC_STD.{what}", "assertion warning", file: "numeric_std-body.vhdl");
 
     internal static string StripLiteralQuotes(object? value)
     {

@@ -20,5 +20,5 @@ public sealed class EndSimulationStatement(string procedure) : ISControl, ISimpl
     public void Syntetize() { }
 
     /// <inheritdoc/>
-    public SimulationEnd? Run() => SimulationEnd.Stop(Procedure);
+    public SimulationEnd? Run(Ir.Values.EvalContext ctx) => SimulationEnd.Stop(Procedure);
 }

@@ -46,7 +46,7 @@ public class NullStatement : ISControl, ISimpleStatement
     }
 
     /// <summary>Does nothing (the statement exists to fill a branch).</summary>
-    public Models.SimulationEnd? Run() => null;
+    public Models.SimulationEnd? Run(Ir.Values.EvalContext ctx) => null;
 
     /// <inheritdoc/>
     public int SourceLine { get; init; }

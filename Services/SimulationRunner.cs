@@ -106,11 +106,11 @@ public class SimulationRunner : IDisposable
             _cts.CancelAfter(TimeSpan.FromMilliseconds(wallMs));
         }
 
-        // The run reads the registries of the load its design comes from (v3.2.7 C1) and owns its state (C2).
+        // The run reads the registries of the load its design comes from (v3.2.7 C1) and owns its state (C2), which
+        // the engine passes to everything it evaluates (C3a).
         using var designScope = config.Design.Context.Enter();
-        using var runScope = new SimulationContext().Enter();
-        void ReportForwarder(RunMessage msg) => OnReport?.Invoke(msg.Format(config.MessageFile));
-        ReportBus.Instance.OnReport += ReportForwarder;
+        var simulation = new SimulationContext();
+        simulation.Reports.OnReport += msg => OnReport?.Invoke(msg.Format(config.MessageFile));
 
         try
         {
@@ -122,7 +122,7 @@ public class SimulationRunner : IDisposable
             // Register signals before applying clock initial states / time-0 stimuli, so
             // the U→initial transition is seen (rising_edge(clk) at time 0, bug #15).
             _engine = new DeltaCycleEngine { Strict = config.Strict };
-            _engine.Initialize(design, RunSeed.Of(config));
+            _engine.Initialize(design, RunSeed.Of(config), simulation);
 
             // The runner's cancel also breaks a long delta-cycle loop inside the engine.
             _cts.Token.Register(() => _engine?.Stop());
@@ -210,13 +210,12 @@ public class SimulationRunner : IDisposable
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Failure = ex;
-            Error = RunMessage.Describe(ex, config.MessageFile, (ulong)Math.Max(0, SignalAttributeHandler.Instance.NowFs), config.Design.LineMap);
+            Error = RunMessage.Describe(ex, config.MessageFile, (ulong)Math.Max(0, simulation.NowFs), config.Design.LineMap);
             OnError?.Invoke(Error);
             OnSimulationEnded?.Invoke(false);
         }
         finally
         {
-            ReportBus.Instance.OnReport -= ReportForwarder;
             _isRunning = false;
             _isPaused = false;
         }

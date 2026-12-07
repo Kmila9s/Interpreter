@@ -42,9 +42,6 @@ public class SignalAttributeHandler
     /// <summary>Enters the instant <paramref name="fs"/> (its delta 0): <c>now</c> and the moment `'stable(T)` measures from (G117).</summary>
     public void EnterTime(ulong fs) => _now = new SimTime(fs, 0);
 
-    /// <summary>The handler of the current run (<see cref="SimulationContext"/>, v3.2.7 C2).</summary>
-    public static SignalAttributeHandler Instance => SimulationContext.Current.Signals;
-
     /// <summary>
     /// Starts tracking the objects of <paramref name="store"/> (a fresh run: Bug #18 — no state
     /// of a previous run survives): each starts with its current value and no event.
@@ -95,8 +92,8 @@ public class SignalAttributeHandler
     /// Opt-in per-delta `'event` predicate for the pathological 0→1→0-within-an-instant case:
     /// true iff <paramref name="signal"/> transitioned in the delta just committed.
     /// </summary>
-    public bool HadEventThisDelta(Variable signal) =>
-        SignalOf(signal) is { } s && _deltaTransitionCount.TryGetValue(s, out int c) && c > 0;
+    internal bool HadEventThisDelta(Ir.Values.EvalContext ctx, Variable signal) =>
+        SignalOf(ctx, signal) is { } s && _deltaTransitionCount.TryGetValue(s, out int c) && c > 0;
 
     /// <summary>
     /// Instant boundary: clears `'event` so the next instant's wake-ups see it settle at
@@ -104,24 +101,24 @@ public class SignalAttributeHandler
     /// </summary>
     public void ClearEventsAtInstantEnd() => _active.Clear();
 
-    /// <summary>The signal <paramref name="signal"/> refers to (its own, or a formal's actual), or null when it is not one of the run's.</summary>
-    private IrSignal? SignalOf(Variable signal) => _store?.SignalOf(signal);
+    /// <summary>The signal <paramref name="signal"/> refers to in <paramref name="ctx"/> (its own, or a formal's actual), or null when it is not one of the run's.</summary>
+    private IrSignal? SignalOf(Ir.Values.EvalContext ctx, Variable signal) => _store?.SignalOf(ctx.ObjectOf(signal));
 
     /// <summary>signal'event — true iff signal changed value in the current instant.</summary>
-    public bool GetEvent(Variable signal) => SignalOf(signal) is { } s && _active.Contains(s);
+    internal bool GetEvent(Ir.Values.EvalContext ctx, Variable signal) => SignalOf(ctx, signal) is { } s && _active.Contains(s);
 
     /// <summary>
     /// signal'last_value — the value the signal held immediately before its most recent
     /// transition. Falls back to the current value if it has never transitioned.
     /// </summary>
-    public object GetLastValue(Variable signal) => Operator.BoxObject(LastValue(signal), null);
+    internal object GetLastValue(Ir.Values.EvalContext ctx, Variable signal) => Operator.BoxObject(LastValue(ctx, signal), null);
 
     /// <summary><see cref="GetLastValue"/>, packed (v3.2.6 R2).</summary>
-    internal IrValue LastValue(Variable signal) =>
-        SignalOf(signal) is { } s && _previousValues.TryGetValue(s, out var v) ? v : StoreCell.PackedOf(signal);
+    internal IrValue LastValue(Ir.Values.EvalContext ctx, Variable signal) =>
+        SignalOf(ctx, signal) is { } s && _previousValues.TryGetValue(s, out var v) ? v : ctx.ReadPacked(signal);
 
     /// <summary>signal'stable — no-arg form: true iff no `'event` right now.</summary>
-    public bool GetStable(Variable signal) => !GetEvent(signal);
+    internal bool GetStable(Ir.Values.EvalContext ctx, Variable signal) => !GetEvent(ctx, signal);
 
     /// <summary>
     /// Tier 4.1: signal'stable(T) — true iff the signal has NOT changed for
@@ -129,9 +126,9 @@ public class SignalAttributeHandler
     /// change is more than T, or exactly T and the current delta is not before the
     /// change's (the moments compare as instant, then delta).
     /// </summary>
-    public bool GetStable(Variable signal, long elapsedFs)
+    internal bool GetStable(Ir.Values.EvalContext ctx, Variable signal, long elapsedFs)
     {
-        var last = SignalOf(signal) is { } s ? _lastChangeMoments.GetValueOrDefault(s) : default;
+        var last = SignalOf(ctx, signal) is { } s ? _lastChangeMoments.GetValueOrDefault(s) : default;
         if (_now.Fs < last.Fs) return false;
         ulong since = _now.Fs - last.Fs;
         ulong t = (ulong)Math.Max(0, elapsedFs);
@@ -139,19 +136,19 @@ public class SignalAttributeHandler
     }
 
     /// <summary>signal'active — treated as an alias for 'event today (no driver-transaction model yet).</summary>
-    public bool GetActive(Variable signal) => GetEvent(signal);
+    internal bool GetActive(Ir.Values.EvalContext ctx, Variable signal) => GetEvent(ctx, signal);
 
     /// <summary>
     /// <c>rising_edge</c>: an event with <c>To_X01(last_value) = '0'</c> and <c>To_X01(value) = '1'</c>
     /// (IEEE 1164), so <c>U→1</c> and <c>X→1</c> are not rising edges and <c>0→H</c> is.
     /// </summary>
-    public bool IsRisingEdge(Variable signal) => IsEdge(signal, '0', '1');
+    internal bool IsRisingEdge(Ir.Values.EvalContext ctx, Variable signal) => IsEdge(ctx, signal, '0', '1');
 
     /// <summary><c>falling_edge</c>: an event with <c>To_X01(last_value) = '1'</c> and <c>To_X01(value) = '0'</c>.</summary>
-    public bool IsFallingEdge(Variable signal) => IsEdge(signal, '1', '0');
+    internal bool IsFallingEdge(Ir.Values.EvalContext ctx, Variable signal) => IsEdge(ctx, signal, '1', '0');
 
-    private bool IsEdge(Variable signal, char from, char to) =>
-        GetEvent(signal) && Level(StoreCell.PackedOf(signal)) == to && Level(LastValue(signal)) == from;
+    private bool IsEdge(Ir.Values.EvalContext ctx, Variable signal, char from, char to) =>
+        GetEvent(ctx, signal) && Level(ctx.ReadPacked(signal)) == to && Level(LastValue(ctx, signal)) == from;
 
     // The current value, packed: a std_logic reads its level without text (v3.2.5 D2).
     private static char Level(IrValue value) =>

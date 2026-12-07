@@ -116,6 +116,10 @@ public static class VhdlDesignAdapter
             .Select(t => ProcessOf(t.Task, t.Body, readable, Named, Lower))
             .ToList();
         foreach (var process in processes) IrBind.Body(process.Body, scope);
+        // A process's `for` parameters hold their values in the run too (v3.2.7 C3b): a cell each, like its variables.
+        var loopParameters = processes.SelectMany(p => IrWalk.Descendants(p.Body)).OfType<IrLoop>()
+            .Select(l => l.Range?.LoopVar).OfType<Variable>().Distinct()
+            .Select(v => { var signal = scope.Resolve(v)!; cells[signal] = v; return signal; }).ToList();
         HashSet<Variable> visible = [.. objectCells, .. generics.Select(g => cells[g])];
 
         return new IrDesign
@@ -129,6 +133,7 @@ public static class VhdlDesignAdapter
             LineMap = lineMap,
             // Built last: the process variables are lowered with the processes.
             Cells = new DesignCells(cells, ports.Concat(signals)),
+            LoopParameters = loopParameters,
             Scope = scope,
             BodyName = arch.Name,
             Instances = [.. arch.Instances.Select(i => new IrInstance(i, scope, visible))],

@@ -7,32 +7,29 @@ namespace Interpreter.Models;
 /// a copy of the actual's value for a variable or constant formal (LRM copy-in), the actual
 /// signal itself for a signal formal, each local re-initialised from its declaration, each
 /// <c>for</c> parameter — and the copy-out of <c>out</c>/<c>inout</c> variable formals to their
-/// actuals when it ends. While it is the current activation of its thread its body's slots find
-/// their cells in it (<see cref="ResolveSlot"/>); leaving makes the previous one current again (the
-/// caller's, in a recursion), so every level has its own values.
+/// actuals when it ends. While it is the innermost activation of its body in the run's chain
+/// (<see cref="Ir.Values.EvalContext.Activation"/>) its body's slots find their cells in it
+/// (<see cref="CellOf"/>); leaving makes the previous one innermost again (the caller's, in a
+/// recursion), so every level has its own values.
 /// </summary>
 public sealed class Activation
 {
     /// <summary>Nesting limit of calls (a runaway recursion is an error, not a crash).</summary>
     internal const int MaxDepth = 1000;
 
-    private readonly Variable[] _slots;
     private readonly Variable[] _cells;
     private readonly (int Formal, AssignmentTarget Target)[] _copyOut;
     private readonly (int Formal, Ir.IrExpr Actual)[] _refreshed;
-    // The activation that was current when this one entered (its caller's, or an outer call of the same body).
+    // The activation that was innermost when this one entered (its caller's, or an outer call of the same body).
     private Activation? _outer;
 
-    // The activation whose cells this thread's slots resolve to now (v3.2.5 D7: replaces binding every slot).
-    [ThreadStatic] private static Activation? t_current;
-
-    /// <summary>The activation current on this thread (the executor saves and restores it around a run).</summary>
-    internal static Activation? Current { get => t_current; set => t_current = value; }
-
-    /// <summary>A slot's cell: in the innermost activation of its body, from the current one outward (null outside any).</summary>
-    internal static IValueCell? ResolveSlot(Variable slot)
+    /// <summary>
+    /// A slot's cell: in the innermost activation of its body, from <paramref name="innermost"/> outward
+    /// (null outside any: the slot is not running).
+    /// </summary>
+    internal static Variable? CellOf(Activation? innermost, Variable slot)
     {
-        for (var a = t_current; a is not null; a = a._outer)
+        for (var a = innermost; a is not null; a = a._outer)
             if (ReferenceEquals(a.Body, slot.SlotOwner)) return a._cells[slot.SlotIndex];
         return null;
     }
@@ -50,8 +47,7 @@ public sealed class Activation
         (int Formal, AssignmentTarget Target)[] copyOut, (int Formal, Ir.IrExpr Actual)[] refreshed)
     {
         Body = body;
-        _slots = body.SlotArray;
-        _cells = new Variable[_slots.Length];
+        _cells = new Variable[body.SlotArray.Length];
         int at = 0;
         foreach (var cell in formalCells) _cells[at++] = cell;
         foreach (var local in body.Definition.LocalVariables) _cells[at++] = SubprogramBody.Writable(local);
@@ -70,22 +66,13 @@ public sealed class Activation
     }
 
     /// <summary>
-    /// Starts the call: it becomes the current activation (the slots find its cells), and each local whose range is
-    /// written with the parameters takes its range now (LRM 14.4.2: elaborated at each call).
+    /// Starts the call: it becomes the innermost activation of <paramref name="ctx"/> (the slots find its cells), and
+    /// each local whose range is written with the parameters takes its range now (LRM 14.4.2: elaborated at each call).
     /// </summary>
-    public void Enter()
+    public void Enter(Ir.Values.EvalContext ctx)
     {
-        _outer = t_current;
-        t_current = this;
-        // The formals whose range each call gives: their slots take their cells' (the actual's) while the call runs.
-        _formalShapes ??= new (int?, int?, bool, int, int)[Body.PerCallFormals.Length];
-        for (int k = 0; k < Body.PerCallFormals.Length; k++)
-        {
-            int f = Body.PerCallFormals[k];
-            _formalShapes[k] = Shape(_slots[f]);
-            Apply(_slots[f], Shape(_cells[f]));
-        }
-        _shapes ??= new (int?, int?, bool, int, int)[Body.LocalRanges.Length];
+        _outer = ctx.Activation;
+        ctx.Activation = this;
         // In declaration order (LRM 14.4.2): a local's range may read a constant declared before it
         // (`constant left_index : integer := arg'high;` then `variable r : ufixed(left_index downto …)`).
         int range = 0, initial = 0;
@@ -97,9 +84,7 @@ public sealed class Activation
             {
                 var (local, left, right, downto, ascending) = Body.LocalRanges[range];
                 int at = Body.Formals.Count + local;
-                Elaborate(_cells[at], Bound(left), Bound(right), ascending is null ? downto : !ascending.Holds());
-                _shapes[range] = Shape(_slots[at]);
-                Apply(_slots[at], Shape(_cells[at]));
+                Elaborate(_cells[at], Bound(ctx, left), Bound(ctx, right), ascending is null ? downto : !ascending.Holds(ctx));
                 range++;
             }
             else
@@ -107,31 +92,14 @@ public sealed class Activation
                 var (local, value) = Body.LocalInitials[initial++];
                 var cell = _cells[Body.Formals.Count + local];
                 // `(others => '0')` of a local sized at this call: filled to its width now.
-                cell.Value = HdlLiteral.ExpandOthers(value.Evaluate(), cell.Size);
+                cell.Value = HdlLiteral.ExpandOthers(value.Evaluate(ctx), cell.Size);
             }
         }
     }
 
-    // The range a local has in this call (also its slot's while the call runs, since the body's
-    // reads index the slot), and the slot's range before the call, given back when it ends.
-    private (int? Left, int? Right, bool Downto, int Size, int Length)[]? _shapes;
-    // The same for the formals whose range each call gives (v3.2.5 D7).
-    private (int? Left, int? Right, bool Downto, int Size, int Length)[]? _formalShapes;
-
-    private static (int?, int?, bool, int, int) Shape(Variable v) =>
-        (v.LeftBound, v.RightBound, v.IsDownto, v.Size, v.ArrayLength);
-
-    private static void Apply(Variable v, (int? Left, int? Right, bool Downto, int Size, int Length) shape)
-    {
-        if (shape is { Left: int left, Right: int right }) v.SetDeclaredRange(left, right, shape.Downto);
-        else v.ClearDeclaredRange();
-        v.Size = shape.Size;
-        if (v.ElementSize > 1) v.ArrayLength = shape.Length;
-    }
-
-    private int Bound(Ir.IrExpr bound) =>
-        HdlLiteral.TryInteger(bound.Evaluate(), out long n) && n is >= int.MinValue and <= int.MaxValue ? (int)n
-        : throw new SimulationRuntimeException($"the range of a local of \"{Body.Definition.Name}\" is not an integer: '{bound.Text}' is '{bound.Evaluate()}'");
+    private int Bound(Ir.Values.EvalContext ctx, Ir.IrExpr bound) =>
+        HdlLiteral.TryInteger(bound.Evaluate(ctx), out long n) && n is >= int.MinValue and <= int.MaxValue ? (int)n
+        : throw new SimulationRuntimeException($"the range of a local of \"{Body.Definition.Name}\" is not an integer: '{bound.Text}' is '{bound.Evaluate(ctx)}'");
 
     // A local given its range at the call: its width, and its declared value (each element's 'left).
     private static void Elaborate(Variable cell, int left, int right, bool downto)
@@ -147,43 +115,31 @@ public sealed class Activation
         cell.Size = count * unit;
     }
 
-    /// <summary>Resumes the call after a <c>wait</c>: it is the current activation again.</summary>
-    public void Reinstate()
+    /// <summary>Resumes the call after a <c>wait</c>: it is the innermost activation of <paramref name="ctx"/> again.</summary>
+    internal void Reinstate(Ir.Values.EvalContext ctx)
     {
         // The parts of signals first, read in the caller's scope (outer calls are already reinstated).
-        foreach (var (formal, actual) in _refreshed) _cells[formal].Value = actual.Evaluate();
-        t_current = this;
-        foreach (int f in Body.PerCallFormals) Apply(_slots[f], Shape(_cells[f]));
-        for (int i = 0; i < Body.LocalRanges.Length; i++)
-        {
-            int at = Body.Formals.Count + Body.LocalRanges[i].Local;
-            Apply(_slots[at], Shape(_cells[at]));
-        }
+        foreach (var (formal, actual) in _refreshed) _cells[formal].Value = actual.Evaluate(ctx);
+        ctx.Activation = this;
     }
 
     /// <summary>
-    /// Ends the call: the activation current when it started is current again, then each
+    /// Ends the call: the activation innermost when it started is innermost again, then each
     /// <c>out</c>/<c>inout</c> variable formal is copied to its actual (resolved in the caller).
     /// </summary>
-    public void Leave(int line)
+    public void Leave(Ir.Values.EvalContext ctx, int line)
     {
-        Unbind();
+        Unbind(ctx);
         foreach (var (formal, target) in _copyOut)
-            target.Assign(null, _cells[formal].Value, line, immediate: true);
+            target.Assign(ctx, null, _cells[formal].Value, line, immediate: true);
     }
 
     /// <summary>
-    /// The call ends because of an error: the caller's activation is current again,
+    /// The call ends because of an error: the caller's activation is innermost again,
     /// with no copy-out (the error ends the statement that made the call).
     /// </summary>
-    public void Unbind()
+    internal void Unbind(Ir.Values.EvalContext ctx)
     {
-        t_current = _outer;
-        if (_shapes is not null)
-            for (int i = 0; i < Body.LocalRanges.Length; i++)
-                Apply(_slots[Body.Formals.Count + Body.LocalRanges[i].Local], _shapes[i]);
-        if (_formalShapes is not null)
-            for (int k = 0; k < Body.PerCallFormals.Length; k++)
-                Apply(_slots[Body.PerCallFormals[k]], _formalShapes[k]);
+        ctx.Activation = _outer;
     }
 }

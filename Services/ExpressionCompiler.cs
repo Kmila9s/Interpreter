@@ -742,7 +742,7 @@ internal sealed class ExpressionCompiler
         // On the attribute token: `'stable(T)` reads its argument from here.
         long? timeArg = name == "stable" ? TryConsumeTimeArg(token, name) : null;
         _currentSyntetizeIndex++;
-        return new Models.DeferredAttribute(signal, name, name == "last_value" ? part.Type : Constants.DATATYPES.BOOLEAN, timeArg, part);
+        return new Models.DeferredAttribute(signal, name, name == "last_value" ? part.DeclaredType : Constants.DATATYPES.BOOLEAN, timeArg, part);
     }
 
     /// <summary>
@@ -762,7 +762,7 @@ internal sealed class ExpressionCompiler
         long fs;
         if (close - open == 2 && long.TryParse(_data[open + 1], out long ns))
             fs = ns * PhysicalTime.FsPerNs;  // bare integer — treated as ns
-        else if (TimeExpr.Compile(text, Variables, SourceLine) is not { IsStatic: true } time || !time.TryEvaluateFs(out fs))
+        else if (TimeExpr.Compile(text, Variables, SourceLine) is not { IsStatic: true } time || !time.TryEvaluateFs(Ir.Values.EvalContext.Elaboration(DesignContext.Current), out fs))
             throw new ParserException(
                 $"the time of {signalName}'{attributeName}({text}) is not a static expression of type time (LRM 16.2.3): " +
                 "write a time literal, a constant or a generic (for example 2 ns or SETUP_TIME)", SourceLine, 0);
@@ -1022,7 +1022,7 @@ internal sealed class ExpressionCompiler
     private object StandardCall(string functionName, List<object> args) =>
         Models.DeferredFunction.ShouldDefer(functionName)
             ? new Models.DeferredFunction(functionName, args.ToArray(), StandardFunctions.ResultType(functionName, args), Variables)
-            : StandardFunctions.Result(functionName, StandardFunctions.EvaluateFunction(functionName, args.ToArray(), Variables), args);
+            : StandardFunctions.Result(functionName, StandardFunctions.EvaluateFunction(Ir.Values.EvalContext.Elaboration(DesignContext.Current), functionName, args.ToArray(), Variables), args);
 
     // Reduce a buffered function-call argument (mix of Variables,
     // DeferredFunctions, DeferredIndex, ints, and Operators) into a single
@@ -1052,40 +1052,45 @@ internal sealed class ExpressionCompiler
     }
 
     /// <summary>
-    /// Resolves a buffered expression item to a <see cref="Variable"/> using the
-    /// same rules as the parse-time fold. Exposed for <see cref="IrExpr"/> and the standard functions.
+    /// Resolves a buffered expression item to a <see cref="Variable"/> using the same rules as the parse-time
+    /// fold, in the run of <paramref name="ctx"/>: an object stays itself, a deferred read or call is evaluated
+    /// now, anything else is a literal (<see cref="LiteralOperand"/>). For <see cref="IrExpr"/> and the standard
+    /// functions.
     /// </summary>
-    /// <param name="item">The buffered item to resolve.</param>
-    /// <returns>The resolved <see cref="Variable"/>.</returns>
-    public static Variable ToArgVariablePublic(object item) => ToArgVariable(item);
-
-    private static Variable ToArgVariable(object item)
+    internal static Variable ToArgVariable(Ir.Values.EvalContext ctx, object item) => item switch
     {
-        Variable v = item switch
-        {
-            Variable vv => vv,
-            Models.DeferredFunction df => df.Evaluate(),
-            Models.DeferredIndex di => di.Evaluate(),
-            Models.DynamicIndex dyn => dyn.Evaluate(),
-            // A lone attribute argument (`resize(expon, exp'length)`, `exp` ranged at each call: float_pkg's
-            // normalize, C24b) is read now, as inside an expression; before, its text was the value.
-            Models.DeferredAttribute attribute => attribute.Evaluate(),
-            Models.IDeferredOperand deferred => deferred.Evaluate(),
-            IrExpr de => de.EvaluateResult(),
-            int i => new Variable("__ArgInt", i, Constants.DATATYPES.INTEGER),
-            _ => new Variable("__ArgRaw", item?.ToString() ?? "", Constants.DATATYPES.STD_LOGIC_VECTOR),
-        };
-        // Function-call return Variables (Name="Function-<fn>") come out of
-        // ParseFunctionCall / StandardFunctions without a Size set. When
-        // they're then used as an arith operand inside a folded expression,
-        // the arithmetic operators read Size to pick the modular width —
-        // a missing Size collapses width to 1 and turns 3+5 into 0. Infer
-        // Size from the string length of the current Value so downstream
-        // arith uses the right width. Only touches vector-typed values so
-        // we don't clobber INTEGER / BOOLEAN sizes elsewhere.
+        Variable v => Sized(v, ctx.Read(v)),
+        Models.DeferredFunction df => Sized(df.Evaluate(ctx)),
+        Models.DeferredIndex di => Sized(di.Evaluate(ctx)),
+        Models.DynamicIndex dyn => Sized(dyn.Evaluate(ctx)),
+        // A lone attribute argument (`resize(expon, exp'length)`, `exp` ranged at each call: float_pkg's
+        // normalize, C24b) is read now, as inside an expression; before, its text was the value.
+        Models.DeferredAttribute attribute => Sized(attribute.Evaluate(ctx)),
+        Models.IDeferredOperand deferred => Sized(deferred.Evaluate(ctx)),
+        IrExpr de => Sized(de.EvaluateResult(ctx)),
+        _ => LiteralOperand(item),
+    };
+
+    /// <summary>A literal operand: an integer constant, or any other item's text as a vector constant.</summary>
+    internal static Variable LiteralOperand(object? item) => Sized(item is int i
+        ? new Variable("__ArgInt", i, Constants.DATATYPES.INTEGER)
+        : new Variable("__ArgRaw", item?.ToString() ?? "", Constants.DATATYPES.STD_LOGIC_VECTOR));
+
+    private static Variable Sized(Variable v) => Sized(v, v.Value);
+
+    // Function-call return Variables (Name="Function-<fn>") come out of
+    // ParseFunctionCall / StandardFunctions without a Size set. When
+    // they're then used as an arith operand inside a folded expression,
+    // the arithmetic operators read Size to pick the modular width —
+    // a missing Size collapses width to 1 and turns 3+5 into 0. Infer
+    // Size from the string length of the current value so downstream
+    // arith uses the right width. Only touches vector-typed values so
+    // we don't clobber INTEGER / BOOLEAN sizes elsewhere.
+    private static Variable Sized(Variable v, object? value)
+    {
         if (v.Type == Constants.DATATYPES.STD_LOGIC_VECTOR && v.Size <= 0)
         {
-            var s = v.Value?.ToString();
+            var s = value?.ToString();
             if (!string.IsNullOrEmpty(s)) v.Size = s.Length;
         }
         return v;
@@ -1385,7 +1390,7 @@ internal sealed class ExpressionCompiler
     {
         var deferred = ParseIndexedAccessDeferred(variable);
         if (!deferred.success) return (false, null!);
-        return (true, deferred.deferred!.Evaluate());
+        return (true, deferred.deferred!.Evaluate(Ir.Values.EvalContext.Elaboration(DesignContext.Current)));
     }
 
     /// <summary>True for an operator or a constant (literals, declared constants, generics): an operand whose value never changes during the run.</summary>
@@ -1619,7 +1624,7 @@ internal sealed class ExpressionCompiler
                     {
                         var bound = Compile(expr, Variables, SourceLine);
                         if (bound.Postfix.All(IsConstantOperand))
-                            startIndex = Convert.ToInt32(bound.Evaluate(), System.Globalization.CultureInfo.InvariantCulture);
+                            startIndex = Convert.ToInt32(bound.Evaluate(Ir.Values.EvalContext.Elaboration(DesignContext.Current)), System.Globalization.CultureInfo.InvariantCulture);
                     }
                     catch (Exception e) when (e is ParserException or FormatException or InvalidCastException or OverflowException)
                     {

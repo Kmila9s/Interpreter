@@ -21,10 +21,11 @@ public partial class Operator
     /// rules: the left type, a vector for an arithmetic result in bits, a boolean for a comparison,
     /// a string or vector for <c>&amp;</c>; the numeric_std type mark of the operands).
     /// </summary>
-    public IrValue Apply(IrValue l, OperandForm lf, IrValue r, OperandForm rf, out OperandForm form)
+    /// <param name="ctx">The run: its rules (a strict one stops where GHDL stops) and where its warnings go.</param>
+    public IrValue Apply(Ir.Values.EvalContext ctx, IrValue l, OperandForm lf, IrValue r, OperandForm rf, out OperandForm form)
     {
         if (lf.Type != rf.Type) (l, lf, r, rf) = (Natural(l, lf, rf), NaturalForm(lf, rf), Natural(r, rf, lf), NaturalForm(rf, lf));
-        object? result = Solve(l, lf, r, rf);
+        object? result = Solve(ctx, l, lf, r, rf);
         var type = lf.Type;
         object? value = ValueSetter.As(result, type);
         int size = 0;
@@ -66,7 +67,7 @@ public partial class Operator
     }
 
     /// <summary>The unary operator (<c>not</c>, <c>abs</c>, <c>??</c>, reductions) on <paramref name="v"/>, and the form of the result.</summary>
-    public IrValue Apply(IrValue v, OperandForm vf, out OperandForm form)
+    public IrValue Apply(Ir.Values.EvalContext ctx, IrValue v, OperandForm vf, out OperandForm form)
     {
         // A reduction (`or v`, VHDL-2008) gives one std_logic, not a vector of its operand's type (C24b: `or (v) = '1'`).
         var type = !IsReduction ? vf.Type
@@ -92,19 +93,6 @@ public partial class Operator
         string value = Text(v);
         return f.Name is "Temp" or "" || f.Name.StartsWith("Literal", StringComparison.Ordinal)
             ? $"the {type} '{value}'" : $"\"{f.Name}\" ({type} '{value}')";
-    }
-
-    [ThreadStatic] private static string? t_padded;
-
-    /// <summary>
-    /// What GHDL says about the last operation of this thread that had to extend an operand
-    /// (vectors of different widths, rule 26), cleared by reading it; null when none did.
-    /// </summary>
-    internal static string? TakePadding()
-    {
-        var padded = t_padded;
-        t_padded = null;
-        return padded;
     }
 
     // Rule 26 (v3.2.5 I4j): operand types GHDL has no operator for, given their natural meaning —
@@ -138,7 +126,7 @@ public partial class Operator
 
     // ── The binary operator ─────────────────────────────────────────────────────────────────
 
-    private object? Solve(IrValue l, OperandForm lf, IrValue r, OperandForm rf)
+    private object? Solve(Ir.Values.EvalContext ctx, IrValue l, OperandForm lf, IrValue r, OperandForm rf)
     {
         if (string.Equals(OperatorName, "&", StringComparison.Ordinal))
             return IsText(lf) || IsText(rf) ? Text(l) + Text(r) : ConcatBits(l, lf) + ConcatBits(r, rf);
@@ -150,17 +138,17 @@ public partial class Operator
             case OperatorType.ASSIGNATION:
                 return Box(r, rf);
             case OperatorType.COMPARATION:
-                return Compare(l, lf, r, rf);
+                return Compare(ctx, l, lf, r, rf);
             case OperatorType.LOGIC_OPERATION:
                 return lf.Type switch
                 {
                     DATATYPES.STD_LOGIC or DATATYPES.BIT => ScalarLogic(l, r),
-                    DATATYPES.STD_LOGIC_VECTOR => VectorLogic(l, lf, r, rf),
+                    DATATYPES.STD_LOGIC_VECTOR => VectorLogic(ctx, l, lf, r, rf),
                     DATATYPES.BOOLEAN => BooleanLogic(l, r),
                     _ => new object(),
                 };
             case OperatorType.ARITH_OPERATION:
-                return Arith(l, lf, r, rf);
+                return Arith(ctx, l, lf, r, rf);
             default:
                 throw new InvalidOperationException(
                     $"internal: the operator '{OperatorName}' ({OperatorType}) has no evaluation rule for {lf.Type} '{Text(l)}' and {rf.Type} '{Text(r)}'");
@@ -174,10 +162,10 @@ public partial class Operator
         return LogicFunction is { } op ? op(a, b) : 'U';
     }
 
-    private object Compare(IrValue l, OperandForm lf, IrValue r, OperandForm rf)
+    private object Compare(Ir.Values.EvalContext ctx, IrValue l, OperandForm lf, IrValue r, OperandForm rf)
     {
         if (IsText(lf) || IsText(rf)) return Relational(string.CompareOrdinal(Text(l), Text(r)));
-        if (lf.Type == DATATYPES.STD_LOGIC_VECTOR || rf.Type == DATATYPES.STD_LOGIC_VECTOR) return VectorCompare(l, lf, r, rf);
+        if (lf.Type == DATATYPES.STD_LOGIC_VECTOR || rf.Type == DATATYPES.STD_LOGIC_VECTOR) return VectorCompare(ctx, l, lf, r, rf);
         switch (lf.Type)
         {
             case DATATYPES.BOOLEAN:
@@ -231,7 +219,7 @@ public partial class Operator
         }
     }
 
-    private object VectorCompare(IrValue l, OperandForm lf, IrValue r, OperandForm rf)
+    private object VectorCompare(Ir.Values.EvalContext ctx, IrValue l, OperandForm lf, IrValue r, OperandForm rf)
     {
         bool relational = OperatorName is not ("=" or "/=" or "!=");
         bool numeric = lf.Type != rf.Type || relational || IsNumericStd(lf) || IsNumericStd(rf);
@@ -240,14 +228,14 @@ public partial class Operator
         if (HasMeta(l, lf) || HasMeta(r, rf))
         {
             bool ne = OperatorName is "/=" or "!=";
-            NumericStdWarning($"\"{(ne ? "/=" : OperatorName)}\": metavalue detected, returning {(ne ? "TRUE" : "FALSE")}");
+            NumericStdWarning(ctx, $"\"{(ne ? "/=" : OperatorName)}\": metavalue detected, returning {(ne ? "TRUE" : "FALSE")}");
             return ne;
         }
         if (!TryNumber(l, lf, out var a) || !TryNumber(r, rf, out var b)) return OperatorName is "/=" or "!=";
         return Relational(a.CompareTo(b));
     }
 
-    private object VectorLogic(IrValue l, OperandForm lf, IrValue r, OperandForm rf)
+    private object VectorLogic(Ir.Values.EvalContext ctx, IrValue l, OperandForm lf, IrValue r, OperandForm rf)
     {
         if (_op is "sll" or "srl" or "sla" or "sra" or "rol" or "ror")
         {
@@ -260,11 +248,11 @@ public partial class Operator
         {
             // GHDL stops the simulation (an assertion of STD_LOGIC_1164); the strict run does too.
             // Otherwise the shorter operand is extended with '0' on the left (rule 26, I4j).
-            if (Ir.Values.EvalContext.StrictRun)
+            if (ctx.Strict)
                 throw new SimulationRuntimeException(
                     $"arguments of overloaded '{OperatorName}' operator are not of the same length: '{lf.Name}' has {size1} bits, '{rf.Name}' has {size2} bits");
             int width = Math.Max(size1, size2);
-            t_padded = $"arguments of overloaded '{OperatorName}' operator are not of the same length ('{lf.Name}' has {size1} bits, '{rf.Name}' {size2})";
+            ctx.Padding = $"arguments of overloaded '{OperatorName}' operator are not of the same length ('{lf.Name}' has {size1} bits, '{rf.Name}' {size2})";
             (clean1, clean2, size1, size2) = (clean1.PadLeft(width, '0'), clean2.PadLeft(width, '0'), width, width);
         }
         if (clean1.Length < size1) clean1 = clean1.PadLeft(size1, '0');
@@ -292,7 +280,7 @@ public partial class Operator
         };
     }
 
-    private object Arith(IrValue l, OperandForm lf, IrValue r, OperandForm rf)
+    private object Arith(Ir.Values.EvalContext ctx, IrValue l, OperandForm lf, IrValue r, OperandForm rf)
     {
         string op = _op;
         bool leftVec = lf.Type == DATATYPES.STD_LOGIC_VECTOR, rightVec = rf.Type == DATATYPES.STD_LOGIC_VECTOR;
@@ -304,7 +292,7 @@ public partial class Operator
             if (HasMeta(l, lf) || HasMeta(r, rf))
             {
                 if (!IsNumericStd(lf) && !IsNumericStd(rf))
-                    ReportBus.Instance.Emit("There is an 'U'|'X'|'W'|'Z'|'-' in an arithmetic operand, the result will be 'X'(es).", "assertion warning", file: "std_logic_arith-body.vhdl");
+                    ctx.Simulation.Reports.Emit("There is an 'U'|'X'|'W'|'Z'|'-' in an arithmetic operand, the result will be 'X'(es).", "assertion warning", file: "std_logic_arith-body.vhdl");
                 return new string('X', width);
             }
             if (!TryNumber(l, lf, out var a) || !TryNumber(r, rf, out var b)) return new string('X', width);

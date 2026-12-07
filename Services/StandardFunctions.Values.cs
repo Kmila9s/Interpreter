@@ -37,10 +37,10 @@ public static partial class StandardFunctions
     /// <paramref name="functionName"/> applied to <paramref name="args"/>; <paramref name="form"/>
     /// is the result's form as <see cref="Result"/> gives it (not for <see cref="ReadsObject"/> functions).
     /// </summary>
-    internal static IrValue Apply(string functionName, ReadOnlySpan<Arg> args, out OperandForm form)
+    internal static IrValue Apply(Ir.Values.EvalContext ctx, string functionName, ReadOnlySpan<Arg> args, out OperandForm form)
     {
         OperandForm? last = null;
-        return Apply(functionName, args, PackageRegistry.Instance.ArithmeticFor("Function-" + functionName), ref last, out form);
+        return Apply(ctx, functionName, args, ctx.Design.Packages.ArithmeticFor("Function-" + functionName), ref last, out form);
     }
 
     /// <summary>
@@ -49,9 +49,9 @@ public static partial class StandardFunctions
     /// so a call evaluated again builds no form.
     /// </summary>
     /// <param name="resultArith">The result's arithmetic, fixed when the call was compiled (v3.2.5 C7).</param>
-    internal static IrValue Apply(string functionName, ReadOnlySpan<Arg> args, Signedness resultArith, ref OperandForm? last, out OperandForm form)
+    internal static IrValue Apply(Ir.Values.EvalContext ctx, string functionName, ReadOnlySpan<Arg> args, Signedness resultArith, ref OperandForm? last, out OperandForm form)
     {
-        object? result = Compute(functionName, args);
+        object? result = Compute(ctx, functionName, args);
         var type = ResultTypeOf(functionName, args);
         object value = type == DATATYPES.BOOLEAN ? (result ?? false)
             : type == DATATYPES.INTEGER && result is int or long ? result!
@@ -95,19 +95,19 @@ public static partial class StandardFunctions
         _ => null,
     };
 
-    private static object? Compute(string functionName, ReadOnlySpan<Arg> args)
+    private static object? Compute(Ir.Values.EvalContext ctx, string functionName, ReadOnlySpan<Arg> args)
     {
         switch (Canonical(functionName))
         {
             case "to_integer":
             case "conv_integer":
-                return args.Length >= 1 ? ToInteger(ValueOf(args[0]), functionName.Equals("conv_integer", StringComparison.OrdinalIgnoreCase)) : 0;
+                return args.Length >= 1 ? ToInteger(ctx, ValueOf(ctx, args[0]), functionName.Equals("conv_integer", StringComparison.OrdinalIgnoreCase)) : 0;
 
             case "resize":
                 if (args.Length >= 2)
                 {
-                    var (v, f) = ValueOf(args[0]);
-                    return LogicVector.Resize(Bits(v), IntOf(args[1]), Operator.SignednessOf(f));
+                    var (v, f) = ValueOf(ctx, args[0]);
+                    return LogicVector.Resize(Bits(v), IntOf(ctx, args[1]), Operator.SignednessOf(f));
                 }
                 return "";
 
@@ -117,8 +117,8 @@ public static partial class StandardFunctions
             case "rotate_right":
                 if (args.Length >= 2)
                 {
-                    var (v, f) = ValueOf(args[0]);
-                    return LogicVector.Shift(Bits(v), functionName, IntOf(args[1]), Operator.SignednessOf(f));
+                    var (v, f) = ValueOf(ctx, args[0]);
+                    return LogicVector.Shift(Bits(v), functionName, IntOf(ctx, args[1]), Operator.SignednessOf(f));
                 }
                 return "";
 
@@ -132,8 +132,8 @@ public static partial class StandardFunctions
             case "std_logic_vector":
                 if (args.Length >= 2)
                 {
-                    var (v, f) = ValueOf(args[0]);
-                    int width = IntOf(args[1]);
+                    var (v, f) = ValueOf(ctx, args[0]);
+                    int width = IntOf(ctx, args[1]);
                     return f.Type == DATATYPES.STD_LOGIC_VECTOR
                         ? LogicVector.Resize(Bits(v), width, Operator.SignednessOf(f))
                         : LogicVector.FromInteger(Operator.TryInteger(v, out var n) ? n : 0, width);
@@ -141,45 +141,45 @@ public static partial class StandardFunctions
                 return args.Length >= 1 ? Str(args[0]) : "";
 
             case "clog2":
-                return args.Length >= 1 ? Clog2(IntOf(args[0])) : 0;
+                return args.Length >= 1 ? Clog2(IntOf(ctx, args[0])) : 0;
 
             case "shl":
             case "shr":
                 if (args.Length >= 2)
                 {
-                    var (v, f) = ValueOf(args[0]);
+                    var (v, f) = ValueOf(ctx, args[0]);
                     return LogicVector.Shift(Bits(v), functionName.Equals("shl", StringComparison.OrdinalIgnoreCase) ? "shift_left" : "shift_right",
-                        IntOf(args[1]), Operator.SignednessOf(f));
+                        IntOf(ctx, args[1]), Operator.SignednessOf(f));
                 }
                 return "";
 
             case "ext":
             case "sxt":
                 return args.Length >= 2
-                    ? LogicVector.Resize(Bits(ValueOf(args[0]).Value), IntOf(args[1]),
+                    ? LogicVector.Resize(Bits(ValueOf(ctx, args[0]).Value), IntOf(ctx, args[1]),
                         functionName.Equals("sxt", StringComparison.OrdinalIgnoreCase) ? Signedness.Signed : Signedness.Unsigned)
                     : "";
 
             case "minimum":
             case "maximum":
-                return args.Length >= 2 ? MinMax(functionName, DoubleOf(args[0]), IsRealArg(args[0]), DoubleOf(args[1]), IsRealArg(args[1])) : 0;
+                return args.Length >= 2 ? MinMax(functionName, DoubleOf(ctx, args[0]), IsRealArg(args[0]), DoubleOf(ctx, args[1]), IsRealArg(args[1])) : 0;
             case "floor":
-                return args.Length >= 1 ? ((long)Math.Floor(DoubleOf(args[0]))).ToString(CultureInfo.CurrentCulture) : "0";
+                return args.Length >= 1 ? ((long)Math.Floor(DoubleOf(ctx, args[0]))).ToString(CultureInfo.CurrentCulture) : "0";
             case "ceil":
-                return args.Length >= 1 ? ((long)Math.Ceiling(DoubleOf(args[0]))).ToString(CultureInfo.CurrentCulture) : "0";
+                return args.Length >= 1 ? ((long)Math.Ceiling(DoubleOf(ctx, args[0]))).ToString(CultureInfo.CurrentCulture) : "0";
             case "round":
-                return args.Length >= 1 ? ((long)Math.Round(DoubleOf(args[0]))).ToString(CultureInfo.CurrentCulture) : "0";
+                return args.Length >= 1 ? ((long)Math.Round(DoubleOf(ctx, args[0]))).ToString(CultureInfo.CurrentCulture) : "0";
             case "integer":
             case "natural":
             case "positive":
-                return args.Length >= 1 ? ToIntegerConversion(DoubleOf(args[0])) : 0;
+                return args.Length >= 1 ? ToIntegerConversion(DoubleOf(ctx, args[0])) : 0;
             case "real":
-                return args.Length >= 1 ? DoubleOf(args[0]) : 0.0;
+                return args.Length >= 1 ? DoubleOf(ctx, args[0]) : 0.0;
 
             case "sqrt":
                 if (args.Length >= 1)
                 {
-                    double x = DoubleOf(args[0]);
+                    double x = DoubleOf(ctx, args[0]);
                     return x < 0 ? "0" : Math.Sqrt(x).ToString(CultureInfo.InvariantCulture);
                 }
                 return "0";
@@ -212,7 +212,7 @@ public static partial class StandardFunctions
 
             case "find_leftmost":
             case "find_rightmost":
-                return args.Length >= 2 ? FindMost(functionName, Bits(ValueOf(args[0]).Value), LogicOf(Str(args[1])), args[0].Object) : -1;
+                return args.Length >= 2 ? FindMost(functionName, Bits(ValueOf(ctx, args[0]).Value), LogicOf(Str(args[1])), args[0].Object) : -1;
 
             case "is_x":
                 return args.Length >= 1 && StdLogic.IsX(Str(args[0]));
@@ -226,7 +226,7 @@ public static partial class StandardFunctions
                 return false;
 
             default:
-                SkipDiagnosticLog.Instance.AddWarning(
+                ctx.Design.Diagnostics.AddWarning(
                     "IEEE-STUB",
                     functionName,
                     $"Function '{functionName}' is name-registered but not implemented — " +
@@ -237,7 +237,7 @@ public static partial class StandardFunctions
     }
 
     /// <summary><c>to_integer</c>/<c>conv_integer</c> of a packed operand (numeric_std <c>to_integer</c>, std_logic_arith <c>conv_integer</c>).</summary>
-    private static int ToInteger((IrValue Value, OperandForm Form) arg, bool synopsys)
+    private static int ToInteger(Ir.Values.EvalContext ctx, (IrValue Value, OperandForm Form) arg, bool synopsys)
     {
         var (v, f) = arg;
         if (f.Type != DATATYPES.STD_LOGIC_VECTOR)
@@ -246,9 +246,9 @@ public static partial class StandardFunctions
         if (bits.Length == 0) return 0;
         if (LogicVector.TryToInteger(bits, Operator.SignednessOf(f), out var value)) return LogicVector.ToInt32(value);
         if (synopsys)
-            ReportBus.Instance.Emit("CONV_INTEGER: There is an 'U'|'X'|'W'|'Z'|'-' in an arithmetic operand, and it has been converted to 0.", "assertion warning", file: "std_logic_arith-body.vhdl");
+            ctx.Simulation.Reports.Emit("CONV_INTEGER: There is an 'U'|'X'|'W'|'Z'|'-' in an arithmetic operand, and it has been converted to 0.", "assertion warning", file: "std_logic_arith-body.vhdl");
         else
-            Operator.NumericStdWarning("TO_INTEGER: metavalue detected, returning 0");
+            Operator.NumericStdWarning(ctx, "TO_INTEGER: metavalue detected, returning 0");
         return 0;
     }
 
@@ -258,19 +258,19 @@ public static partial class StandardFunctions
     private static string Str(Arg a) => a.Literal ?? a.Value.ToString();
 
     // ArgVariable: a literal kept as text is a 64-bit integer when it reads as one, else bits.
-    private static (IrValue Value, OperandForm Form) ValueOf(Arg a)
+    private static (IrValue Value, OperandForm Form) ValueOf(Ir.Values.EvalContext ctx, Arg a)
     {
         if (a.Form is { } form) return (a.Value, form);
         string s = a.Literal ?? string.Empty;
         if (long.TryParse(s, out long n)) return (IrValue.Integer(n), ArgLongForm);
-        var raw = ValueSetter.Packed("__ArgRaw", s.Replace("\"", ""), DATATYPES.STD_LOGIC_VECTOR, PackageRegistry.Instance.ArithmeticFor("__ArgRaw"), out var rawForm);
+        var raw = ValueSetter.Packed("__ArgRaw", s.Replace("\"", ""), DATATYPES.STD_LOGIC_VECTOR, ctx.Design.Packages.ArithmeticFor("__ArgRaw"), out var rawForm);
         return (raw, rawForm);
     }
 
     // GetIntValue: an integer argument (a width, a count); a vector reads unsigned.
-    private static int IntOf(Arg a)
+    private static int IntOf(Ir.Values.EvalContext ctx, Arg a)
     {
-        var (v, f) = ValueOf(a);
+        var (v, f) = ValueOf(ctx, a);
         if (v.Kind == IrValueKind.Integer && !v.IsBig && f.Boxed == BoxedShape.Default && v.Int64 is >= int.MinValue and <= int.MaxValue)
             return (int)v.Int64;
         if (f.Type == DATATYPES.STD_LOGIC_VECTOR && LogicVector.TryToInteger(Bits(v), Signedness.Unsigned, out var bits))
@@ -282,8 +282,8 @@ public static partial class StandardFunctions
     private static bool IsRealArg(Arg a) => a.Form?.TypeMark == "real" || Operator.IsRealText(Str(a));
 
     // GetDoubleValue: the text as a real number, else the integer reading.
-    private static double DoubleOf(Arg a) =>
-        double.TryParse(Str(a), NumberStyles.Float, CultureInfo.InvariantCulture, out double d) ? d : IntOf(a);
+    private static double DoubleOf(Ir.Values.EvalContext ctx, Arg a) =>
+        double.TryParse(Str(a), NumberStyles.Float, CultureInfo.InvariantCulture, out double d) ? d : IntOf(ctx, a);
 
     /// <summary>An integer literal argument.</summary>
     internal static Arg IntLiteral(int i) => new(IrValue.Integer(i), ArgIntForm, null, null, false);

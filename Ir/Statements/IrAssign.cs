@@ -187,7 +187,7 @@ public sealed class IrAssign : IrStatement
 
     internal override Flow Execute(Executor x)
     {
-        Run(x.Scheduler);
+        Run(x.Context, x.Scheduler);
         return Flow.Next;
     }
 
@@ -197,11 +197,11 @@ public sealed class IrAssign : IrStatement
     /// <paramref name="scheduler"/>'s drivers, with its waveform and delay mechanism; a variable, or
     /// anything without a scheduler (a function body), at once.
     /// </summary>
-    public void Run(SignalScheduler? scheduler)
+    public void Run(Values.EvalContext ctx, SignalScheduler? scheduler)
     {
-        if (Choose() is not { } branch) return;
+        if (Choose(ctx) is not { } branch) return;
         branch.Failure?.Throw();
-        Write(branch.Op!, scheduler);
+        Write(ctx, branch.Op!, scheduler);
     }
 
     /// <summary>
@@ -231,7 +231,7 @@ public sealed class IrAssign : IrStatement
     }
 
     // The branch that runs now, or null when none applies.
-    private Branch? Choose()
+    private Branch? Choose(Values.EvalContext ctx)
     {
         switch (Assignment)
         {
@@ -240,17 +240,17 @@ public sealed class IrAssign : IrStatement
             case ConditionalAssignment c:
                 if (!c.TargetDeclared) return null;
                 foreach (var branch in _branches)
-                    if (branch.IsDefault || branch.Condition is { } condition && condition.Holds())
+                    if (branch.IsDefault || branch.Condition is { } condition && condition.Holds(ctx))
                         return branch;
                 return null;
             case SelectedAssignment s:
                 if (!s.TargetDeclared || string.IsNullOrEmpty(s.SelectorExpression) || _branches.Length == 0) return null;
                 var selector = s.CompiledSelector
                     ?? throw new SimulationRuntimeException($"the selector \"{s.SelectorExpression}\" of the selected assignment to \"{s.TargetName}\" did not compile", SourceLine);
-                object? result = selector.Evaluate();
-                string value = result is Parser.Models.Variable v ? v.Value?.ToString() ?? "" : result?.ToString() ?? "";
+                object? result = selector.Evaluate(ctx);
+                string value = result is Parser.Models.Variable v ? ctx.Read(v)?.ToString() ?? "" : result?.ToString() ?? "";
                 // Numeric selectors compare by value ("0001" matches 1), else by text (CompiledChoice.Select).
-                int picked = CompiledChoice.Select(s.CompiledChoices(), c => c.IsOthers, c => c.Compiled, value, matching: false, numeric: true);
+                int picked = CompiledChoice.Select(ctx, s.CompiledChoices(), c => c.IsOthers, c => c.Compiled, value, matching: false, numeric: true);
                 return picked >= 0 ? _branches[picked] : null;
             default:
                 return null;
@@ -262,24 +262,25 @@ public sealed class IrAssign : IrStatement
     /// whole or part target, waveform with its delay mechanism through <paramref name="scheduler"/>'s
     /// drivers, or immediate variable (<c>:=</c>) semantics; without a scheduler, immediate.
     /// </summary>
-    private static void Write(Operation op, SignalScheduler? scheduler)
+    private static void Write(Values.EvalContext ctx, Operation op, SignalScheduler? scheduler)
     {
-        if (scheduler is null) { op.Execute(); return; }
+        if (scheduler is null) { op.Execute(ctx); return; }
         op.EnsureWritable();
-        object computedValue = op.Evaluate();
+        object computedValue = op.Evaluate(ctx);
         if (op.IsVariableAssignment)
         {
-            if (op.AggregateTarget is { } va) va.Assign(scheduler, computedValue, op.SourceLine, immediate: true);
-            else if (op.Target is { } vt) vt.Assign(scheduler, computedValue, op.SourceLine, immediate: true);
+            if (op.AggregateTarget is { } va) va.Assign(ctx, scheduler, computedValue, op.SourceLine, immediate: true);
+            else if (op.Target is { } vt) vt.Assign(ctx, scheduler, computedValue, op.SourceLine, immediate: true);
             else throw new InvalidOperationException($"internal: variable assignment without a target at Line {op.SourceLine}");
             return;
         }
-        var waveform = op.WaveformValues(computedValue);
+        var waveform = op.WaveformValues(ctx, computedValue);
         var mechanism = op.Waveform?.Mechanism ?? DelayMechanism.Inertial;
+        long rejectFs = op.RejectFs(ctx);
         if (op.AggregateTarget is { } aggregate)
-            aggregate.Schedule(scheduler, waveform, op.SourceLine, mechanism, op.RejectFs);
+            aggregate.Schedule(ctx, scheduler, waveform, op.SourceLine, mechanism, rejectFs);
         else if (op.Target is { } target)
-            target.Schedule(scheduler, waveform, op.SourceLine, mechanism, op.RejectFs);
+            target.Schedule(ctx, scheduler, waveform, op.SourceLine, mechanism, rejectFs);
         else
             throw new InvalidOperationException($"signal assignment without a target at Line {op.SourceLine}");
     }

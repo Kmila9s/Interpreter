@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Interpreter.Ir.Values;
 using Interpreter.Services;
 using Parser.Models;
 
@@ -48,19 +49,19 @@ public sealed partial class AssignmentTarget
     /// (<paramref name="immediate"/>), otherwise as a zero-delay scheduled
     /// update. A partial write whose selectors do not resolve is dropped.
     /// </summary>
-    public void Assign(SignalScheduler? scheduler, object value, int sourceLine, bool immediate)
+    public void Assign(EvalContext ctx, SignalScheduler? scheduler, object value, int sourceLine, bool immediate)
     {
         if (immediate || scheduler is null)
         {
             (int Start, int Width)? span;
             try
             {
-                if (!TryEncode(ref value, out span)) return;
+                if (!TryEncode(ctx, ref value, out span)) return;
             }
             catch (SimulationRuntimeException e) { throw e.At(sourceLine); }
-            Write(value, span);
+            Write(ctx, value, span);
         }
-        else Schedule(scheduler, [new WaveformElement(value, 0)], sourceLine, DelayMechanism.Inertial, -1);
+        else Schedule(ctx, scheduler, [new WaveformElement(value, 0)], sourceLine, DelayMechanism.Inertial, -1);
     }
 
     /// <summary>
@@ -68,16 +69,17 @@ public sealed partial class AssignmentTarget
     /// process's driver of <see cref="Base"/> (the part named by the selectors,
     /// resolved now; a dynamic index makes the driver cover the whole object).
     /// </summary>
-    public void Schedule(SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
+    public void Schedule(EvalContext ctx, SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
         DelayMechanism mechanism, long rejectFs)
     {
+        var signal = ctx.ObjectOf(Base);
         // A signal formal associated with a part of a signal (C3): an assignment to it drives that part.
-        if (PartActuals.TryGetValue(Base.Cell, out var part))
+        if (PartActuals.TryGetValue(signal, out var part))
         {
             if (IsPartial)
                 throw new SimulationRuntimeException(
                     $"an assignment to a part of signal formal \"{Base.Name}\", whose actual is a part of a signal, is not supported yet; assign the whole formal", sourceLine);
-            part.Schedule(scheduler, elements, sourceLine, mechanism, rejectFs);
+            part.Schedule(ctx, scheduler, elements, sourceLine, mechanism, rejectFs);
             return;
         }
         (int Start, int Width)? span = null;
@@ -87,12 +89,12 @@ public sealed partial class AssignmentTarget
             for (int i = 0; i < elements.Count; i++)
             {
                 object value = elements[i].Value;
-                if (!TryEncode(ref value, out span)) return;
+                if (!TryEncode(ctx, ref value, out span)) return;
                 encoded[i] = elements[i] with { Value = value };
             }
         }
         catch (SimulationRuntimeException e) { throw e.At(sourceLine); }
-        scheduler.ScheduleWaveform(Base.Cell, encoded, sourceLine, span, wholeDriver: IsPartial && !Path.IsStatic, mechanism, rejectFs);
+        scheduler.ScheduleWaveform(signal, encoded, sourceLine, span, wholeDriver: IsPartial && !Path.IsStatic, mechanism, rejectFs);
     }
 
     // The cells of signal formals whose actual is a part of a signal, and that part (C3).
@@ -102,15 +104,15 @@ public sealed partial class AssignmentTarget
     internal static void DrivesPart(Variable formalCell, AssignmentTarget actual) => PartActuals.AddOrUpdate(formalCell, actual);
 
     /// <summary>Drives <paramref name="value"/> from outside the design (the stimulus of an <c>inout</c> port, see <see cref="SignalScheduler.DriveExternal"/>).</summary>
-    public void DriveExternal(SignalScheduler scheduler, object value)
+    public void DriveExternal(EvalContext ctx, SignalScheduler scheduler, object value)
     {
-        if (TryEncode(ref value, out var span)) scheduler.DriveExternal(Base.Cell, value, span);
+        if (TryEncode(ctx, ref value, out var span)) scheduler.DriveExternal(ctx.ObjectOf(Base), value, span);
     }
 
     /// <summary>Writes <paramref name="value"/> now (variables, external stimulus).</summary>
-    public void WriteNow(object value)
+    public void WriteNow(EvalContext ctx, object value)
     {
-        if (TryEncode(ref value, out var span)) Write(value, span);
+        if (TryEncode(ctx, ref value, out var span)) Write(ctx, value, span);
     }
 
     /// <summary>
@@ -118,17 +120,18 @@ public sealed partial class AssignmentTarget
     /// for it (field encoding or logic bits); false when the selectors do not
     /// resolve now (dynamic index out of range) and the write is dropped.
     /// </summary>
-    private bool TryEncode(ref object value, out (int Start, int Width)? span)
+    private bool TryEncode(EvalContext ctx, ref object value, out (int Start, int Width)? span)
     {
         span = null;
         if (!IsPartial)
         {
+            var shape = ctx.ShapeOf(Base);
             // G87: a whole vector write stores the bits, never the `(others=>X)` marker.
-            if (Base.Layout is null && Base.ElementSize == 0) value = HdlLiteral.ExpandOthers(value, Base.Size);
-            value = CheckBounds(value);
+            if (shape.Layout is null && shape.ElementSize == 0) value = HdlLiteral.ExpandOthers(value, shape.Size);
+            value = CheckBounds(ctx, shape, value);
             return true;
         }
-        if (Path.Resolve() is not { } at) return false;
+        if (Path.Resolve(ctx) is not { } at) return false;
         span = (at.Start, at.Width);
         value = at.Field is { } field ? FieldCodec.Encode(field, value) : FieldCodec.LogicBits(value, at.Width);
         return true;
@@ -139,11 +142,10 @@ public sealed partial class AssignmentTarget
     /// its subtype's range (<c>natural</c>, <c>range 0 to 9</c>; the base type
     /// <c>integer</c> itself wraps, unchecked), or a logic vector of another length — which a
     /// permissive run (rule 26) aligns to the right instead, like <c>resize</c>, with a notice.
-    /// Returns the value to write.
+    /// Returns the value to write. <paramref name="b"/> is the object's shape in this run.
     /// </summary>
-    private object CheckBounds(object value)
+    private object CheckBounds(EvalContext ctx, Variable b, object value)
     {
-        var b = Base;
         if (b.ScalarRange is { } range && value switch { int i => i, long l => l, _ => (long?)null } is long n
             && (n < range.Low || n > range.High))
             throw new SimulationRuntimeException(
@@ -152,32 +154,24 @@ public sealed partial class AssignmentTarget
             && value is string bits && bits.Length != b.Size && bits.Length > 0 && StdLogic.IsVector(bits))
         {
             string ghdl = $"bound check failure: \"{b.Name}\" is {b.Size} bits wide, assigned a {bits.Length}-bit value \"{bits}\"";
-            if (Ir.Values.EvalContext.StrictRun) throw new SimulationRuntimeException(ghdl);
+            if (ctx.Strict) throw new SimulationRuntimeException(ghdl);
             string fitted = VectorIndexing.Fit(bits, b.Size);
-            WidthNotice(ghdl, fitted);
+            if (ctx.FirstNotice(this))
+                ctx.Simulation.Reports.Emit($"{ghdl} (GHDL stops here); Kmila aligns it to the right and writes \"{fitted}\" (further mismatches of \"{b.Name}\" are aligned the same way)", "warning");
             return fitted;
         }
         // Rule 26: a vector into a std_logic/bit object keeps its rightmost (least significant) bit.
-        if (!Ir.Values.EvalContext.StrictRun && b.Type is Constants.DATATYPES.STD_LOGIC or Constants.DATATYPES.BIT
+        if (!ctx.Strict && b.Type is Constants.DATATYPES.STD_LOGIC or Constants.DATATYPES.BIT
             && b.Size <= 1 && b.Layout is null && b.ElementSize == 0 && b.ArrayLength == 0
             && value is string several && several.Length > 1 && StdLogic.IsVector(several))
             return several[^1..];
         return value;
     }
 
-    // One notice per target and run: what GHDL stops with, and the aligned value Kmila wrote.
-    private bool _widthNoticed;
-    private void WidthNotice(string ghdl, string fitted)
-    {
-        if (_widthNoticed) return;
-        _widthNoticed = true;
-        Services.ReportBus.Instance.Emit($"{ghdl} (GHDL stops here); Kmila aligns it to the right and writes \"{fitted}\" (further mismatches of \"{Base.Name}\" are aligned the same way)", "warning");
-    }
-
-    private void Write(object value, (int Start, int Width)? span) =>
-        Base.Value = span is { } part
-            ? VectorIndexing.Write(Base, Base.Value?.ToString() ?? string.Empty, part, (string)value)
-            : value;
+    private void Write(EvalContext ctx, object value, (int Start, int Width)? span) =>
+        ctx.Write(Base, span is { } part
+            ? VectorIndexing.Write(ctx.ShapeOf(Base), ctx.Read(Base)?.ToString() ?? string.Empty, part, (string)value)
+            : value);
 
     /// <summary>
     /// Splits an index text at a top-level <c>to</c>/<c>downto</c>:

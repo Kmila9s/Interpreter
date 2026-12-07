@@ -69,13 +69,13 @@ public sealed class IndexValue
     /// The index value now, or null when it cannot be resolved (e.g. an uninitialised signal); any integer
     /// is an index — a range may be negative (<c>sfixed(3 downto -4)</c>, C24b).
     /// </summary>
-    public int? Evaluate()
+    internal int? Evaluate(Ir.Values.EvalContext ctx)
     {
         if (_literal is int fixedIndex) return fixedIndex;
         if (Source is not null)
         {
             // A variable index (loop iterator, integer signal) is decimal.
-            return Source.Value switch
+            return ctx.Read(Source) switch
             {
                 int i => i,
                 long l => (int)l,
@@ -85,7 +85,7 @@ public sealed class IndexValue
         if (_expression is null) return null;
         try
         {
-            var value = _expression.EvaluateArgument(out var form);
+            var value = _expression.EvaluateArgument(ctx, out var form);
             return Services.Operator.TryNumber(value, form, out var n) ? (int)n : null;
         }
         catch (Exception e) when (e is not (SimulationRuntimeException or Services.Execution.FunctionEndedRun))

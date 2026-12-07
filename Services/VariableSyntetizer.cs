@@ -660,7 +660,7 @@ public class VariableSyntetizer : ISControl
                 // Check if it's a standard function
                 if (StandardFunctions.IsStandardFunction(identifierName))
                 {
-                    varValue = StandardFunctions.EvaluateFunction(identifierName, args.ToArray(), _comparator);
+                    varValue = StandardFunctions.EvaluateFunction(Ir.Values.EvalContext.Elaboration(DesignContext.Current), identifierName, args.ToArray(), _comparator);
                 }
                 else
                 {
@@ -949,7 +949,7 @@ public class VariableSyntetizer : ISControl
         {
             var scope = new HashSet<Variable>(_comparator);
             scope.UnionWith(Variables);
-            return Aggregate.Parse(group, _currentShape, scope).Bits();
+            return Aggregate.Parse(group, _currentShape, scope).Bits(Ir.Values.EvalContext.Elaboration(DesignContext.Current));
         }
 
         // A parenthesized literal is the literal (`("0110")`, G96: the `(` was kept as element 0).
@@ -1136,7 +1136,7 @@ public class VariableSyntetizer : ISControl
     {
         var scope = new HashSet<Variable>(_comparator);
         scope.UnionWith(Variables);
-        foreach (var p in parameters) scope.Add(p.CreateVariable());
+        foreach (var p in parameters) scope.Add(p.CreateVariable(PackageRegistry.Instance));
         var types = new TypeRegistry();
         foreach (var t in (_typeRegistry?.Types.Values ?? []).Concat(ParsedTypes.Types.Values)) types.TryRegister(t);
         _subprogramTypes = types;
@@ -1233,7 +1233,7 @@ public class VariableSyntetizer : ISControl
         foreach (var name in names)
         {
             var file = new Variable(name, string.Empty, Constants.DATATYPES.UNKNOWN) { TypeMark = "text" };
-            if (path is not null) TextioFiles.Declare(file, path, mode);
+            if (path is not null) TextioFiles.Declare(DesignContext.Current, file, path, mode);
             Variables.Add(file);
         }
     }

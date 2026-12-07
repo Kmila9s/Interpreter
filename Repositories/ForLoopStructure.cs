@@ -266,18 +266,18 @@ public class ForLoopStructure : ISControl
     /// The range for one execution of the loop, evaluated when it is entered (LRM: once per
     /// loop entry): a bound over a signal or a variable takes its current value.
     /// </summary>
-    public (int Start, int End) Bounds() => (Current(_startExpr, RangeStart), Current(_endExpr, RangeEnd));
+    internal (int Start, int End) Bounds(Ir.Values.EvalContext ctx) => (Current(ctx, _startExpr, RangeStart), Current(ctx, _endExpr, RangeEnd));
 
     // The direction of a range each call gives ('ascending of its object, flipped for 'reverse_range); null: static.
     private Ir.IrExpr? _ascendingExpr;
     private bool _reverse;
 
     /// <summary>The direction now: <see cref="IsAscending"/>, or — for a range each call gives — its object's, read on entry.</summary>
-    public bool AscendingNow() => _ascendingExpr is null ? IsAscending : _ascendingExpr.Holds() != _reverse;
+    internal bool AscendingNow(Ir.Values.EvalContext ctx) => _ascendingExpr is null ? IsAscending : _ascendingExpr.Holds(ctx) != _reverse;
 
-    private static int Current(Ir.IrExpr? bound, int parsed) =>
+    private static int Current(Ir.Values.EvalContext ctx, Ir.IrExpr? bound, int parsed) =>
         bound is null ? parsed
-        : bound.Evaluate() switch
+        : bound.Evaluate(ctx) switch
         {
             int i => i,
             long l => (int)l,

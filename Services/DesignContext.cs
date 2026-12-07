@@ -49,6 +49,14 @@ public sealed class DesignContext
     /// <summary>The <c>std.textio</c> files the design declares open (<c>file f : text open read_mode is "data.txt"</c>), by their file object.</summary>
     internal System.Runtime.CompilerServices.ConditionalWeakTable<Parser.Models.Variable, Models.TextioFiles.DeclaredOpen> TextioDeclared { get; } = new();
 
+    /// <summary>
+    /// What evaluating during the load owns (v3.2.7 C3a): the messages of an initializer or a constant folded while the
+    /// design is read, and the readers of the files the design declares open (an initializer may read one), shared by
+    /// the load's evaluations as GHDL's elaboration does. A run has its own (<see cref="SimulationContext"/>).
+    /// </summary>
+    internal SimulationContext Elaboration => LazyInitializer.EnsureInitialized(ref _elaboration);
+    private SimulationContext? _elaboration;
+
     /// <summary>The folder the design's relative <c>std.textio</c> file names open from (its project, as GHDL's working directory); null: the current directory.</summary>
     public string? TextioDirectory { get; set; }
 

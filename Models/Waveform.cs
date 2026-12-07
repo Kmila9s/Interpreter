@@ -60,7 +60,7 @@ public sealed partial class Waveform
         }
         TimeExpr?[] delays = [.. elements.Select(e => e.After is null ? null : TimeExpr.Compile(e.After, scope, line))];
         long?[] folded = [.. elements.Select((e, i) => e.After is null ? 0L
-            : delays[i] is { IsStatic: true } d && d.TryEvaluateFs(out long fs) ? (long?)fs : null)];
+            : delays[i] is { IsStatic: true } d && d.TryEvaluateFs(Ir.Values.EvalContext.Elaboration(Services.DesignContext.Current), out long fs) ? (long?)fs : null)];
         return new Waveform
         {
             Mechanism = mechanism, Reject = reject, Elements = elements, _folded = folded, _delays = delays,
@@ -99,14 +99,14 @@ public sealed partial class Waveform
     internal IEnumerable<Ir.IrExpr> DelayExpressions => _delays.Append(_reject).OfType<TimeExpr>().Select(d => d.Expression);
 
     /// <summary>The delay in fs of element <paramref name="index"/>: folded, else evaluated now.</summary>
-    public long ElementDelayFs(int index, int line) =>
-        _folded[index] ?? Evaluate(_delays[index], Elements[index].After!, line);
+    public long ElementDelayFs(Ir.Values.EvalContext ctx, int index, int line) =>
+        _folded[index] ?? Evaluate(ctx, _delays[index], Elements[index].After!, line);
 
     /// <summary>The pulse-rejection limit in fs, evaluated now (negative = none written: the first delay).</summary>
-    public long RejectFs(int line) => Reject is null ? -1 : Evaluate(_reject, Reject, line);
+    public long RejectFs(Ir.Values.EvalContext ctx, int line) => Reject is null ? -1 : Evaluate(ctx, _reject, Reject, line);
 
-    private static long Evaluate(TimeExpr? delay, string text, int line) =>
-        delay is not null && delay.TryEvaluateFs(out long fs) ? fs
+    private static long Evaluate(Ir.Values.EvalContext ctx, TimeExpr? delay, string text, int line) =>
+        delay is not null && delay.TryEvaluateFs(ctx, out long fs) ? fs
         : throw new SimulationRuntimeException($"the delay \"{text}\" is not a time now: it needs a time unit or a time object (e.g. 'after 10 ns')", line);
 
     [GeneratedRegex(@"^\s*(?:(?<transport>transport)\b|reject\b(?<reject>.+?)\binertial\b|inertial\b)", RegexOptions.IgnoreCase | RegexOptions.Singleline)]

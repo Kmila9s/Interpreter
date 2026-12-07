@@ -80,7 +80,7 @@ public class ProcedureCallStatement : ISControl
     /// when an actual's shape is known only while running.
     /// </summary>
     internal SubprogramBody? DescribedBody =>
-        _definition is null || NeedsRuntimeShape() ? null : _described ??= SubprogramBody.Shaped(_definition, i => FormalFor(i, null), _variables);
+        _definition is null || NeedsRuntimeShape() ? null : _described ??= SubprogramBody.Shaped(_definition, i => FormalFor(Ir.Values.EvalContext.Elaboration(Services.DesignContext.Current), i, null), _variables);
 
     private SubprogramBody? _described;
 
@@ -119,29 +119,29 @@ public class ProcedureCallStatement : ISControl
     /// A new call of the procedure, its actuals evaluated now (copy-in), not yet entered;
     /// null when the procedure has no body.
     /// </summary>
-    public Activation? Activate()
+    public Activation? Activate(Ir.Values.EvalContext ctx)
     {
         if (_definition is null) return null;
         var values = new object?[_valueActuals.Length];
-        for (int i = 0; i < values.Length; i++) values[i] = _valueActuals[i]?.Evaluate();
+        for (int i = 0; i < values.Length; i++) values[i] = _valueActuals[i]?.Evaluate(ctx);
         var body = _body!;
         var cells = new Variable[values.Length];
         for (int i = 0; i < cells.Length; i++)
         {
             // A formal whose range each call gives takes this actual's (v3.2.5 D7).
-            cells[i] = _signalActuals[i] is { } signal ? signal.Cell
-                : Activation.CopyIn(body, i, values[i], body.Formals[i].FormalRangePerCall ? FormalFor(i, values[i]) : null);
+            cells[i] = _signalActuals[i] is { } signal ? ctx.ObjectOf(signal)
+                : Activation.CopyIn(body, i, values[i], body.Formals[i].FormalRangePerCall ? FormalFor(ctx, i, values[i]) : null);
             if (_partTargets[i] is { } part) AssignmentTarget.DrivesPart(cells[i], part);
         }
         return new Activation(body, cells, _copyOut, _refreshed);
     }
 
     /// <summary>The formal <paramref name="index"/> shaped for this call (an unconstrained formal takes its actual's shape).</summary>
-    private Variable FormalFor(int index, object? value)
+    private Variable FormalFor(Ir.Values.EvalContext ctx, int index, object? value)
     {
         var parameter = _definition!.Parameters[index];
         var actual = _signalActuals[index] ?? _actualObjects[index];
-        return parameter.CreateVariable(actual?.Value ?? value, actual);
+        return parameter.CreateVariable(ctx.Design.Packages, actual is null ? value : ctx.Read(actual), actual is null ? null : ctx.ShapeOf(actual));
     }
 
     /// <summary>Reads <c>name [( association_list )] ;</c> and binds it to the procedure.</summary>
@@ -236,12 +236,12 @@ public class ProcedureCallStatement : ISControl
                     _partTargets[i] = AssignmentTarget.Resolve(actual, _variables)
                         ?? throw new ParserException(
                             $"the actual of {formals[i].Mode.ToString().ToLowerInvariant()} signal formal \"{formals[i].Name}\" of \"{ProcedureName}\" must be a signal or a part of one (\"{actual}\" is neither)", _line, 0, actual);
-                _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShape);
+                _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShapeIn(Services.PackageRegistry.Instance));
                 refreshed.Add((i, _valueActuals[i]!));
                 continue;
             }
             _actualObjects[i] = obj;
-            _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShape);
+            _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShapeIn(Services.PackageRegistry.Instance));
             if (formals[i].Mode is ParameterMode.Out or ParameterMode.InOut && AssignmentTarget.Resolve(actual, _variables) is { } target)
                 copyOut.Add((i, target));
         }

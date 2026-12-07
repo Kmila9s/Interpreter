@@ -9,5 +9,5 @@ namespace Interpreter.Models;
 public sealed class NowOperand : IDeferredOperand
 {
     /// <inheritdoc/>
-    public Variable Evaluate() => PhysicalTime.Value(Services.SignalAttributeHandler.Instance.NowFs, "now");
+    public Variable Evaluate(Ir.Values.EvalContext ctx) => PhysicalTime.Value(ctx.Simulation.Signals.NowFs, "now");
 }

@@ -55,12 +55,12 @@ public sealed class WaitForStatement : ISControl
     private Interpreter.Models.TimeExpr? _delay;
 
     /// <summary>The timeout in fs when it is fixed when parsed; null when it reads objects (evaluated when the wait starts) or there is none.</summary>
-    internal long? StaticTimeoutFs => !IsTimed ? null : _delay is null || _delay.IsStatic ? CurrentDelayFs() : null;
+    internal long? StaticTimeoutFs => !IsTimed ? null : _delay is null ? DelayFs : null;
 
-    /// <summary>The delay of this execution, in femtoseconds.</summary>
-    public long CurrentDelayFs() =>
+    /// <summary>The delay of this execution in <paramref name="ctx"/>, in femtoseconds.</summary>
+    internal long CurrentDelayFs(Ir.Values.EvalContext ctx) =>
         _delay is null ? DelayFs
-        : _delay.TryEvaluateFs(out long fs) ? fs
+        : _delay.TryEvaluateFs(ctx, out long fs) ? fs
         : throw new SimulationRuntimeException($"the delay of this 'wait for' is not a time now (its expression read a value without a time unit)", _line);
 
     /// <summary>True when this is <c>wait for X unit;</c> — schedule a resume.</summary>
@@ -227,7 +227,7 @@ public sealed class WaitForStatement : ISControl
             IsTerminal = false;
             return;
         }
-        if (delay is null || !delay.TryEvaluateFs(out long fs))
+        if (delay is null || !delay.TryEvaluateFs(Ir.Values.EvalContext.Elaboration(Services.DesignContext.Current), out long fs))
             throw new ParserException($"the delay of 'wait for {text}' is not a time: it needs a time unit or a time object (e.g. 'wait for 10 ns;')", tokens[0]);
         DelayFs = fs;
         // `wait for 0 ns` resumes in the next delta cycle (G116): timed, never terminal.
@@ -268,10 +268,10 @@ public sealed class WaitForStatement : ISControl
     /// True when the process may resume: the <c>until</c> condition holds, or —
     /// for <c>wait on</c> without a condition — any event on the sensitivity set.
     /// </summary>
-    public bool EvaluateCondition()
+    internal bool EvaluateCondition(Ir.Values.EvalContext ctx)
     {
         if (Condition == null) return IsCondition;
-        return Condition.Holds();
+        return Condition.Holds(ctx);
     }
 
 }

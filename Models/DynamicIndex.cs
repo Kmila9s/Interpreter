@@ -99,51 +99,51 @@ public class DynamicIndex
     };
 
     // The object read now: the source, or the call's current result.
-    private Variable? CurrentSource() => Call switch
+    private Variable? CurrentSource(Ir.Values.EvalContext ctx) => Call switch
     {
         null => Source,
-        DeferredUserFunction u => u.Evaluate(),
-        DeferredFunction f => f.Evaluate(),
+        DeferredUserFunction u => u.Evaluate(ctx),
+        DeferredFunction f => f.Evaluate(ctx),
         Variable v => v,
         _ => null,
     };
 
     /// <summary>Resolves the index at runtime and returns the selected element as a Variable.</summary>
     /// <returns>The indexed element, or an unresolved ('U') value when the index cannot be resolved.</returns>
-    public Variable Evaluate()
+    public Variable Evaluate(Ir.Values.EvalContext ctx)
     {
-        var (name, value, type) = Read();
+        var (name, value, type, slice) = Read(ctx);
         var result = new Variable(name, value, type);
         // A slice keeps the indices it names (LRM 8.5): `f(a)(3 downto 1)` is indexed 3 downto 1.
-        if (_lastSlice is { } slice && value is string { Length: > 0 }) result.SetDeclaredRange(slice.Left, slice.Right, _sliceDownto);
+        if (slice is { } bounds && value is string { Length: > 0 }) result.SetDeclaredRange(bounds.Left, bounds.Right, _sliceDownto);
         return result;
     }
 
-    // The bounds of the slice read last.
-    private (int Left, int Right)? _lastSlice;
-
     /// <summary>The current value packed, and its form (what <see cref="Evaluate"/> returns, without the object; v3.2.5 C4).</summary>
-    internal Ir.IrValue EvaluateValue(out Ir.Values.OperandForm form)
+    internal Ir.IrValue EvaluateValue(Ir.Values.EvalContext ctx, out Ir.Values.OperandForm form)
     {
-        var (name, value, type) = Read();
+        var (name, value, type, _) = Read(ctx);
         return Ir.Values.ValueSetter.Packed(name, value, type, _arith, out form);
     }
 
     // The read's arithmetic: its source's unit (a part shares the source's name prefix), fixed when
     // the read is compiled (v3.2.5 C7).
     private readonly Signedness _arith;
-    // The names of the elements read so far (by index; -1 for an index that does not resolve).
-    private Dictionary<int, string>? _names;
+    // The names of the elements read so far (by index; int.MinValue for an index that does not resolve); runs on
+    // several threads may share a compiled design.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> _names = new();
 
-    // The element read now: its name, text and type.
-    private (string Name, object Value, Constants.DATATYPES Type) Read()
+    // The element read now: its name, text and type (and a slice's bounds).
+    private (string Name, object Value, Constants.DATATYPES Type, (int Left, int Right)? Slice) Read(Ir.Values.EvalContext ctx)
     {
         // Source can be null when the parser captured a function call as the
         // indexed name; return 'U' instead of aborting the whole run.
-        var source = CurrentSource();
-        string vec = source?.Value?.ToString() ?? "";
-        if (SliceRight is not null) return ReadSlice(source, vec);
-        int? index = Index.Evaluate();
+        var read = CurrentSource(ctx);
+        string vec = read is null ? "" : ctx.Read(read)?.ToString() ?? "";
+        // A slot whose range each call gives indexes with its call's range.
+        var source = read is null ? null : ctx.ShapeOf(read);
+        if (SliceRight is not null) return ReadSlice(ctx, source, vec);
+        int? index = Index.Evaluate(ctx);
         bool element = (source?.ElementSize ?? 0) > 1;
         int width = element ? source!.ElementSize : 1;
         // An unresolvable index still reads 'U'; a resolved one outside the range is a run-time error.
@@ -151,31 +151,28 @@ public class DynamicIndex
             : VectorIndexing.ElementAtRunTime(source, at, Math.Max(vec.Length, source.Size));
         if (span is { } sp && sp.Item1 + sp.Item2 > vec.Length) span = null;
         string value = span is { } s ? vec.Substring(s.Item1, s.Item2) : new string('U', width);
-        var names = _names ??= [];
-        int key = index ?? int.MinValue;
-        if (!names.TryGetValue(key, out var name))
+        string name = _names.GetOrAdd(index ?? int.MinValue, key =>
         {
             var srcName = Call is null ? Source?.Name ?? "unknown" : CallName;
-            names[key] = name = index is null ? $"{srcName}_dyn" : $"{srcName}_dyn_{index}";
-        }
+            return key == int.MinValue ? $"{srcName}_dyn" : $"{srcName}_dyn_{key}";
+        });
         // An integer, enumeration or real element is decoded (G129).
         if (span is not null && source is not null && FieldCodec.ElementSlot(source) is { } slot)
-            return (name, FieldCodec.DecodeValue(slot, value), Constants.DATATYPES.INTEGER);
+            return (name, FieldCodec.DecodeValue(slot, value), Constants.DATATYPES.INTEGER, null);
         return (name, value,
             source?.Type == Constants.DATATYPES.STRING ? Constants.DATATYPES.CHARACTER
-            : element ? Constants.DATATYPES.STD_LOGIC_VECTOR : Constants.DATATYPES.STD_LOGIC);
+            : element ? Constants.DATATYPES.STD_LOGIC_VECTOR : Constants.DATATYPES.STD_LOGIC, null);
     }
 
     // The slice read now (C12): the elements between its bounds, in the result's index range; a
     // null slice (`3 downto 4`) is empty; a bound outside the range is a run-time error, as in GHDL.
-    private (string Name, object Value, Constants.DATATYPES Type) ReadSlice(Variable? source, string vec)
+    private (string Name, object Value, Constants.DATATYPES Type, (int Left, int Right)? Slice) ReadSlice(Ir.Values.EvalContext ctx, Variable? source, string vec)
     {
         string name = $"{CallName}_slice";
         var type = source?.Type == Constants.DATATYPES.STRING ? Constants.DATATYPES.STRING : Constants.DATATYPES.STD_LOGIC_VECTOR;
-        if (Index.Evaluate() is not int left || SliceRight!.Evaluate() is not int right) return (name, string.Empty, type);
-        _lastSlice = (left, right);
-        if (source is null || vec.Length == 0) return (name, string.Empty, type);
-        if (_sliceDownto ? left < right : left > right) return (name, string.Empty, type);
+        if (Index.Evaluate(ctx) is not int left || SliceRight!.Evaluate(ctx) is not int right) return (name, string.Empty, type, null);
+        if (source is null || vec.Length == 0) return (name, string.Empty, type, (left, right));
+        if (_sliceDownto ? left < right : left > right) return (name, string.Empty, type, (left, right));
         var span = VectorIndexing.Range(source, left, right, vec.Length)
             ?? throw new SimulationRuntimeException(
                 $"slice ({left} {(_sliceDownto ? "downto" : "to")} {right}) out of bounds " +
@@ -183,6 +180,6 @@ public class DynamicIndex
                     ? $"({source.LeftBound} {(source.IsDownto ? "downto" : "to")} {source.RightBound})"
                     : $"({vec.Length / Math.Max(source.ElementSize, 1) - 1} downto 0)") +
                 $" of the result of \"{CallName}\"");
-        return (name, vec.Substring(span.Start, span.Width), type);
+        return (name, vec.Substring(span.Start, span.Width), type, (left, right));
     }
 }

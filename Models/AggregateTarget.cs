@@ -98,12 +98,12 @@ public sealed class AggregateTarget
         ExpressionWidthInference.TryComputeWidth(string.Join(" & ", _texts), scope);
 
     /// <summary>Bit widths of the elements now (each at least 1) and their total.</summary>
-    private (int[] Widths, int Total) Widths()
+    private (int[] Widths, int Total) Widths(Ir.Values.EvalContext ctx)
     {
         var widths = new int[Elements.Count];
         int total = 0;
         for (int i = 0; i < widths.Length; i++)
-            total += widths[i] = Math.Max(Elements[i].Path.Resolve()?.Width ?? 1, 1);
+            total += widths[i] = Math.Max(Elements[i].Path.Resolve(ctx)?.Width ?? 1, 1);
         return (widths, total);
     }
 
@@ -111,24 +111,24 @@ public sealed class AggregateTarget
     /// Writes <paramref name="value"/> over the elements, left to right, with the
     /// same immediate/scheduled semantics as <see cref="AssignmentTarget.Assign"/>.
     /// </summary>
-    public void Assign(SignalScheduler? scheduler, object value, int sourceLine, bool immediate)
+    public void Assign(Ir.Values.EvalContext ctx, SignalScheduler? scheduler, object value, int sourceLine, bool immediate)
     {
-        var (widths, total) = Widths();
+        var (widths, total) = Widths(ctx);
         string bits = VectorIndexing.Fit(FieldCodec.LogicBits(value, total), total);
         for (int i = 0, at = 0; i < widths.Length; at += widths[i], i++)
-            Elements[i].Assign(scheduler, bits.Substring(at, widths[i]), sourceLine, immediate);
+            Elements[i].Assign(ctx, scheduler, bits.Substring(at, widths[i]), sourceLine, immediate);
     }
 
     /// <summary>Schedules the waveform <paramref name="elements"/> over the elements, left to right.</summary>
-    public void Schedule(SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
+    public void Schedule(Ir.Values.EvalContext ctx, SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
         DelayMechanism mechanism, long rejectFs)
     {
-        var (widths, total) = Widths();
+        var (widths, total) = Widths(ctx);
         var bits = elements.Select(e => VectorIndexing.Fit(FieldCodec.LogicBits(e.Value, total), total)).ToArray();
         for (int i = 0, at = 0; i < widths.Length; at += widths[i], i++)
         {
             int from = at, width = widths[i];
-            Elements[i].Schedule(scheduler, [.. elements.Select((e, k) => e with { Value = bits[k].Substring(from, width) })],
+            Elements[i].Schedule(ctx, scheduler, [.. elements.Select((e, k) => e with { Value = bits[k].Substring(from, width) })],
                 sourceLine, mechanism, rejectFs);
         }
     }

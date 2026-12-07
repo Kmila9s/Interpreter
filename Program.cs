@@ -794,7 +794,7 @@ class Program
                             }
                         }
 
-                        value = StandardFunctions.EvaluateFunction(funcName, args.ToArray(), new HashSet<Variable>());
+                        value = StandardFunctions.EvaluateFunction(Interpreter.Ir.Values.EvalContext.Elaboration(DesignContext.Current), funcName, args.ToArray(), new HashSet<Variable>());
                     }
                     else
                     {

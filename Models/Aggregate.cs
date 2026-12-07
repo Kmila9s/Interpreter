@@ -85,20 +85,22 @@ public sealed class Aggregate : IDeferredOperand
     private int Width => _shape?.Layout?.Width ?? Math.Max(_shape?.Size ?? 0, 0);
 
     /// <summary>Evaluates every element now and returns the packed bits.</summary>
-    public string Bits()
+    public string Bits(Ir.Values.EvalContext ctx)
     {
-        if (_shape?.Layout is { } layout) return RecordBits(layout);
-        if (_shape is null || _shape.Size <= 0)
-            return string.Concat(_elements.Select(e => FieldCodec.LogicBits(ValueOf(e), 1)));
-        return ArrayBits(_shape);
+        // The target's shape in this run (a local sized at each call has its call's).
+        var shape = _shape is null ? null : ctx.ShapeOf(_shape);
+        if (shape?.Layout is { } layout) return RecordBits(ctx, layout);
+        if (shape is null || shape.Size <= 0)
+            return string.Concat(_elements.Select(e => FieldCodec.LogicBits(ValueOf(ctx, e), 1)));
+        return ArrayBits(ctx, shape);
     }
 
     /// <inheritdoc/>
-    public Variable Evaluate()
+    public Variable Evaluate(Ir.Values.EvalContext ctx)
     {
-        string bits = Bits();
+        string bits = Bits(ctx);
         var value = new Variable("Aggregate", bits, Constants.DATATYPES.STD_LOGIC_VECTOR, bits.Length);
-        if (_shape is not null) value.CopyShapeFrom(_shape);
+        if (_shape is not null) value.CopyShapeFrom(ctx.ShapeOf(_shape));
         return value;
     }
 
@@ -132,7 +134,7 @@ public sealed class Aggregate : IDeferredOperand
         _ => throw new InvalidOperationException($"internal: aggregate choice {c.GetType().Name} has no IR form"),
     };
 
-    private string RecordBits(RecordLayout layout)
+    private string RecordBits(Ir.Values.EvalContext ctx, RecordLayout layout)
     {
         var parts = new string?[layout.Fields.Count];
         Element? others = null;
@@ -141,7 +143,7 @@ public sealed class Aggregate : IDeferredOperand
         {
             if (e.Choices is null)
             {
-                if (position < parts.Length) parts[position] = FieldBits(e, layout.Fields[position]);
+                if (position < parts.Length) parts[position] = FieldBits(ctx, e, layout.Fields[position]);
                 position++;
                 continue;
             }
@@ -149,15 +151,15 @@ public sealed class Aggregate : IDeferredOperand
             {
                 if (choice is OthersChoice) others = e;
                 else if (choice is NameChoice n && layout.IndexOf(n.Name) is int i and >= 0)
-                    parts[i] = FieldBits(e, layout.Fields[i]);
+                    parts[i] = FieldBits(ctx, e, layout.Fields[i]);
             }
         }
         for (int i = 0; i < parts.Length; i++)
-            parts[i] ??= others is not null ? FieldBits(others, layout.Fields[i]) : FieldCodec.DefaultBits(layout.Fields[i]);
+            parts[i] ??= others is not null ? FieldBits(ctx, others, layout.Fields[i]) : FieldCodec.DefaultBits(layout.Fields[i]);
         return string.Concat(parts);
     }
 
-    private string ArrayBits(Variable shape)
+    private string ArrayBits(Ir.Values.EvalContext ctx, Variable shape)
     {
         int unit = shape.ElementSize > 1 ? shape.ElementSize : 1;
         // An unconstrained array type takes its length from the positional elements (G99).
@@ -169,7 +171,7 @@ public sealed class Aggregate : IDeferredOperand
         {
             if (e.Choices is null)
             {
-                if (position < parts.Length) parts[position] = UnitBits(e, unit, shape.ElementShape);
+                if (position < parts.Length) parts[position] = UnitBits(ctx, e, unit, shape.ElementShape);
                 position++;
                 continue;
             }
@@ -177,34 +179,34 @@ public sealed class Aggregate : IDeferredOperand
             {
                 if (choice is OthersChoice) { others = e; continue; }
                 if (choice is not IndexChoice ix) continue;
-                if (ix.Left.Evaluate() is not int left || (ix.Right is null ? left : ix.Right.Evaluate()) is not int right) continue;
-                string bits = UnitBits(e, unit, shape.ElementShape);
+                if (ix.Left.Evaluate(ctx) is not int left || (ix.Right is null ? left : ix.Right.Evaluate(ctx)) is not int right) continue;
+                string bits = UnitBits(ctx, e, unit, shape.ElementShape);
                 for (int index = Math.Min(left, right); index <= Math.Max(left, right); index++)
                     if (VectorIndexing.Element(shape, index, width) is { } slot)
                         parts[slot.Start / unit] = bits;
             }
         }
-        string fill = others is not null ? UnitBits(others, unit, shape.ElementShape) : new string('U', unit);
+        string fill = others is not null ? UnitBits(ctx, others, unit, shape.ElementShape) : new string('U', unit);
         for (int i = 0; i < parts.Length; i++)
             parts[i] ??= fill;
         return string.Concat(parts);
     }
 
-    private string FieldBits(Element e, FieldSlot field) =>
+    private string FieldBits(Ir.Values.EvalContext ctx, Element e, FieldSlot field) =>
         NestedFor(e, field.Shape) is { } nested
-            ? VectorIndexing.Fit(nested.Bits(), field.Width)
+            ? VectorIndexing.Fit(nested.Bits(ctx), field.Width)
             : field.Kind == FieldKind.Vector
-                ? VectorBits(ValueOf(e), field.Width)
-                : FieldCodec.Encode(field, ValueOf(e));
+                ? VectorBits(ValueOf(ctx, e), field.Width)
+                : FieldCodec.Encode(field, ValueOf(ctx, e));
 
-    private string UnitBits(Element e, int width, Variable? elementShape)
+    private string UnitBits(Ir.Values.EvalContext ctx, Element e, int width, Variable? elementShape)
     {
         // An integer, enumeration or real element is encoded like a record field (G129).
-        if (e.NestedInner is null && FieldCodec.ElementSlot(elementShape, width) is { } slot) return FieldCodec.Encode(slot, ValueOf(e));
-        if (e.NestedInner is null) return VectorBits(ValueOf(e), width);
+        if (e.NestedInner is null && FieldCodec.ElementSlot(elementShape, width) is { } slot) return FieldCodec.Encode(slot, ValueOf(ctx, e));
+        if (e.NestedInner is null) return VectorBits(ValueOf(ctx, e), width);
         if (elementShape is null && !_unitShapes.TryGetValue(width, out elementShape))
             _unitShapes[width] = elementShape = new Variable { Type = Constants.DATATYPES.STD_LOGIC_VECTOR, Size = width };
-        return VectorIndexing.Fit(NestedFor(e, elementShape)!.Bits(), width);
+        return VectorIndexing.Fit(NestedFor(e, elementShape)!.Bits(ctx), width);
     }
 
     /// <summary>The element's value as a nested aggregate of <paramref name="shape"/>, when it is one.</summary>
@@ -216,12 +218,12 @@ public sealed class Aggregate : IDeferredOperand
         return nested;
     }
 
-    private object? ValueOf(Element e)
+    private object? ValueOf(Ir.Values.EvalContext ctx, Element e)
     {
         if (e.Literal is not null) return e.Literal;
-        return e.Value!.Evaluate() switch
+        return e.Value!.Evaluate(ctx) switch
         {
-            Variable v => v.Value,
+            Variable v => ctx.Read(v),
             var other => other,
         };
     }

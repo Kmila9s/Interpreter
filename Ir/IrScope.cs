@@ -7,8 +7,8 @@ namespace Interpreter.Ir;
 /// Which <see cref="IrSignal"/> a parsed object stands for, inside one design or one subprogram
 /// body (v3.2.4 D). The expression tree and the statement views resolve their operands here.
 /// Keyed by the object itself (reference), never by name (<see cref="Variable"/> compares by
-/// name) and never by its run cell (<see cref="Variable.Cell"/> follows a subprogram slot to
-/// whatever it is bound to while running).
+/// name) and never by what stands for it in a run (<see cref="Values.EvalContext.ObjectOf"/> follows a
+/// subprogram slot to its call's cell).
 /// </summary>
 internal sealed class IrScope(IrScope? parent = null)
 {

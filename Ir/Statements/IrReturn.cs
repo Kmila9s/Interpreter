@@ -25,10 +25,12 @@ public sealed class IrReturn : IrStatement
         var postfix = Value.Postfix;
         bool concatenation = postfix.Length > 1 && postfix[^1] is Services.Operator { OperatorName: "&" };
         // An object, or a call whose result has its range (`return to_fixed(…)`, C24b): that range.
-        var result = Value.EvaluateResult();
-        object value = result.Value!;
-        (int, int, bool)? objectRange = postfix is [global::Parser.Models.Variable or Models.DeferredUserFunction] && result.HasDeclaredRange
-            ? (result.LeftBound!.Value, result.RightBound!.Value, result.IsDownto)
+        var ctx = x.Context;
+        var result = Value.EvaluateResult(ctx);
+        object value = ctx.Read(result);
+        var shape = ctx.ShapeOf(result);
+        (int, int, bool)? objectRange = postfix is [global::Parser.Models.Variable or Models.DeferredUserFunction] && shape.HasDeclaredRange
+            ? (shape.LeftBound!.Value, shape.RightBound!.Value, shape.IsDownto)
             : null;
         return Flow.Return(concatenation || objectRange is not null ? new ReturnedValue(value, concatenation, objectRange) : value);
     }

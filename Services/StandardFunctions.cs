@@ -31,10 +31,10 @@ namespace Interpreter.Services;
 public static partial class StandardFunctions
 {
     /// <summary>IEEE <c>rising_edge(s)</c> (see <see cref="SignalAttributeHandler.IsRisingEdge"/>).</summary>
-    public static bool RisingEdge(Variable signal) => SignalAttributeHandler.Instance.IsRisingEdge(signal);
+    internal static bool RisingEdge(Ir.Values.EvalContext ctx, Variable signal) => ctx.Simulation.Signals.IsRisingEdge(ctx, signal);
 
     /// <summary>IEEE <c>falling_edge(s)</c> (see <see cref="SignalAttributeHandler.IsFallingEdge"/>).</summary>
-    public static bool FallingEdge(Variable signal) => SignalAttributeHandler.Instance.IsFallingEdge(signal);
+    internal static bool FallingEdge(Ir.Values.EvalContext ctx, Variable signal) => ctx.Simulation.Signals.IsFallingEdge(ctx, signal);
 
     /// <summary>The storage type of a standard function's result (the single table for every call path).</summary>
     public static DATATYPES ResultType(string functionName, IReadOnlyList<object> args) => functionName.ToLowerInvariant() switch
@@ -230,7 +230,7 @@ public static partial class StandardFunctions
     /// <summary>
     /// Evaluates a standard function call.
     /// </summary>
-    public static object EvaluateFunction(string functionName, object[] arguments, HashSet<Variable> variables)
+    public static object EvaluateFunction(Ir.Values.EvalContext ctx, string functionName, object[] arguments, HashSet<Variable> variables)
     {
         switch (Canonical(functionName))
         {
@@ -239,7 +239,7 @@ public static partial class StandardFunctions
                 {
                     var signal = GetVariableFromArg(arguments[0], variables);
                     if (!ReferenceEquals(signal, null))
-                        return RisingEdge(signal);
+                        return RisingEdge(ctx, signal);
                 }
                 return false;
 
@@ -248,21 +248,21 @@ public static partial class StandardFunctions
                 {
                     var signal = GetVariableFromArg(arguments[0], variables);
                     if (!ReferenceEquals(signal, null))
-                        return FallingEdge(signal);
+                        return FallingEdge(ctx, signal);
                 }
                 return false;
 
             case "endfile":
-                return arguments.Length >= 1 && ArgVariable(arguments[0], variables) is { } file && TextioFiles.EndOfFile(file);
+                return arguments.Length >= 1 && ArgVariable(ctx, arguments[0], variables) is { } file && TextioFiles.EndOfFile(ctx, file);
 
             // Every other function is computed over packed values, by the same path as a call at run time
             // (StandardFunctions.Apply through DeferredFunction's arguments; v3.2.6 R1): one implementation.
             // An argument that is not an object, an integer or text (a read or call evaluated now) is its value
             // as ToArgVariable gives it, as the folding before R1 read it.
             default:
-                var values = Array.ConvertAll(arguments, a => a is Variable or int or string ? a : ExpressionCompiler.ToArgVariablePublic(a));
+                var values = Array.ConvertAll(arguments, a => a is Variable or int or string ? a : ExpressionCompiler.ToArgVariable(ctx, a));
                 var call = new Models.DeferredFunction(functionName, values, ResultType(functionName, values), variables);
-                var value = call.EvaluateValue(out var form);
+                var value = call.EvaluateValue(ctx, out var form);
                 return Operator.Box(value, form) ?? "0";
         }
     }
@@ -295,16 +295,19 @@ public static partial class StandardFunctions
             : throw new SimulationRuntimeException($"integer({x.ToString(System.Globalization.CultureInfo.InvariantCulture)}) is outside the integer range {int.MinValue} to {int.MaxValue} (overflow)");
     }
 
-    // A real argument (a real object, or a real literal), for minimum/maximum's result type.
+    // A real argument, for minimum/maximum's result type: an object declared real, or a value that is one (a real
+    // literal, a result just computed). An object of a run or a call is judged by its declaration, never by its value
+    // (v3.2.7 C3b: its value is the run's).
     private static bool IsRealArgument(object arg) =>
-        arg is double || arg is Variable { TypeMark: "real" } || arg is Variable { Value: double }
-        || arg is Variable { Value: string t } && Operator.IsRealText(t);
+        arg is double || arg is Variable { TypeMark: "real" }
+        || arg is Variable { SlotOwner: null } computed
+            && (computed.Value is double || computed.Value is string t && Operator.IsRealText(t));
 
     /// <summary>
     /// An argument as a value with its type: a variable, a deferred read or call
     /// (evaluated now), a name in scope, an integer literal, or other literal text.
     /// </summary>
-    private static Variable ArgVariable(object arg, HashSet<Variable> variables)
+    private static Variable ArgVariable(Ir.Values.EvalContext ctx, object arg, HashSet<Variable> variables)
     {
         switch (arg)
         {
@@ -316,7 +319,7 @@ public static partial class StandardFunctions
                     ? new Variable("__ArgInt", n, DATATYPES.INTEGER)
                     : new Variable("__ArgRaw", s.Replace("\"", ""), DATATYPES.STD_LOGIC_VECTOR);
             default:
-                return ExpressionCompiler.ToArgVariablePublic(arg);
+                return ExpressionCompiler.ToArgVariable(ctx, arg);
         }
     }
 

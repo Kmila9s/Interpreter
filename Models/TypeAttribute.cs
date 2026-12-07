@@ -46,13 +46,13 @@ public sealed class TypeAttribute : IDeferredOperand
         Scale.Of(type) is { } scale && IsTypeAttribute(attribute) ? new TypeAttribute(scale, attribute, argument, line) : null;
 
     /// <inheritdoc />
-    public Variable Evaluate()
+    public Variable Evaluate(Ir.Values.EvalContext ctx)
     {
         if (TakesArgument(_attribute) && _argument is null)
             throw new SimulationRuntimeException($"{_scale.Name}'{_attribute} needs an argument", _line);
         if (_scale.Name.Equals("real", StringComparison.OrdinalIgnoreCase)) return RealBound();
         // The argument's text (an integer's digits, an enumeration literal, a character): what the scale reads.
-        object? arg = _argument?.EvaluateArgument(out _).ToString();
+        object? arg = _argument?.EvaluateArgument(ctx, out _).ToString();
         return _attribute switch
         {
             "pos" => Integer(_scale.PositionOf(arg, _line)),

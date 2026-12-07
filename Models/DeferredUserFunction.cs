@@ -64,7 +64,7 @@ public class DeferredUserFunction
             }
             if (actuals[i] is not { CallRange: null }) return null;
         }
-        return _described = SubprogramBody.Shaped(d, i => d.Parameters[i].CreateVariable(actuals[i]?.Value, actuals[i]), Variables);
+        return _described = SubprogramBody.Shaped(d, i => d.Parameters[i].CreateVariable(PackageRegistry.Instance, actuals[i]?.Value, actuals[i]), Variables);
     }
 
     // The actuals as written, in formal order (null = none): their objects shape a described body.
@@ -125,7 +125,7 @@ public class DeferredUserFunction
             return;
         }
         _bound = ParameterAssociation.Bind(_definition.Parameters, argExpressions, functionName, line);
-        _args = [.. _bound.Select((a, i) => a is null ? null : ExpressionCompiler.Compile(a, variables, line, _definition.Parameters[i].AggregateShape))];
+        _args = [.. _bound.Select((a, i) => a is null ? null : ExpressionCompiler.Compile(a, variables, line, _definition.Parameters[i].AggregateShapeIn(PackageRegistry.Instance)))];
         // Compiled now, once (v3.2.5 D7): a body that does not compile, or a function that waits, is an
         // analysis error (v3.2.4 E).
         _body = SubprogramBody.For(_definition, variables);
@@ -156,19 +156,19 @@ public class DeferredUserFunction
     /// <see cref="Activation"/> and returns its result as a new <see cref="Variable"/>.
     /// Runs on every evaluation of the enclosing expression.
     /// </summary>
-    public Variable Evaluate()
+    public Variable Evaluate(Ir.Values.EvalContext ctx)
     {
-        var returned = Run();
+        var returned = Run(ctx);
         var resultVar = new Variable(_resultName, Value(returned) ?? "0", ResultType);
         if (ReturnTypeSize > 0) resultVar.Size = ReturnTypeSize;
         resultVar.PortType = PortType.OUT;
-        resultVar.TypeMark = ResultTypeMark;
-        if (ResultRange(returned, resultVar.Value?.ToString()?.Length ?? 0) is { } range)
+        resultVar.TypeMark = ResultTypeMarkIn(ctx);
+        if (ResultRange(ctx, returned, resultVar.Value?.ToString()?.Length ?? 0) is { } range)
             resultVar.SetDeclaredRange(range.Left, range.Right, range.Downto);
         // An array of reals, integers… (`h(4.0)(0)`, C24b): its element slots, so an element of it decodes.
         if (!_arrayTypeResolved)
         {
-            _arrayType = _definition?.CustomReturnTypeName is { } named && PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Array, ElementSize: > 1 } t ? t : null;
+            _arrayType = _definition?.CustomReturnTypeName is { } named && ctx.Design.Packages.LookupType(named) is { Kind: TypeKind.Array, ElementSize: > 1 } t ? t : null;
             _arrayTypeResolved = true;   // looked up once, also when it is not such an array (ufixed, sfixed)
         }
         _arrayType?.ShapeArray(resultVar);
@@ -179,13 +179,13 @@ public class DeferredUserFunction
     /// The current result packed, and its form — what <see cref="Evaluate"/> returns, without the
     /// result object (v3.2.5 C5; the actuals still go through objects until activations bind slots, D9).
     /// </summary>
-    internal Ir.IrValue EvaluateValue(out Ir.Values.OperandForm form)
+    internal Ir.IrValue EvaluateValue(Ir.Values.EvalContext ctx, out Ir.Values.OperandForm form)
     {
-        var (stored, size) = FitReturn(Value(Run()) ?? "0");
+        var (stored, size) = FitReturn(Value(Run(ctx)) ?? "0");
         var boxed = Ir.Values.BoxedShapes.Of(stored);
         form = _lastForm is { } l && l.Size == size && l.Boxed == boxed
             ? l
-            : (_lastForm = new Ir.Values.OperandForm(ResultType, ResultTypeMark, size, false, _resultName, null, boxed) { Arith = _resultArith });
+            : (_lastForm = new Ir.Values.OperandForm(ResultType, ResultTypeMarkIn(ctx), size, false, _resultName, null, boxed) { Arith = _resultArith });
         return Ir.IrValues.Of(stored, form.Kind);
     }
 
@@ -223,11 +223,11 @@ public class DeferredUserFunction
     /// characters — the index subtype's left bound, ascending (0 for <c>natural</c>, 1 for
     /// <c>string</c>'s <c>positive</c>; LRM 9.2.5). Null keeps <c>(length-1 downto 0)</c>.
     /// </summary>
-    private (int Left, int Right, bool Downto)? ResultRange(object? returned, int length)
+    private (int Left, int Right, bool Downto)? ResultRange(Ir.Values.EvalContext ctx, object? returned, int length)
     {
         if (returned is not Ir.ReturnedValue r || ReturnTypeSize > 0) return null;
         if (r.ObjectRange is { } range) return range;
-        if (!r.Concatenation || length == 0 || ResultTypeMark is not { } mark || !BitArrayIndexLeft.TryGetValue(mark, out int left)) return null;
+        if (!r.Concatenation || length == 0 || ResultTypeMarkIn(ctx) is not { } mark || !BitArrayIndexLeft.TryGetValue(mark, out int left)) return null;
         return (left, left + length - 1, false);
     }
 
@@ -237,18 +237,17 @@ public class DeferredUserFunction
         ["std_logic_vector"] = 0, ["std_ulogic_vector"] = 0, ["bit_vector"] = 0, ["unsigned"] = 0, ["signed"] = 0, ["string"] = 1,
     };
 
-    private string? ResultTypeMark
+    // The result's type mark: the declaration's, looked up once in the registries of the call's design (the
+    // definition may be completed after the call was compiled: a body read later than its declaration).
+    private string? ResultTypeMarkIn(Ir.Values.EvalContext ctx)
     {
-        get
-        {
-            _returnTypeMark ??= (Services.FunctionRegistry.Instance.Get(FunctionName)
-                ?? Services.PackageRegistry.Instance.GetFunction(FunctionName))?.ReturnTypeMark ?? string.Empty;
-            return _returnTypeMark.Length == 0 ? null : _returnTypeMark;
-        }
+        _returnTypeMark ??= (ctx.Design.Functions.Get(FunctionName)
+            ?? ctx.Design.Packages.GetFunction(FunctionName))?.ReturnTypeMark ?? string.Empty;
+        return _returnTypeMark.Length == 0 ? null : _returnTypeMark;
     }
 
     // Copy-in of the actuals, the body in a fresh activation, and its return value ("0" without a definition).
-    private object? Run()
+    private object? Run(Ir.Values.EvalContext ctx)
     {
         object? rv = "0";
         if (_definition is not null)
@@ -261,16 +260,16 @@ public class DeferredUserFunction
                 // The result as a stand-alone expression yields it, with its range: an unconstrained formal takes
                 // its shape from it (G101; `arg'low` of a ufixed actual (3 downto -4) is -4, C24b). Only its shape
                 // and value are read: the formal is a fresh cell (Activation.CopyIn).
-                actuals[i] = arg.EvaluateResult();
-                values[i] = actuals[i]!.Value;
+                actuals[i] = arg.EvaluateResult(ctx);
+                values[i] = ctx.Read(actuals[i]!);
             }
             var body = _body!;
             var cells = new Variable[values.Length];
             // A formal whose range each call gives takes this actual's (v3.2.5 D7; G141: a literal ascends from 0).
             for (int i = 0; i < cells.Length; i++)
                 cells[i] = Activation.CopyIn(body, i, values[i],
-                    body.Formals[i].FormalRangePerCall ? _definition.Parameters[i].CreateVariable(values[i], actuals[i]) : null);
-            rv = Services.Execution.Executor.RunFunction(new Activation(body, cells, [], []), _line);
+                    body.Formals[i].FormalRangePerCall ? _definition.Parameters[i].CreateVariable(ctx.Design.Packages, values[i], actuals[i] is { } a ? ctx.ShapeOf(a) : null) : null);
+            rv = Services.Execution.Executor.RunFunction(ctx, new Activation(body, cells, [], []), _line);
         }
         return rv;
     }

@@ -68,27 +68,28 @@ public class DeferredAttribute
     /// Evaluates the attribute against the live <see cref="SignalAttributeHandler"/>
     /// state at Execute time.
     /// </summary>
-    public Variable Evaluate()
+    public Variable Evaluate(Ir.Values.EvalContext ctx)
     {
         // `S'delayed(T)` is its implicit signal's value, with S's shape (its store cell, read now).
-        if (Implicit is not null) return Implicit.CloneShaped();
-        var h = SignalAttributeHandler.Instance;
-        object value = Part is { } part ? OfPart(h, part) : AttributeName switch
+        if (Implicit is not null) return Implicit.CloneShaped(ctx.Read(Implicit));
+        var h = ctx.Simulation.Signals;
+        // The range of a local or formal each call gives (Variable.CallRange): its cell's, read now.
+        var shape = ctx.ShapeOf(Signal);
+        object value = Part is { } part ? OfPart(ctx, h, part) : AttributeName switch
         {
-            "event"      => h.GetEvent(Signal),
-            "last_value" => h.GetLastValue(Signal),
-            "stable"     => TimeArgFs is long fs ? h.GetStable(Signal, fs) : h.GetStable(Signal),
+            "event"      => h.GetEvent(ctx, Signal),
+            "last_value" => h.GetLastValue(ctx, Signal),
+            "stable"     => TimeArgFs is long fs ? h.GetStable(ctx, Signal, fs) : h.GetStable(ctx, Signal),
             // No transaction model yet (as `'active`, which reads `'event`): quiet as long as stable (LRM 16.2.3 asks
             // for no transaction; a transaction that keeps the value is not seen).
-            "quiet"      => TimeArgFs is long qfs ? h.GetStable(Signal, qfs) : h.GetStable(Signal),
-            "active"     => h.GetActive(Signal),
-            // The range of a local elaborated at each call (Variable.CallRange): read now.
-            "length"     => Signal.HasDeclaredRange ? Math.Abs(Signal.LeftBound!.Value - Signal.RightBound!.Value) + 1 : Signal.ElementSize > 1 ? Signal.ArrayLength : Signal.Size,
-            "left"       => Signal.LeftBound ?? Math.Max(0, Signal.Size - 1),
-            "right"      => Signal.RightBound ?? 0,
-            "high"       => Math.Max(Signal.LeftBound ?? Math.Max(0, Signal.Size - 1), Signal.RightBound ?? 0),
-            "low"        => Math.Min(Signal.LeftBound ?? Math.Max(0, Signal.Size - 1), Signal.RightBound ?? 0),
-            "ascending"  => Signal.HasDeclaredRange && !Signal.IsDownto,
+            "quiet"      => TimeArgFs is long qfs ? h.GetStable(ctx, Signal, qfs) : h.GetStable(ctx, Signal),
+            "active"     => h.GetActive(ctx, Signal),
+            "length"     => shape.HasDeclaredRange ? Math.Abs(shape.LeftBound!.Value - shape.RightBound!.Value) + 1 : shape.ElementSize > 1 ? shape.ArrayLength : shape.Size,
+            "left"       => shape.LeftBound ?? Math.Max(0, shape.Size - 1),
+            "right"      => shape.RightBound ?? 0,
+            "high"       => Math.Max(shape.LeftBound ?? Math.Max(0, shape.Size - 1), shape.RightBound ?? 0),
+            "low"        => Math.Min(shape.LeftBound ?? Math.Max(0, shape.Size - 1), shape.RightBound ?? 0),
+            "ascending"  => shape.HasDeclaredRange && !shape.IsDownto,
             _            => false
         };
 
@@ -103,7 +104,7 @@ public class DeferredAttribute
         object resultValue = ResultType switch
         {
             DATATYPES.BOOLEAN          => value ?? false,
-            DATATYPES.STD_LOGIC_VECTOR => value?.ToString() ?? new string('U', Math.Max(1, Signal.Size)),
+            DATATYPES.STD_LOGIC_VECTOR => value?.ToString() ?? new string('U', Math.Max(1, shape.Size)),
             _                          => value?.ToString() ?? "U"
         };
 
@@ -119,7 +120,7 @@ public class DeferredAttribute
         // Use the source signal's declared Size — the raw "U" placeholder
         // is 1 char and would otherwise mis-declare the width to callers.
         if (ResultType == DATATYPES.STD_LOGIC_VECTOR)
-            resultVar.Size = Part is null ? Signal.Size : resultValue.ToString()!.Length;
+            resultVar.Size = Part is null ? shape.Size : resultValue.ToString()!.Length;
 
         return resultVar;
     }
@@ -129,15 +130,15 @@ public class DeferredAttribute
     /// part differs from the one before (<c>'last_value</c> of the signal); <c>'stable(T)</c> reads the
     /// whole signal's last change (Kmila keeps one per signal).
     /// </summary>
-    private object OfPart(SignalAttributeHandler h, DeferredIndex part)
+    private object OfPart(Ir.Values.EvalContext ctx, SignalAttributeHandler h, DeferredIndex part)
     {
-        string last = part.Of(h.LastValue(Signal).ToString());
-        bool partEvent = h.GetEvent(Signal) && part.Of(Signal.Value?.ToString() ?? "") != last;
+        string last = part.Of(ctx, h.LastValue(ctx, Signal).ToString());
+        bool partEvent = h.GetEvent(ctx, Signal) && part.Of(ctx, ctx.Read(Signal)?.ToString() ?? "") != last;
         return AttributeName switch
         {
             "event" or "active" => partEvent,
             "last_value" => last,
-            "stable" => TimeArgFs is long fs ? h.GetStable(Signal, fs) : !partEvent,
+            "stable" => TimeArgFs is long fs ? h.GetStable(ctx, Signal, fs) : !partEvent,
             _ => false,
         };
     }
