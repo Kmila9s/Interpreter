@@ -169,14 +169,15 @@ public sealed class IrExpr
     private readonly Signedness[]? _arith;
 
     /// <summary>
-    /// The value of this expression as a function argument (v3.2.5 C5): what
-    /// <see cref="EvaluateResult"/> gives, packed — a lone operand or an expression kept in infix
-    /// form through it, anything else by <see cref="EvaluateValue"/> with the same error line.
+    /// The value of this expression packed, as a function argument (v3.2.5 C5) and as the value an
+    /// assignment writes (v3.2.7 C4b): what <see cref="EvaluateResult"/> gives — a lone operand or an
+    /// expression kept in infix form through it, anything else by <see cref="EvaluateValue"/> with the same
+    /// error line. <paramref name="target"/> names the assigned object in a malformed-expression error.
     /// </summary>
-    internal IrValue EvaluateArgument(Values.EvalContext ctx, out Values.OperandForm form)
+    internal IrValue EvaluateArgument(Values.EvalContext ctx, out Values.OperandForm form, string? target = null)
     {
-        if (!ReadsAsObject) return Packed(ctx, null, out form);
-        var result = EvaluateResult(ctx);
+        if (!ReadsAsObject) return Packed(ctx, target, out form);
+        var result = EvaluateResult(ctx, target);
         form = Values.OperandForm.Of(ctx, result);
         return IrValues.Of(ctx.Read(result), form.Kind, result.EnumLiterals);
     }

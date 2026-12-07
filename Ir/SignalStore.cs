@@ -50,7 +50,7 @@ internal sealed class SignalStore
     {
         if (_values[signal.Index] is { } cell) return cell.Packed;
         var declared = Cell(signal);
-        return IrValues.Of(declared.Value, Vhdl.VhdlTypes.KindOf(declared), declared.EnumLiterals);
+        return IrValues.Of(declared.Value, declared);
     }
 
     /// <inheritdoc cref="DesignCells.SignalOf"/>

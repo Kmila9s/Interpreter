@@ -241,8 +241,7 @@ public sealed class IrAssign : IrStatement
                 if (!s.TargetDeclared || string.IsNullOrEmpty(s.SelectorExpression) || _branches.Length == 0) return null;
                 var selector = s.CompiledSelector
                     ?? throw new SimulationRuntimeException($"the selector \"{s.SelectorExpression}\" of the selected assignment to \"{s.TargetName}\" did not compile", SourceLine);
-                object? result = selector.Evaluate(ctx);
-                string value = result is Parser.Models.Variable v ? ctx.Read(v)?.ToString() ?? "" : result?.ToString() ?? "";
+                string value = selector.EvaluateArgument(ctx, out _).ToString();   // packed (C4b); the same text as the boxed value
                 // Numeric selectors compare by value ("0001" matches 1), else by text (CompiledChoice.Select).
                 int picked = CompiledChoice.Select(ctx, s.CompiledChoices(), c => c.IsOthers, c => c.Compiled, value, matching: false, numeric: true);
                 return picked >= 0 ? _branches[picked] : null;
@@ -260,7 +259,7 @@ public sealed class IrAssign : IrStatement
     {
         if (scheduler is null) { op.Execute(ctx); return; }
         op.EnsureWritable();
-        object computedValue = op.Evaluate(ctx);
+        var computedValue = op.EvaluatePacked(ctx);
         if (op.IsVariableAssignment)
             op.Destination.Assign(ctx, scheduler, computedValue, op.SourceLine, immediate: true);
         else

@@ -111,12 +111,12 @@ public sealed class AggregateTarget : Ir.IrTarget
     /// Writes <paramref name="value"/> over the elements, left to right, with the
     /// same immediate/scheduled semantics as <see cref="AssignmentTarget.Assign"/>.
     /// </summary>
-    public override void Assign(Ir.Values.EvalContext ctx, SignalScheduler? scheduler, object value, int sourceLine, bool immediate)
+    public override void Assign(Ir.Values.EvalContext ctx, SignalScheduler? scheduler, Ir.IrValue value, int sourceLine, bool immediate)
     {
         var (widths, total) = Widths(ctx);
-        string bits = VectorIndexing.Fit(FieldCodec.LogicBits(value, total), total);
+        string bits = Bits(value, total);
         for (int i = 0, at = 0; i < widths.Length; at += widths[i], i++)
-            Elements[i].Assign(ctx, scheduler, bits.Substring(at, widths[i]), sourceLine, immediate);
+            Elements[i].Assign(ctx, scheduler, Ir.IrValue.Text(bits.Substring(at, widths[i])), sourceLine, immediate);
     }
 
     /// <summary>Schedules the waveform <paramref name="elements"/> over the elements, left to right.</summary>
@@ -124,11 +124,11 @@ public sealed class AggregateTarget : Ir.IrTarget
         DelayMechanism mechanism, long rejectFs)
     {
         var (widths, total) = Widths(ctx);
-        var bits = elements.Select(e => VectorIndexing.Fit(FieldCodec.LogicBits(e.Value, total), total)).ToArray();
+        var bits = elements.Select(e => Bits(e.Value, total)).ToArray();
         for (int i = 0, at = 0; i < widths.Length; at += widths[i], i++)
         {
             int from = at, width = widths[i];
-            Elements[i].Schedule(ctx, scheduler, [.. elements.Select((e, k) => e with { Value = bits[k].Substring(from, width) })],
+            Elements[i].Schedule(ctx, scheduler, [.. elements.Select((e, k) => e with { Value = Ir.IrValue.Text(bits[k].Substring(from, width)) })],
                 sourceLine, mechanism, rejectFs);
         }
     }
@@ -136,4 +136,8 @@ public sealed class AggregateTarget : Ir.IrTarget
     /// <inheritdoc/>
     internal override Ir.IrAssignTarget Describe(Ir.IrScope scope) =>
         new Ir.IrAggregateTarget([.. Elements.Select(e => (Ir.IrObjectTarget)e.Describe(scope))]);
+
+    // The value's bits over the whole aggregate, aligned to its total width.
+    private static string Bits(Ir.IrValue value, int total) =>
+        VectorIndexing.Fit(FieldCodec.LogicBits(Operator.BoxObject(value, null), total), total);
 }

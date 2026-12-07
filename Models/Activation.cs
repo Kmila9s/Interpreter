@@ -131,7 +131,7 @@ public sealed class Activation
     {
         Unbind(ctx);
         foreach (var (formal, target) in _copyOut)
-            target.Assign(ctx, null, _cells[formal].Value, line, immediate: true);
+            target.Assign(ctx, null, ctx.ReadPacked(_cells[formal]), line, immediate: true);
     }
 
     /// <summary>

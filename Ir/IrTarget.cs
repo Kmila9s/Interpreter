@@ -16,12 +16,16 @@ public abstract class IrTarget
     public abstract IReadOnlyList<AssignmentTarget> Elements { get; }
 
     /// <summary>
-    /// Writes <paramref name="value"/>: immediately when <paramref name="immediate"/> (variables) or without a
-    /// scheduler, otherwise as a zero-delay update on the current process's driver.
+    /// Writes <paramref name="value"/> (packed, of the assigned expression's type): immediately when
+    /// <paramref name="immediate"/> (variables) or without a scheduler, otherwise as a zero-delay update on the
+    /// current process's driver.
     /// </summary>
-    public abstract void Assign(EvalContext ctx, SignalScheduler? scheduler, object value, int sourceLine, bool immediate);
+    public abstract void Assign(EvalContext ctx, SignalScheduler? scheduler, IrValue value, int sourceLine, bool immediate);
 
-    /// <summary>Schedules the waveform <paramref name="elements"/> on the current process's drivers.</summary>
+    /// <summary>
+    /// Schedules the waveform <paramref name="elements"/> (the assigned values, packed, and their delays) on the
+    /// current process's drivers, each value fitted to the part it writes.
+    /// </summary>
     public abstract void Schedule(EvalContext ctx, SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
         DelayMechanism mechanism, long rejectFs);
 

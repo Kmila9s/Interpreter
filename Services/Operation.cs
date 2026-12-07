@@ -109,16 +109,16 @@ public class Operation : IAssignment {
 
     /// <summary>
     /// The waveform to schedule, given the first element's value
-    /// <paramref name="first"/>: every element with its delay evaluated now.
+    /// <paramref name="first"/>: every element, packed, with its delay evaluated now.
     /// </summary>
-    internal IReadOnlyList<WaveformElement> WaveformValues(Ir.Values.EvalContext ctx, object first)
+    internal IReadOnlyList<WaveformElement> WaveformValues(Ir.Values.EvalContext ctx, Ir.IrValue first)
     {
         if (Waveform is not { } w) return [new WaveformElement(first, 0)];
         if (w.IsPlain) return [new WaveformElement(first, 0)];
         var result = new WaveformElement[w.Elements.Count];
         result[0] = new(first, w.ElementDelayFs(ctx, 0, SourceLine));
         for (int i = 1; i < result.Length; i++)
-            result[i] = new(_laterElements![i - 1].Evaluate(ctx), w.ElementDelayFs(ctx, i, SourceLine));
+            result[i] = new(_laterElements![i - 1].EvaluateArgument(ctx, out _, Result.Name), w.ElementDelayFs(ctx, i, SourceLine));
         return result;
     }
 
@@ -214,6 +214,9 @@ public class Operation : IAssignment {
     /// </summary>
     internal object Evaluate(Ir.Values.EvalContext ctx) => Expr.Evaluate(ctx, Result?.Name);
 
+    /// <summary>The value the assignment writes, packed (v3.2.7 C4b): what <see cref="Evaluate"/> gives, without boxing it.</summary>
+    internal Ir.IrValue EvaluatePacked(Ir.Values.EvalContext ctx) => Expr.EvaluateArgument(ctx, out _, Result?.Name);
+
 
     /// <summary>The target must be writable: VHDL forbids assigning an input port.</summary>
     internal void EnsureWritable()
@@ -229,9 +232,8 @@ public class Operation : IAssignment {
     internal object Execute(Ir.Values.EvalContext ctx)
     {
         EnsureWritable();
-        var value = Evaluate(ctx);
-        if (Target is { IsPartial: false }) ctx.Write(Result, value);   // a whole object: written as is (C4c makes it go through the target)
-        else Destination.Assign(ctx, null, value, SourceLine, immediate: true);
+        if (Target is { IsPartial: false }) ctx.Write(Result, Evaluate(ctx));   // a whole object: written as is (C4c makes it go through the target)
+        else Destination.Assign(ctx, null, EvaluatePacked(ctx), SourceLine, immediate: true);
         return Result;
     }
 

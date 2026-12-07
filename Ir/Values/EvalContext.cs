@@ -105,7 +105,7 @@ public sealed class EvalContext
     {
         if (StoreCellOf(v) is { } cell) return cell.Packed;
         var o = ObjectOf(v);
-        return IrValues.Of(o.Value, Vhdl.VhdlTypes.KindOf(o), o.EnumLiterals);
+        return IrValues.Of(o.Value, o);
     }
 
     /// <summary>

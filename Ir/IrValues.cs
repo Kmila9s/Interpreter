@@ -13,6 +13,10 @@ namespace Interpreter.Ir;
 /// </summary>
 public static class IrValues
 {
+    /// <summary><paramref name="value"/> held by an object of <paramref name="shape"/>'s type.</summary>
+    public static IrValue Of(object? value, Parser.Models.Variable shape) =>
+        Of(value, Vhdl.VhdlTypes.KindOf(shape), shape.EnumLiterals);
+
     /// <summary><paramref name="value"/> held by an object of type <paramref name="type"/> (enumerations: <paramref name="enumLiterals"/>).</summary>
     public static IrValue Of(object? value, IrTypeKind type, IReadOnlyList<string>? enumLiterals = null) => value switch
     {

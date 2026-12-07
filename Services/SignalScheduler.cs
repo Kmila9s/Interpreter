@@ -7,8 +7,8 @@ namespace Interpreter.Services;
 /// <summary>Delay mechanism of a signal assignment (<c>transport</c> or <c>[reject t] inertial</c>, the default).</summary>
 public enum DelayMechanism { Inertial, Transport }
 
-/// <summary>One element of a waveform: <c>value after t</c>, the delay in femtoseconds (<paramref name="AfterFs"/> = 0: the next delta).</summary>
-public readonly record struct WaveformElement(object Value, long AfterFs);
+/// <summary>One element of a waveform: <c>value after t</c>, packed, the delay in femtoseconds (<paramref name="AfterFs"/> = 0: the next delta).</summary>
+public readonly record struct WaveformElement(IrValue Value, long AfterFs);
 
 /// <summary>
 /// The signal update machinery of the delta-cycle engine, with VHDL's driver
@@ -144,7 +144,16 @@ public class SignalScheduler
     /// <param name="sourceLine">1-based source line of the statement (0 = unknown).</param>
     /// <param name="span">The part written (start and width in the value string), or null for the whole signal.</param>
     public void Schedule(Variable target, object newValue, int sourceLine = 0, (int Start, int Width)? span = null) =>
-        ScheduleWaveform(target, [new WaveformElement(newValue, 0)], sourceLine, span, wholeDriver: false, DelayMechanism.Inertial, -1);
+        ScheduleWaveform(target, [new WaveformElement(PackAssigned(target, newValue, span is not null), 0)], sourceLine, span, wholeDriver: false, DelayMechanism.Inertial, -1);
+
+    /// <summary>
+    /// <paramref name="value"/>, as written to <paramref name="target"/> (the whole signal, or a part's characters
+    /// when <paramref name="part"/>), packed as a driving value of its type: what <see cref="ScheduleWaveform"/> takes.
+    /// </summary>
+    internal IrValue PackAssigned(Variable target, object? value, bool part)
+    {
+        lock (_lock) return SignalOf(target).PackAssigned(value, part);
+    }
 
     /// <summary>
     /// Schedules a waveform (<c>v1 after t1, v2 after t2, …</c>) on the
@@ -155,6 +164,7 @@ public class SignalScheduler
     /// (<paramref name="rejectFs"/>, or the first delay when negative) are
     /// deleted too unless they lead, with the new value, up to it.
     /// </summary>
+    /// <param name="elements">The driving values (<see cref="PackAssigned"/>) and their delays.</param>
     public void ScheduleWaveform(Variable target, IReadOnlyList<WaveformElement> elements, int sourceLine,
         (int Start, int Width)? span, bool wholeDriver, DelayMechanism mechanism, long rejectFs)
     {
@@ -171,7 +181,7 @@ public class SignalScheduler
                     Now = e.AfterFs <= 0,
                     AtFs = e.AfterFs <= 0 ? _nowFs : _nowFs + (ulong)e.AfterFs,
                     Span = span,
-                    Value = signal.PackAssigned(e.Value, span is not null),
+                    Value = e.Value,
                     Line = CallSiteLine ?? sourceLine,
                     Seq = ++_seq,
                 };

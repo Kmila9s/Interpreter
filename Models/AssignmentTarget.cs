@@ -56,10 +56,11 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
     /// (<paramref name="immediate"/>), otherwise as a zero-delay scheduled
     /// update. A partial write whose selectors do not resolve is dropped.
     /// </summary>
-    public override void Assign(EvalContext ctx, SignalScheduler? scheduler, object value, int sourceLine, bool immediate)
+    public override void Assign(EvalContext ctx, SignalScheduler? scheduler, Ir.IrValue assigned, int sourceLine, bool immediate)
     {
         if (immediate || scheduler is null)
         {
+            object value = Operator.BoxObject(assigned, null);
             (int Start, int Width)? span;
             try
             {
@@ -68,7 +69,7 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
             catch (SimulationRuntimeException e) { throw e.At(sourceLine); }
             Write(ctx, value, span);
         }
-        else Schedule(ctx, scheduler, [new WaveformElement(value, 0)], sourceLine, DelayMechanism.Inertial, -1);
+        else Schedule(ctx, scheduler, [new WaveformElement(assigned, 0)], sourceLine, DelayMechanism.Inertial, -1);
     }
 
     /// <summary>
@@ -95,9 +96,9 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
         {
             for (int i = 0; i < elements.Count; i++)
             {
-                object value = elements[i].Value;
+                object value = Operator.BoxObject(elements[i].Value, null);
                 if (!TryEncode(ctx, ref value, out span)) return;
-                encoded[i] = elements[i] with { Value = value };
+                encoded[i] = elements[i] with { Value = scheduler.PackAssigned(signal, value, span is not null) };
             }
         }
         catch (SimulationRuntimeException e) { throw e.At(sourceLine); }
