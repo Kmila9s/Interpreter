@@ -374,7 +374,7 @@ public class VariableSyntetizer : ISControl
                 // Mirrors the check in Parser.Repositories.PortsParser — that
                 // path isn't reachable from the App's pipeline, this one is.
                 var typoTok = _streamer.Current;
-                var suggestion = Constants.FindTypoSuggestion(typoTok?.Value ?? string.Empty);
+                var suggestion = Constants.FindTypoSuggestion(typoTok?.Value ?? string.Empty, DesignContext.Current.Parser.Types);
                 if (suggestion != null && typoTok is not null)
                 {
                     // GHDL rejects the unknown type; Kmila uses the type it was surely meant to be (rule 26).
@@ -1474,7 +1474,7 @@ public class VariableSyntetizer : ISControl
     public static IReadOnlyList<TypeDefinition> RegisterTypeDeclarations(string declarativeText, TypeRegistry into, int firstLine)
     {
         // Lines from firstLine, the text's own line in its file, so a notice cites the user's line.
-        var streamer = TokenStream.FromLines(declarativeText.Split('\n'), firstLine);
+        var streamer = TokenStream.FromLines(DesignContext.Current.Parser, declarativeText.Split('\n'), firstLine);
         var parser = new VariableSyntetizer(streamer, new HashSet<Variable>(), TypeRegistry: into);
         while (streamer.Current != null)
         {
@@ -1499,7 +1499,7 @@ public class VariableSyntetizer : ISControl
     /// </summary>
     public static void RegisterPackageBodySubprograms(string packageBodyText, string file, int firstLine, string? packageName = null)
     {
-        var streamer = TokenStream.FromLines(packageBodyText.Split('\n'), firstLine);
+        var streamer = TokenStream.FromLines(DesignContext.Current.Parser, packageBodyText.Split('\n'), firstLine);
         // The body's own types and constants (math_real's `EPSILON`, C24b) go to its package, where its
         // subprograms read them; without a package name (a body read alone) they are left to the parse.
         var types = packageName is null ? null : PackageRegistry.Instance.GetPackage(packageName)?.Types;
@@ -1539,7 +1539,7 @@ public class VariableSyntetizer : ISControl
     /// </summary>
     public static void RegisterPackageConstants(string declarativeText, string file, int firstLine, string packageName, TypeRegistry types)
     {
-        var streamer = TokenStream.FromLines(declarativeText.Split('\n'), firstLine);
+        var streamer = TokenStream.FromLines(DesignContext.Current.Parser, declarativeText.Split('\n'), firstLine);
         var package = PackageRegistry.Instance.GetPackage(packageName);
         // Only at the package's level: `constant left_index : integer` inside a subprogram's parameter list is a formal.
         int depth = 0;

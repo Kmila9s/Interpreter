@@ -120,7 +120,7 @@ public class EntityRegistry
         // parse tokenizes it again; the extraction is DesignLibrary's).
         int entitiesFound = 0;
         foreach (string entityText in DesignLibrary.EntityTexts(GenericPackages.Read(filePath)))
-            entitiesFound += ScanEntities(TokenStream.FromLines(entityText.Split('\n')), filePath);
+            entitiesFound += ScanEntities(TokenStream.FromLines(DesignContext.Current.Parser, entityText.Split('\n')), filePath);
         return entitiesFound;
     }
 

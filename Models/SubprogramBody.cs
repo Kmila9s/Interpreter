@@ -112,7 +112,7 @@ public sealed class SubprogramBody
     private static SubprogramBody Compile(FunctionDefinition definition, Variable[] formals, HashSet<Variable> outer,
         Action<SubprogramBody> register, Action unregister)
     {
-        Parser.Services.ParseProfile.RecordCompile();
+        Interpreter.Services.DesignContext.Current.Parser.Profile.RecordCompile();
         using var inFile = Services.SkipDiagnosticLog.InFile(definition.SourceFile);   // its notices cite its own file
         using var localTypes = Services.ExpressionCompiler.WithLocalTypes(definition.LocalTypes);   // `t(x)` of its own subtypes
         var locals = definition.LocalVariables.Select(Writable).ToArray();

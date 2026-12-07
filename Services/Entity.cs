@@ -39,7 +39,7 @@ public class Entity {
     /// </summary>
     public Architecture Architecture { get; private set; } = default!;
 
-    private Tokenizer _tokenizer = new();
+    private Tokenizer _tokenizer = new(DesignContext.Current.Parser);
     private TokenStream _streamer = default!;
 
     /// <summary>

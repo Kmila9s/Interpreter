@@ -25,8 +25,8 @@ public sealed class DesignContext
     /// <summary>What the analysis logged: skipped text, forms GHDL rejects, warnings (rule 25/26).</summary>
     internal SkipDiagnosticLog Diagnostics { get; } = new();
 
-    /// <summary>The parser's side of this load: where its notices go.</summary>
-    internal Parser.Services.ParserContext Parser { get; }
+    /// <summary>The parser's side of this load: where its notices go, its imported type names and its parse counters.</summary>
+    public Parser.Services.ParserContext Parser { get; }
 
     /// <summary>The enumeration types of the architecture being parsed and their literals.</summary>
     internal EnumTypeRegistry Enums { get; } = new();
@@ -73,10 +73,7 @@ public sealed class DesignContext
         {
             var context = s_current.Value;
             if (context is null)
-            {
                 s_current.Value = context = new DesignContext();
-                context.Parser.Enter(); // the flow's parser reports to it too (kept by the flow, like the context)
-            }
             return context;
         }
     }
@@ -86,17 +83,13 @@ public sealed class DesignContext
     {
         var previous = s_current.Value;
         s_current.Value = this;
-        return new Scope(previous, Parser.Enter());
+        return new Scope(previous);
     }
 
-    /// <summary>Restores the context (and the parser's) that was current before <see cref="Enter"/>.</summary>
-    public readonly struct Scope(DesignContext? previous, Parser.Services.ParserContext.Scope parser) : IDisposable
+    /// <summary>Restores the context that was current before <see cref="Enter"/>.</summary>
+    public readonly struct Scope(DesignContext? previous) : IDisposable
     {
         /// <inheritdoc/>
-        public void Dispose()
-        {
-            parser.Dispose();
-            s_current.Value = previous;
-        }
+        public void Dispose() => s_current.Value = previous;
     }
 }

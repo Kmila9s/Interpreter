@@ -74,7 +74,7 @@ public class Architecture
     /// </summary>
     public TypeRegistry CustomTypes { get; private set; } = new();
 
-    private Tokenizer _tokenizer = new();
+    private Tokenizer _tokenizer = new(DesignContext.Current.Parser);
     private TokenStream _streamer = default!;
 
     /// <summary>
@@ -964,7 +964,7 @@ public class Architecture
             if (_profileStopwatch != null)
             {
                 _profileStopwatch.Stop();
-                ParseProfile.RecordSyntetizeAssignations(_profileStopwatch.ElapsedTicks);
+                DesignContext.Current.Parser.Profile.RecordSyntetizeAssignations(_profileStopwatch.ElapsedTicks);
             }
         }
     }

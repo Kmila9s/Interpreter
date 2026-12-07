@@ -42,7 +42,7 @@ internal sealed class ExpressionCompiler
         Variables = scope;
         SourceLine = sourceLine;
         _shape = shape;
-        _data = DropQualifierMarks(new Tokenizer().TokenizeLineReturn(text));
+        _data = DropQualifierMarks(new Tokenizer(DesignContext.Current.Parser).TokenizeLineReturn(text));
     }
 
     /// <summary>
@@ -82,7 +82,7 @@ internal sealed class ExpressionCompiler
         var profile = ParseProfile.Enabled ? System.Diagnostics.Stopwatch.StartNew() : null;
         var postfix = new ShuntingYard(WithUnarySigns([.. Syntetize()])).Result.ToArray();
         profile?.Stop();
-        ParseProfile.RecordExpressionCompile(profile?.ElapsedTicks ?? 0);
+        DesignContext.Current.Parser.Profile.RecordExpressionCompile(profile?.ElapsedTicks ?? 0);
         postfix = UserOperators.Apply(postfix, Variables, SourceLine);
         CheckOperandTypes(postfix);
         foreach (var name in _undeclared)

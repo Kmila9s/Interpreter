@@ -34,7 +34,7 @@ public sealed class ReportMessage
     /// <summary>Compiles <paramref name="tokens"/> against <paramref name="scope"/>.</summary>
     public static ReportMessage Compile(IReadOnlyList<string> tokens, HashSet<Variable> scope)
     {
-        Parser.Services.ParseProfile.RecordCompile();
+        Interpreter.Services.DesignContext.Current.Parser.Profile.RecordCompile();
         return new ReportMessage(Parts(tokens, 0, tokens.Count, scope));
     }
 

@@ -1482,7 +1482,7 @@ Bench VCDs unchanged (hashes identical to `2026-11-24-v320`, per-delta history i
     synthesis inlines through `Synthesis.ProcedureInliner`. `FunctionExecutor`,
     `ProcedureDefinition`, the empty package-procedure catalogue and the
     text-substitution paths were removed.
-*   Guard: `NoCompileDuringSimulationTests` (via `ParseProfile.CompileCount`).
+*   Guard: `NoCompileDuringSimulationTests` (via the load's `ParserContext.Profile.CompileCount`).
 
 ### Version 3.1.6 (2026-11-20) — drivers, numbers and time
 
