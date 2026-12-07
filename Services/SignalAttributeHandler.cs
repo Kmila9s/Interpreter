@@ -42,9 +42,8 @@ public class SignalAttributeHandler
     /// <summary>Enters the instant <paramref name="fs"/> (its delta 0): <c>now</c> and the moment `'stable(T)` measures from (G117).</summary>
     public void EnterTime(ulong fs) => _now = new SimTime(fs, 0);
 
-    private static SignalAttributeHandler? _instance;
-    /// <summary>Lazily-created process-wide singleton instance.</summary>
-    public static SignalAttributeHandler Instance => _instance ??= new SignalAttributeHandler();
+    /// <summary>The handler of the current run (<see cref="SimulationContext"/>, v3.2.7 C2).</summary>
+    public static SignalAttributeHandler Instance => SimulationContext.Current.Signals;
 
     /// <summary>
     /// Starts tracking the objects of <paramref name="store"/> (a fresh run: Bug #18 — no state

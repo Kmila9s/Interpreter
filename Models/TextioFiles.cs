@@ -7,17 +7,18 @@ namespace Interpreter.Models;
 /// The files of <c>std.textio</c> a design uses (C8–C10): declared open
 /// (<c>file f : text open read_mode is "data.txt";</c>) or opened with <c>file_open</c>, for
 /// reading, writing or appending. Read files are found relative to <see cref="BaseDirectory"/>
-/// (the project folder, where GHDL's working directory would be); a file the run wrote is read
+/// (the project folder, where GHDL's working directory would be: the load's, v3.2.7 C1); a file the run wrote is read
 /// from where it was written. Written files go to <see cref="OutputDirectory"/>, never inside the
 /// project (rule 4), and the run says where. Every run starts from the declared opens
-/// (<see cref="StartRun"/>): readers at their first line, written files empty.
+/// (<see cref="StartRun"/>): readers at their first line, written files empty. What is open and written
+/// belongs to the run (<see cref="Services.SimulationContext"/>, v3.2.7 C2); the declared opens to the design.
 /// </summary>
 public static class TextioFiles
 {
     /// <summary>How a file is open.</summary>
     public enum Mode { Read, Write, Append }
 
-    private sealed class OpenFile
+    internal sealed class OpenFile
     {
         public required string Path;
         public required Mode Mode;
@@ -26,23 +27,18 @@ public static class TextioFiles
         public string? WrittenTo;
     }
 
-    // The open each file object was declared with, and what is open now (per run).
-    private sealed record DeclaredOpen(string Path, Mode Mode);
-    private static readonly ConditionalWeakTable<Variable, DeclaredOpen> Declared = new();
-    private static readonly ConditionalWeakTable<Variable, OpenFile> Files = new();
-    // The files this run wrote (by the name the design gave), so a later read finds them.
-    private static readonly Dictionary<string, string> Written = new(StringComparer.Ordinal);
+    // The open each file object was declared with (the design's, its load's context); what is open now and what was
+    // written (the run's).
+    internal sealed record DeclaredOpen(string Path, Mode Mode);
+    private static ConditionalWeakTable<Variable, DeclaredOpen> Declared => Services.DesignContext.Current.TextioDeclared;
+    private static ConditionalWeakTable<Variable, OpenFile> Files => Services.SimulationContext.Current.OpenFiles;
+    private static Dictionary<string, string> Written => Services.SimulationContext.Current.WrittenFiles;
 
-    /// <summary>The folder relative file names are opened from (the project; the current directory when unset).</summary>
-    public static string? BaseDirectory { get; set; }
+    /// <summary>The folder relative file names are opened from: the load's (<see cref="Services.DesignContext.TextioDirectory"/>); the current directory when unset.</summary>
+    public static string? BaseDirectory => Services.DesignContext.Current.TextioDirectory;
 
-    /// <summary>The folder written files go to (rule 4: never the project); a temporary folder when unset.</summary>
-    public static string OutputDirectory
-    {
-        get => _output ??= System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kmila-textio");
-        set => _output = value;
-    }
-    private static string? _output;
+    /// <summary>The folder written files go to (rule 4: never the project): a temporary folder.</summary>
+    public static string OutputDirectory { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kmila-textio");
 
     /// <summary>Declares <paramref name="file"/> opened for reading on <paramref name="path"/>.</summary>
     public static void OpenRead(Variable file, string path) => Declare(file, path, Mode.Read);

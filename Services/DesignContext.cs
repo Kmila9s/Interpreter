@@ -43,6 +43,12 @@ public sealed class DesignContext
     /// <summary>The generic packages the sources declare (<c>package p is generic (…)</c>), by name.</summary>
     internal Dictionary<string, GenericPackages.Generic> GenericPackages { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The <c>std.textio</c> files the design declares open (<c>file f : text open read_mode is "data.txt"</c>), by their file object.</summary>
+    internal System.Runtime.CompilerServices.ConditionalWeakTable<Parser.Models.Variable, Models.TextioFiles.DeclaredOpen> TextioDeclared { get; } = new();
+
+    /// <summary>The folder the design's relative <c>std.textio</c> file names open from (its project, as GHDL's working directory); null: the current directory.</summary>
+    public string? TextioDirectory { get; set; }
+
     /// <summary>The load's last analysis of its sources, by their names, sizes and write times (<see cref="DesignLibrary.Scan"/>).</summary>
     internal (string Key, DesignLibrary Library)? LastScan { get; set; }
 

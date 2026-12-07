@@ -18,8 +18,8 @@ namespace Interpreter.Repositories;
 /// </summary>
 public sealed class TextioCall : ISControl, ISimpleStatement
 {
-    /// <summary>Text accumulated in each <c>line</c> variable.</summary>
-    private static readonly ConditionalWeakTable<Variable, StringBuilder> Lines = new();
+    /// <summary>Text accumulated in each <c>line</c> variable, the run's (<see cref="Services.SimulationContext"/>, v3.2.7 C2).</summary>
+    private static ConditionalWeakTable<Variable, StringBuilder> Lines => Services.SimulationContext.Current.LineTexts;
 
     private readonly string _procedure;
 
