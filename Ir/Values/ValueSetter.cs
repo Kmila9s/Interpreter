@@ -12,24 +12,18 @@ namespace Interpreter.Ir.Values;
 /// </summary>
 internal static class ValueSetter
 {
-    /// <summary>The stored form of <paramref name="value"/> in a new object of type <paramref name="type"/>.</summary>
+    /// <summary>
+    /// The stored form of <paramref name="value"/> in a new object of type <paramref name="type"/>: the type's rule
+    /// (<see cref="Variable.Transform(object?, DATATYPES, string?)"/>), and an unexpanded aggregate marker in a vector
+    /// of no width is empty (the marker goes in v3.2.7 C6).
+    /// </summary>
     public static object? As(object? value, DATATYPES type)
     {
-        switch (type)
-        {
-            case DATATYPES.STD_LOGIC:
-            case DATATYPES.STD_LOGIC_VECTOR:
-                string s = value is null ? "U" : value as string ?? value.ToString() ?? string.Empty;
-                if (s.IndexOf('"') >= 0 || s.IndexOf('\'') >= 0) s = s.Replace("\"", "").Replace("'", "");
-                if (type == DATATYPES.STD_LOGIC_VECTOR && (s.StartsWith("(others=>", StringComparison.Ordinal) || s.StartsWith("(concat:", StringComparison.Ordinal)))
-                    return string.Empty;
-                return s;
-            case DATATYPES.STRING:
-            case DATATYPES.CHARACTER:
-                return value is string text ? Variable.UnquoteText(text) : value;
-            default:
-                return value;
-        }
+        object? stored = Variable.Transform(value, type);
+        return type == DATATYPES.STD_LOGIC_VECTOR && stored is string s
+               && (s.StartsWith("(others=>", StringComparison.Ordinal) || s.StartsWith("(concat:", StringComparison.Ordinal))
+            ? string.Empty
+            : stored;
     }
 
     /// <summary>

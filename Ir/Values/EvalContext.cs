@@ -88,13 +88,19 @@ public sealed class EvalContext
     }
 
     /// <summary>
-    /// The store cell that holds <paramref name="v"/>'s value in this run (following a signal formal to its actual), or
-    /// null when the value is the object's own: a call's cell, a constant, an evaluation outside a run.
+    /// The cell that holds <paramref name="v"/>'s value now: for a subprogram's slot, the cell of the innermost call of
+    /// its body that owns it (v3.2.7 C4d; a signal formal is followed to its actual); for an object of the design, its
+    /// cell in this run's store. Null when the value is the object's own: a constant, an evaluation outside a run.
     /// </summary>
     internal StoreCell? StoreCellOf(Parser.Models.Variable v)
     {
-        var o = ObjectOf(v);
-        return o.SlotOwner is DesignCells cells ? Store?.CellOf(cells, o.SlotIndex) : null;
+        while (v.SlotOwner is Models.SubprogramBody)
+        {
+            if (Models.Activation.ValueOf(Activation, v, out var next) is { } own) return own;
+            if (next is null) break;   // the slot is not running: its declared value
+            v = next;
+        }
+        return v.SlotOwner is DesignCells cells ? Store?.CellOf(cells, v.SlotIndex) : null;
     }
 
     /// <summary>The value of <paramref name="v"/> in this run now.</summary>
@@ -109,13 +115,13 @@ public sealed class EvalContext
     }
 
     /// <summary>
-    /// Writes <paramref name="value"/> to <paramref name="v"/> in this run now: its store cell (as the object would hold
-    /// it, <see cref="Parser.Models.Variable.Transform"/>), or the object itself — the call's cell, or an object outside a run.
+    /// Writes <paramref name="value"/> to <paramref name="v"/> in this run now: its cell (<see cref="StoreCellOf"/>, as the
+    /// object would hold it, <see cref="Parser.Models.Variable.Transform"/>), or the object itself — an object outside a run.
     /// </summary>
     public void Write(Parser.Models.Variable v, object value)
     {
         var o = ObjectOf(v);
-        if (o.SlotOwner is DesignCells cells && Store?.CellOf(cells, o.SlotIndex) is { } cell) cell.Value = o.Transform(value);
+        if (StoreCellOf(v) is { } cell) cell.Value = o.Transform(value);
         else o.Value = value;
     }
 

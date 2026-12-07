@@ -18,6 +18,9 @@ public sealed class Activation
     internal const int MaxDepth = 1000;
 
     private readonly Variable[] _cells;
+    // The value of each cell the call owns (v3.2.7 C4d): packed, like the run's objects (null for a signal formal's actual
+    // or a slot of an outer call, whose value is theirs). The cell itself keeps the shape this call gives it.
+    private readonly Ir.StoreCell?[] _values;
     private readonly (int Formal, AssignmentTarget Target)[] _copyOut;
     private readonly (int Formal, Ir.IrExpr Actual)[] _refreshed;
     // The activation that was innermost when this one entered (its caller's, or an outer call of the same body).
@@ -27,12 +30,34 @@ public sealed class Activation
     /// A slot's cell: in the innermost activation of its body, from <paramref name="innermost"/> outward
     /// (null outside any: the slot is not running).
     /// </summary>
-    internal static Variable? CellOf(Activation? innermost, Variable slot)
+    internal static Variable? CellOf(Activation? innermost, Variable slot) => Of(innermost, slot)?._cells[slot.SlotIndex];
+
+    /// <summary>
+    /// Where a slot's value lives now: the store cell of the innermost activation of its body that owns it, or — for a
+    /// signal formal or a slot passed on to an outer call — the object it stands for (<paramref name="next"/>), to follow.
+    /// </summary>
+    internal static Ir.StoreCell? ValueOf(Activation? innermost, Variable slot, out Variable? next)
+    {
+        next = null;
+        if (Of(innermost, slot) is not { } a) return null;
+        var own = a._values[slot.SlotIndex];
+        if (own is null) next = a._cells[slot.SlotIndex];
+        return own;
+    }
+
+    // The innermost activation of the slot's body, from innermost outward (null outside any: the slot is not running).
+    private static Activation? Of(Activation? innermost, Variable slot)
     {
         for (var a = innermost; a is not null; a = a._outer)
-            if (ReferenceEquals(a.Body, slot.SlotOwner)) return a._cells[slot.SlotIndex];
+            if (ReferenceEquals(a.Body, slot.SlotOwner)) return a;
         return null;
     }
+
+    // A cell this call owns, packed with its type from the value it holds now.
+    private static Ir.StoreCell Own(Variable cell) => new(cell.Value, Ir.Vhdl.VhdlTypes.KindOf(cell), cell.EnumLiterals);
+
+    // Writes value to cell at (the cell's rule: its type's form, Variable.Transform).
+    private void Set(int at, object value) => _values[at]!.Value = _cells[at].Transform(value);
 
     /// <summary>The body this call runs.</summary>
     public SubprogramBody Body { get; }
@@ -41,10 +66,12 @@ public sealed class Activation
     /// A call of <paramref name="body"/>: <paramref name="formalCells"/> holds the cell of each formal
     /// (made before the call starts); <paramref name="copyOut"/> the actual each <c>out</c>/<c>inout</c>
     /// variable formal is copied to when the call ends; <paramref name="refreshed"/> the <c>in</c>
-    /// signal formals associated with a part of a signal, re-read each time the call resumes.
+    /// signal formals associated with a part of a signal, re-read each time the call resumes;
+    /// <paramref name="actualObjects"/> marks the formal cells that are the actual object itself (a signal formal
+    /// associated with a whole signal), whose value is the actual's — every other cell belongs to the call.
     /// </summary>
     internal Activation(SubprogramBody body, Variable[] formalCells,
-        (int Formal, AssignmentTarget Target)[] copyOut, (int Formal, Ir.IrExpr Actual)[] refreshed)
+        (int Formal, AssignmentTarget Target)[] copyOut, (int Formal, Ir.IrExpr Actual)[] refreshed, bool[]? actualObjects = null)
     {
         Body = body;
         _cells = new Variable[body.SlotArray.Length];
@@ -52,6 +79,9 @@ public sealed class Activation
         foreach (var cell in formalCells) _cells[at++] = cell;
         foreach (var local in body.Definition.LocalVariables) _cells[at++] = SubprogramBody.Writable(local);
         foreach (var loop in body.Loops) _cells[at++] = new Variable(loop.Name, "0", loop.Type);
+        _values = new Ir.StoreCell?[_cells.Length];
+        for (int i = 0; i < _cells.Length; i++)
+            if (actualObjects is null || i >= actualObjects.Length || !actualObjects[i]) _values[i] = Own(_cells[i]);
         _copyOut = copyOut;
         _refreshed = refreshed;
     }
@@ -85,14 +115,15 @@ public sealed class Activation
                 var (local, left, right, downto, ascending) = Body.LocalRanges[range];
                 int at = Body.Formals.Count + local;
                 Elaborate(_cells[at], Bound(ctx, left), Bound(ctx, right), ascending is null ? downto : !ascending.Holds(ctx), ctx.Design.Packages.NumericIsBit);
+                _values[at] = Own(_cells[at]);   // its value at this call's width
                 range++;
             }
             else
             {
                 var (local, value) = Body.LocalInitials[initial++];
-                var cell = _cells[Body.Formals.Count + local];
+                int at = Body.Formals.Count + local;
                 // `(others => '0')` of a local sized at this call: filled to its width now.
-                cell.Value = HdlLiteral.ExpandOthers(value.Evaluate(ctx), cell.Size);
+                Set(at, HdlLiteral.ExpandOthers(value.Evaluate(ctx), _cells[at].Size));
             }
         }
     }
@@ -119,7 +150,7 @@ public sealed class Activation
     internal void Reinstate(Ir.Values.EvalContext ctx)
     {
         // The parts of signals first, read in the caller's scope (outer calls are already reinstated).
-        foreach (var (formal, actual) in _refreshed) _cells[formal].Value = actual.Evaluate(ctx);
+        foreach (var (formal, actual) in _refreshed) Set(formal, actual.Evaluate(ctx));
         ctx.Activation = this;
     }
 
@@ -131,7 +162,7 @@ public sealed class Activation
     {
         Unbind(ctx);
         foreach (var (formal, target) in _copyOut)
-            target.Assign(ctx, null, ctx.ReadPacked(_cells[formal]), line, immediate: true);
+            target.Assign(ctx, null, _values[formal]!.Packed, line, immediate: true);
     }
 
     /// <summary>
