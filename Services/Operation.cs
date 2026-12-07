@@ -92,8 +92,8 @@ public class Operation : IAssignment {
     /// <summary>
     /// The delay mechanism and waveform of a signal assignment
     /// (<c>y &lt;= transport a after 2 ns, b after 5 ns</c>); null for variable
-    /// assignments and conditions. This operation evaluates the first element's
-    /// value; <see cref="WaveformValues"/> evaluates the others and the delays.
+    /// assignments and conditions. Its first element's value is <see cref="Expr"/>, the others
+    /// <see cref="LaterElements"/>; <see cref="Ir.IrWrite"/> evaluates them and the delays.
     /// </summary>
     public Waveform? Waveform { get; private set; }
 
@@ -107,23 +107,8 @@ public class Operation : IAssignment {
     internal IEnumerable<object> ReadItems =>
         [Expr, .. _laterElements ?? [], .. Waveform?.DelayExpressions ?? [], .. Ir.IrReads.TargetIndexes(Target)];
 
-    /// <summary>
-    /// The waveform to schedule, given the first element's value
-    /// <paramref name="first"/>: every element, packed, with its delay evaluated now.
-    /// </summary>
-    internal IReadOnlyList<WaveformElement> WaveformValues(Ir.Values.EvalContext ctx, Ir.IrValue first)
-    {
-        if (Waveform is not { } w) return [new WaveformElement(first, 0)];
-        if (w.IsPlain) return [new WaveformElement(first, 0)];
-        var result = new WaveformElement[w.Elements.Count];
-        result[0] = new(first, w.ElementDelayFs(ctx, 0, SourceLine));
-        for (int i = 1; i < result.Length; i++)
-            result[i] = new(_laterElements![i - 1].EvaluateArgument(ctx, out _, Result.Name), w.ElementDelayFs(ctx, i, SourceLine));
-        return result;
-    }
-
-    /// <summary>The pulse-rejection limit in fs now (negative = the first delay).</summary>
-    internal long RejectFs(Ir.Values.EvalContext ctx) => Waveform?.RejectFs(ctx, SourceLine) ?? -1;
+    /// <summary>The value expressions of the waveform elements after the first (none for a plain one).</summary>
+    internal IReadOnlyList<IrExpr> LaterElements => _laterElements ?? [];
 
     /// <summary>
     /// True for variable assignments (<c>:=</c>) inside a process body.
@@ -206,38 +191,6 @@ public class Operation : IAssignment {
             }
         }
     }
-
-    /// <summary>
-    /// Evaluates the expression (assignment right-hand side or condition)
-    /// against its operands' current values and returns the result without
-    /// writing anything. Shared by <see cref="Execute"/> and <see cref="Assign"/>.
-    /// </summary>
-    internal object Evaluate(Ir.Values.EvalContext ctx) => Expr.Evaluate(ctx, Result?.Name);
-
-    /// <summary>The value the assignment writes, packed (v3.2.7 C4b): what <see cref="Evaluate"/> gives, without boxing it.</summary>
-    internal Ir.IrValue EvaluatePacked(Ir.Values.EvalContext ctx) => Expr.EvaluateArgument(ctx, out _, Result?.Name);
-
-
-    /// <summary>The target must be writable: VHDL forbids assigning an input port.</summary>
-    internal void EnsureWritable()
-    {
-        if (Result is { IsPort: true, PortType: Constants.PortType.IN })
-            throw new InvalidOperationException($"Input ports are not eligible for assignments: {Result.Name}");
-    }
-
-    /// <summary>
-    /// Evaluates and writes the value immediately (an assignment in a function body, or run with no
-    /// scheduler): through <see cref="Destination"/>, with the same fit and bound check as in a process (C4c).
-    /// Returns the object written (the first one of an aggregate target).
-    /// </summary>
-    internal Variable Execute(Ir.Values.EvalContext ctx)
-    {
-        EnsureWritable();
-        Destination.Assign(ctx, null, EvaluatePacked(ctx), SourceLine, immediate: true);
-        return Result;
-    }
-
-    
 
     /// <summary>The target as written (the text before the assignment operator).</summary>
     internal string TargetText => _lhs;

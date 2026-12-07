@@ -53,7 +53,7 @@ public sealed class IrAssign : IrStatement
         Assignment = assignment;
         _branches = assignment switch
         {
-            Operation op => [new Branch(op, null, null, true)],
+            Operation op => [new Branch(IrWrite.From(op), null, null, true, op.ReadItems)],
             ConditionalAssignment c => [.. c.Branches.Select(b => Prepare(() => c.Prepared(b), b.Condition, b.IsDefault))],
             SelectedAssignment s => [.. s.CompiledChoices().Select(ch => Prepare(() => s.Prepared(ch), null, ch.IsOthers))],
             _ => throw new InvalidOperationException($"internal: assignment {assignment.GetType().Name} has no IR execution"),
@@ -63,16 +63,23 @@ public sealed class IrAssign : IrStatement
     /// <summary>The parsed assignment (its data and description).</summary>
     internal IAssignment Assignment { get; }
 
-    /// <summary>One branch: its assignment (or why it does not compile, raised when it runs), its condition, and whether it is the default.</summary>
-    private sealed record Branch(Operation? Op, System.Runtime.ExceptionServices.ExceptionDispatchInfo? Failure, IrExpr? Condition, bool IsDefault);
+    /// <summary>
+    /// One branch: what it writes (or why it does not compile, raised when it runs), its condition, whether it is the
+    /// default, and what it reads (for the read set).
+    /// </summary>
+    private sealed record Branch(IrWrite? Write, System.Runtime.ExceptionServices.ExceptionDispatchInfo? Failure, IrExpr? Condition, bool IsDefault, IEnumerable<object> Reads);
 
     private readonly Branch[] _branches;
 
     // A branch whose assignment does not compile keeps the failure: the run stops with it when the branch runs, as before.
     private static Branch Prepare(Func<Operation> prepared, IrExpr? condition, bool isDefault)
     {
-        try { return new Branch(prepared(), null, condition, isDefault); }
-        catch (Exception e) { return new Branch(null, System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e), condition, isDefault); }
+        try
+        {
+            var op = prepared();
+            return new Branch(IrWrite.From(op), null, condition, isDefault, op.ReadItems);
+        }
+        catch (Exception e) { return new Branch(null, System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e), condition, isDefault, []); }
     }
 
     /// <summary>Plain, conditional or selected.</summary>
@@ -193,7 +200,7 @@ public sealed class IrAssign : IrStatement
     {
         if (Choose(ctx) is not { } branch) return;
         branch.Failure?.Throw();
-        Write(ctx, branch.Op!, scheduler);
+        branch.Write!.Run(ctx, scheduler);
     }
 
     /// <summary>
@@ -209,7 +216,7 @@ public sealed class IrAssign : IrStatement
             foreach (var branch in _branches)
             {
                 if (branch.Condition is { } condition) items.Add(condition);
-                if (branch.Op is { } op) items.AddRange(op.ReadItems);
+                items.AddRange(branch.Reads);
             }
             // A branch target is the statement's own (one target for every branch).
             items.AddRange(IrReads.TargetIndexes(Assignment switch
@@ -246,22 +253,5 @@ public sealed class IrAssign : IrStatement
             default:
                 return null;
         }
-    }
-
-    /// <summary>
-    /// Evaluates <paramref name="op"/>'s value and writes it — the one write path of an assignment:
-    /// whole or part target, waveform with its delay mechanism through <paramref name="scheduler"/>'s
-    /// drivers, or immediate variable (<c>:=</c>) semantics; without a scheduler, immediate.
-    /// </summary>
-    private static void Write(Values.EvalContext ctx, Operation op, SignalScheduler? scheduler)
-    {
-        if (scheduler is null) { op.Execute(ctx); return; }
-        op.EnsureWritable();
-        var computedValue = op.EvaluatePacked(ctx);
-        if (op.IsVariableAssignment)
-            op.Destination.Assign(ctx, scheduler, computedValue, op.SourceLine, immediate: true);
-        else
-            op.Destination.Schedule(ctx, scheduler, op.WaveformValues(ctx, computedValue), op.SourceLine,
-                op.Waveform?.Mechanism ?? DelayMechanism.Inertial, op.RejectFs(ctx));
     }
 }
