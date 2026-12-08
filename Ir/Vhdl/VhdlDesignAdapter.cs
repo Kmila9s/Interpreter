@@ -20,8 +20,10 @@ public static class VhdlDesignAdapter
     public const string LanguageId = "vhdl";
 
     // One description per design unit: every reader (the engine, the stimulus builder, synthesis,
-    // the flow diagrams) shares it, so expressions bind to one scope (v3.2.4 D).
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Entity, IrDesign> Described = new();
+    // the flow diagrams) shares it, so expressions bind to one scope (v3.2.4 D). Lowering binds each
+    // IrExpr's scope («the first wins»), so it runs once even when two threads ask at once (v3.2.7 C7b):
+    // the table may make two Lazy, but publishes one, and only the published one lowers.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Entity, Lazy<IrDesign>> Described = new();
 
     /// <summary>
     /// The IR of <paramref name="entity"/>, whose elaborated lines come from <paramref name="lineMap"/>;
@@ -30,7 +32,7 @@ public static class VhdlDesignAdapter
     /// </summary>
     public static IrDesign From(Entity entity, ElaborationLineMap? lineMap = null)
     {
-        var design = Described.GetValue(entity, e => Lower(e, lineMap));
+        var design = Described.GetValue(entity, e => new Lazy<IrDesign>(() => Lower(e, lineMap), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
         if (!ReferenceEquals(design.LineMap, lineMap))
             throw new InvalidOperationException(
                 $"internal: design '{entity.Name}' was already described with another elaboration line map (a unit belongs to one parse)");

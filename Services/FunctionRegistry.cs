@@ -56,30 +56,4 @@ public sealed class FunctionRegistry
 
     /// <summary>All registered signatures, in insertion order is not guaranteed.</summary>
     public IEnumerable<FunctionDefinition> All => _byName.Values;
-
-    /// <summary>
-    /// Drops every entry whose <see cref="FunctionDefinition.PackageName"/>
-    /// is null or empty (i.e. user-declared). IEEE-seeded entries (which
-    /// carry their package name) survive — those are process-scoped, not
-    /// per-fixture. Called between fixtures by the test runner.
-    /// </summary>
-    public void Clear()
-    {
-        var keep = _byName
-            .Where(kv => !string.IsNullOrEmpty(kv.Value.PackageName))
-            .ToArray();
-        _byName.Clear();
-        _overloads.Clear();
-        foreach (var kv in keep) _byName[kv.Key] = kv.Value;
-    }
-
-    /// <summary>
-    /// Drops every entry, including IEEE seeds. Used when the host is
-    /// resetting the loader (typically tests).
-    /// </summary>
-    public void ClearAll()
-    {
-        _byName.Clear();
-        _overloads.Clear();
-    }
 }

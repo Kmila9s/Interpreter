@@ -160,7 +160,7 @@ public class SignalAttributeHandler
         return v.Length == 1 ? StdLogic.ToX01(v[0]) : 'X';
     }
 
-    /// <summary>Clears per-simulation state. Called from <c>DeltaCycleEngine.Reset</c> and <see cref="Attach"/>.</summary>
+    /// <summary>Clears per-simulation state. Called from <see cref="Attach"/>.</summary>
     public void Reset()
     {
         _store = null;

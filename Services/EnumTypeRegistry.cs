@@ -30,9 +30,6 @@ public sealed class EnumTypeRegistry
     // type name → its literals. Both type names and literals compare case-insensitively.
     private readonly Dictionary<string, string[]> _types = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Removes all registered enum types.</summary>
-    public void Clear() => _types.Clear();
-
     /// <summary>Registers (or replaces) an enum type and its literals.</summary>
     public void RegisterEnumType(string typeName, IReadOnlyList<string> literals)
     {
@@ -46,7 +43,7 @@ public sealed class EnumTypeRegistry
     /// </summary>
     public void LoadFrom(TypeRegistry? customTypes)
     {
-        Clear();
+        _types.Clear();
         if (customTypes is null) return;
         foreach (var t in customTypes.GetEnumerationTypes())
             if (!string.IsNullOrEmpty(t.Name))

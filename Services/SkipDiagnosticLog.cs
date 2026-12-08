@@ -122,9 +122,6 @@ public sealed class SkipDiagnosticLog
     /// <summary>Read-only view of accumulated entries.</summary>
     public IReadOnlyList<SkipDiagnostic> Entries => _entries;
 
-    /// <summary>Drops every entry. Called between fixtures.</summary>
-    public void Clear() => _entries.Clear();
-
     /// <summary>
     /// Snapshots the current entries and clears the internal store. Useful
     /// from per-fixture loops that want to print and reset in one shot.

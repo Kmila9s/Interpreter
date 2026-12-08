@@ -197,6 +197,8 @@ internal sealed class LutMapper
         return result;
     }
 
+    // One estimate per netlist and fabric. Safe across threads (v3.2.7 C7b): the dictionary is read and written under
+    // its own lock, and the mapping is deterministic, so two threads that both map a netlist store the same estimate.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Netlist, Dictionary<FabricProfile, LutEstimate>> Counted = new();
 
     private LutEstimate Map(Netlist netlist)

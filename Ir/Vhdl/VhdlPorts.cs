@@ -13,6 +13,8 @@ namespace Interpreter.Ir.Vhdl;
 public static class VhdlPorts
 {
     // The port cells of each run's store, built once (a stimulus resolves one path per port, clock and initial).
+    // Safe across threads (v3.2.7 C7b): the table publishes one scope per store, and a scope built by a thread that
+    // lost the race is equal to it (the same ports, read-only) and dropped.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DesignCells, AnalysisScope> PortScopes = new();
 
     /// <summary>

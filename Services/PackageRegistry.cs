@@ -321,23 +321,6 @@ public class PackageRegistry
     }
 
     /// <summary>
-    /// Clears all registered packages, constants, functions, and procedures.
-    /// </summary>
-    public void Clear()
-    {
-        _packages.Clear();
-        _globalConstants.Clear();
-        _globalFunctions.Clear();
-        _overloads.Clear();
-        _declaredNames.Clear();
-        VectorArithmetic = Signedness.Unsigned;
-        NumericIsBit = false;
-        _unitArithmetic.Clear();
-        _uniformArithmetic = null;
-        _designTypes.Clear();
-    }
-
-    /// <summary>
     /// v1.17.0 (P3): true when <paramref name="name"/> was seen in a declaration
     /// position in the analysed source. See <see cref="_declaredNames"/>.
     /// </summary>

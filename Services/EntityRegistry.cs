@@ -369,13 +369,4 @@ public class EntityRegistry
     /// Checks if an entity exists.
     /// </summary>
     public bool ContainsEntity(string entityName) => _entities.ContainsKey(entityName);
-
-    /// <summary>
-    /// Clears all registered entities and scanned files.
-    /// </summary>
-    public void Clear()
-    {
-        _entities.Clear();
-        _scannedFiles.Clear();
-    }
 }

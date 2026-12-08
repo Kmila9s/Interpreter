@@ -45,10 +45,10 @@ public sealed class IrExpr
     /// An expression over the already-resolved infix items of a function argument
     /// (operands, deferred reads and calls, literals, operators).
     /// </summary>
-    internal static IrExpr FromInfix(List<object> items, Services.PackageRegistry packages) =>
+    internal static IrExpr FromInfix(List<object> items, Services.DesignContext design) =>
         new([.. new Repositories.ShuntingYard(ExpressionCompiler.WithUnarySigns(
-                [.. items.Select(i => i is Operator ? i : Operand(i))])).Result],
-            string.Join(" ", items), 0, packages)
+                [.. items.Select(i => i is Operator ? i : Operand(i))], design)).Result],
+            string.Join(" ", items), 0, design.Packages)
         { Infix = items };
 
     /// <summary>An operand the evaluator understands: literals and bare tokens become constants.</summary>

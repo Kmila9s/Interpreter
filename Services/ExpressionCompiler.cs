@@ -63,7 +63,7 @@ internal sealed class ExpressionCompiler
                 $"(G136; GHDL rejects the declaration too: «an identifier is expected instead of '{word}'»); give it another name",
                 SourceLine, 0, word);
         var profile = ParseProfile.Enabled ? System.Diagnostics.Stopwatch.StartNew() : null;
-        var postfix = new ShuntingYard(WithUnarySigns([.. Syntetize()])).Result.ToArray();
+        var postfix = new ShuntingYard(WithUnarySigns([.. Syntetize()], Variables.Design)).Result.ToArray();
         profile?.Stop();
         Variables.Parser.Profile.RecordExpressionCompile(profile?.ElapsedTicks ?? 0);
         postfix = UserOperators.Apply(postfix, Variables, SourceLine);
@@ -202,23 +202,20 @@ internal sealed class ExpressionCompiler
     private static readonly Regex _arithOperators = new(Constants.ARITH_OPERATORS, _optionsCompiled);
     private static readonly LiteralsFinder _finder = new();
 
-    // v0.17.0: Atomic counter for literal names - replaces expensive Guid.NewGuid()
-    private static int _literalCounter = 0;
-
     /// <summary>
     /// VHDL sign operators: a <c>-</c>/<c>+</c> that starts an expression (first item, or right after
     /// <c>(</c>, <c>,</c> or another operator) applies to the whole following term, so it reads
     /// as <c>0 - term</c> / <c>0 + term</c> (<c>a &lt;= -7;</c>, <c>x := -n * 2;</c>). A logical
     /// operator in that position is a VHDL-2008 unary reduction (<c>and v</c>).
     /// </summary>
-    internal static List<object> WithUnarySigns(List<object> items)
+    internal static List<object> WithUnarySigns(List<object> items, DesignContext design)
     {
         var result = new List<object>(items.Count + 1);
         foreach (var item in items)
         {
             bool prefix = result.Count == 0 || result[^1] is Operator { OperatorName: not ")" };
             if (prefix && item is Operator { OperatorName: "-" or "+" })
-                result.Add(new SignZero($"Literal-{Interlocked.Increment(ref _literalCounter)}"));
+                result.Add(new SignZero(design.NextLiteralName()));
             else if (prefix && item is Operator op && StdLogic.Binary(op.OperatorName) is not null && !op.OperatorName.StartsWith('?'))
             {
                 result.Add(op.ReductionCopy());
@@ -373,7 +370,7 @@ internal sealed class ExpressionCompiler
             if (_currentSyntetizeIndex + 1 < _data.Length && PhysicalTime.IsUnit(_data[_currentSyntetizeIndex + 1])
                 && PhysicalTime.TryLiteral(currentItem, _data[_currentSyntetizeIndex + 1], out long timeFs))
             {
-                items.Add(PhysicalTime.Value(timeFs, $"Literal-{Interlocked.Increment(ref _literalCounter)}"));
+                items.Add(PhysicalTime.Value(timeFs, Variables.Design.NextLiteralName()));
                 _currentSyntetizeIndex += 2;
                 continue;
             }
@@ -400,8 +397,7 @@ internal sealed class ExpressionCompiler
                 // A based bit-string literal (x"0F", o"7", b"01") stands for its bits.
                 object literal = currentItem.Length > 2 && currentItem[1] == '"' && HdlLiteral.TryBits(currentItem, out string based)
                     ? based : currentItem;
-                // v0.17.0: Use atomic counter instead of expensive Guid.NewGuid()
-                item = new Variable($"Literal-{Interlocked.Increment(ref _literalCounter)}", literal, type) { IsConstant = true };
+                item = new Variable(Variables.Design.NextLiteralName(), literal, type) { IsConstant = true };
             }
             else if (_variableRegex.IsMatch(currentItem))
             {
@@ -945,7 +941,7 @@ internal sealed class ExpressionCompiler
                 if ((token.Contains('.') || variable?.Layout != null || variable?.ElementShape?.Layout != null)
                     && TryParseFieldPath() is { } fieldArg)
                 {
-                    argBuffer.Add(IrExpr.FromInfix([fieldArg], Variables.Design.Packages));
+                    argBuffer.Add(IrExpr.FromInfix([fieldArg], Variables.Design));
                     continue;
                 }
 
@@ -1050,7 +1046,7 @@ internal sealed class ExpressionCompiler
         if (items.Count == 1) return items[0];
         // Preserve the buffered list under a defensive copy so subsequent
         // ParseFunctionCall reuse of the shared buffer doesn't mutate us.
-        return IrExpr.FromInfix(new List<object>(items), Variables.Design.Packages);
+        return IrExpr.FromInfix(new List<object>(items), Variables.Design);
     }
 
     /// <summary>

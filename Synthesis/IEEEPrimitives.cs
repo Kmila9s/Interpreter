@@ -145,12 +145,6 @@ internal static class IEEEPrimitives
         lock (_lock) return _byName.Keys.ToArray();
     }
 
-    /// <summary>Drops every registration. For tests that re-exercise the seeding path.</summary>
-    public static void ClearForTests()
-    {
-        lock (_lock) _byName.Clear();
-    }
-
     // ---- Emitters ----------------------------------------------------------
     //
     // Each emitter follows the same shape: validate arg count, allocate a

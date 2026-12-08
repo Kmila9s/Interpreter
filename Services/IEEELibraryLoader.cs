@@ -109,19 +109,6 @@ public sealed class IEEELibraryLoader
     }
 
     /// <summary>
-    /// Drops the compiled symbols (the next <see cref="EnsureLoaded"/> compiles again). Used by tests that want to
-    /// re-exercise the load path; does NOT clear <see cref="FunctionRegistry"/> (caller's job).
-    /// </summary>
-    public void Reset()
-    {
-        lock (_lock)
-        {
-            _symbols = null;
-            StubRoot = null;
-        }
-    }
-
-    /// <summary>
     /// Last-resort name list used when even the embedded-resource lookup
     /// fails. Mirrors <c>LibraryBuilder.BuildFallback</c> verbatim so the
     /// degraded behaviour is consistent across both code paths.

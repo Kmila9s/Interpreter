@@ -40,6 +40,21 @@ public sealed class DesignContext
     /// <summary>The entities the scan found, by name.</summary>
     public EntityRegistry Entities { get; }
 
+    /// <summary>
+    /// The forms GHDL rejects that the declaration scan read in each file (a package's record field named
+    /// <c>buffer</c>), by the file's text: the analysis of that text reports them with its own (rule 26), since
+    /// the parse of the text does not read those declarations again. The load's own (v3.2.7 C7a), not the front-end's.
+    /// </summary>
+    public Dictionary<string, List<SkipDiagnostic>> ScanNotices { get; } = new(StringComparer.Ordinal);
+
+    private int _literals;
+
+    /// <summary>
+    /// The name of the next literal the load compiles (<c>Literal-N</c>, counted per load so a design gets the same names
+    /// whatever else is loading, v3.2.7 C7b). Readers only test the <c>Literal-</c> prefix.
+    /// </summary>
+    internal string NextLiteralName() => $"Literal-{Interlocked.Increment(ref _literals)}";
+
     /// <summary>The generic packages the sources declare (<c>package p is generic (…)</c>), by name.</summary>
     internal Dictionary<string, GenericPackages.Generic> GenericPackages { get; } = new(StringComparer.OrdinalIgnoreCase);
 
