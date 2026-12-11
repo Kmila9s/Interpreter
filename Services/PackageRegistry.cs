@@ -27,9 +27,115 @@ public class PackageRegistry
     // Every declaration of each name (G110: overloads by parameter types), in declaration order.
     private readonly Dictionary<string, List<FunctionDefinition>> _overloads = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>The functions declared with <paramref name="name"/> (more than one when it is overloaded, G110).</summary>
+    /// <summary>
+    /// The functions declared with <paramref name="name"/> (more than one when it is overloaded, G110), one per
+    /// signature: of two regions that declare the same signature, the last registered (the reading without
+    /// visibility, <see cref="Visibility.LastPerSignature"/>; <see cref="Overloads(string, Visibility?, out bool)"/>
+    /// reads by visibility).
+    /// </summary>
     public IReadOnlyList<FunctionDefinition> Overloads(string name) =>
-        _overloads.TryGetValue(name, out var list) ? list : [];
+        _overloads.TryGetValue(name, out var list) ? Visibility.LastPerSignature(list) : [];
+
+    /// <summary>
+    /// The functions named <paramref name="name"/> that <paramref name="from"/> sees (<see cref="Visibility.Filter"/>,
+    /// v3.2.7 C8); with <paramref name="visible"/> false, it sees none and these are all of them (rule 26). Without
+    /// <paramref name="from"/> (a text whose context is not known), <see cref="Overloads(string)"/>.
+    /// </summary>
+    public IReadOnlyList<FunctionDefinition> Overloads(string name, Visibility? from, out bool visible)
+    {
+        visible = true;
+        if (from is null || !_overloads.TryGetValue(name, out var list)) return Overloads(name);
+        return from.Filter(list, name, out visible);
+    }
+
+    /// <summary>The function <paramref name="name"/> as <paramref name="from"/> sees it: the last of <see cref="Overloads(string, Visibility?, out bool)"/>.</summary>
+    public FunctionDefinition? GetFunction(string name, Visibility? from)
+    {
+        if (from is null) return GetFunction(name);
+        var seen = Overloads(name, from, out bool visible);
+        return !visible ? GetFunction(name) : seen.Count == 0 ? null : seen[^1];
+    }
+
+    /// <summary>
+    /// The functions of <paramref name="package"/> named <paramref name="name"/>: a selected name (<c>work.pkg.f</c>,
+    /// <c>pkg.f</c>) names them whatever the <c>use</c> clauses say.
+    /// </summary>
+    public IReadOnlyList<FunctionDefinition> OverloadsIn(string package, string name) =>
+        _overloads.TryGetValue(name, out var list)
+            ? Visibility.LastPerSignature([.. list.Where(f => string.Equals(f.Region, package, StringComparison.OrdinalIgnoreCase))])
+            : [];
+
+    /// <summary>
+    /// The declaration of <paramref name="name"/> that <paramref name="from"/> sees among the packages that declare it
+    /// (<paramref name="declares"/>: package → its declaration or null): the nearest, and of two packages <c>use</c>
+    /// clauses make visible, the one named last. Null when no package it sees declares it (<paramref name="visible"/>
+    /// false when one it does not see does), and when its context is not known and only packages declare it: then the
+    /// reading without visibility decides, as before C8.
+    /// </summary>
+    private T? Visible<T>(string name, Visibility from, Func<PackageDefinition, T?> declares, out bool visible) where T : class
+    {
+        T? best = null;
+        int bestRank = int.MaxValue, bestUse = -1;
+        bool any = false;
+        foreach (var pkg in _packages.Values)
+        {
+            if (declares(pkg) is not { } found) continue;
+            any = true;
+            int rank = from.Sees(pkg.Name, name);
+            if (rank < 0) continue;
+            int use = rank == from.UseRank ? LastUse(from, pkg.Name) : -1;
+            if (rank < bestRank || rank == bestRank && use > bestUse) { best = found; bestRank = rank; bestUse = use; }
+        }
+        visible = best is not null || !any;
+        return !from.KnowsContext && bestRank >= from.UseRank ? null : best;
+    }
+
+    private static int LastUse(Visibility from, string package)
+    {
+        for (int i = from.Uses.Count - 1; i >= 0; i--)
+            if (from.Uses[i].Package.Equals(package, StringComparison.OrdinalIgnoreCase)) return i;
+        return -1;
+    }
+
+    /// <summary>
+    /// The constant <paramref name="name"/> as <paramref name="from"/> sees it (<see cref="Visible"/>); when no package it
+    /// sees declares it, <see cref="GetConstant(string)"/>, with <paramref name="visible"/> false when a package declares
+    /// it (rule 26).
+    /// </summary>
+    public Variable? GetConstant(string name, Visibility? from, out bool visible)
+    {
+        visible = true;
+        if (from is null) return GetConstant(name);
+        return Visible(name, from, p => p.Constants.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)), out visible)
+            ?? GetConstant(name);
+    }
+
+    /// <summary>
+    /// The type <paramref name="name"/> of a package as <paramref name="from"/> sees it (<see cref="Visible"/>); when no
+    /// package it sees declares it, <see cref="PackageType(string)"/>, with <paramref name="visible"/> false when a
+    /// package declares it (rule 26).
+    /// </summary>
+    public TypeDefinition? PackageType(string name, Visibility? from, out bool visible)
+    {
+        visible = true;
+        if (from is null || string.IsNullOrWhiteSpace(name)) return PackageType(name);
+        return Visible(name, from, p => p.Types.TryGet(name, out var t) ? t : null, out visible) ?? PackageType(name);
+    }
+
+    /// <summary>A type of the design, else of a package as <paramref name="from"/> sees it (<see cref="PackageType(string, Visibility?, out bool)"/>).</summary>
+    public TypeDefinition? LookupType(string name, Visibility? from) =>
+        _designTypes.TryGetValue(name, out var t) ? t : PackageType(name, from, out _);
+
+    /// <summary>The type <paramref name="name"/> of <paramref name="package"/> (a selected name <c>work.pkg.t</c>), or null.</summary>
+    public TypeDefinition? TypeIn(string package, string name) =>
+        GetPackage(package) is { } p && p.Types.TryGet(name, out var t) ? t : null;
+
+    /// <summary>The regions that declare <paramref name="name"/> (packages; for a subprogram, also a subprogram's own region), for a notice.</summary>
+    public IEnumerable<string?> RegionsDeclaring(string name) =>
+        _packages.Values.Where(p => p.Types.TryGet(name, out _) || p.Constants.Any(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            .Select(p => (string?)p.Name)
+            .Concat(_overloads.TryGetValue(name, out var list) ? list.Select(f => f.Region) : []);
+
     /// <summary>
     /// v1.17.0 (P3): every identifier that appears in a declaration position in
     /// the source under analysis (signals, constants, variables, ports, generics,
@@ -105,13 +211,24 @@ public class PackageRegistry
     /// </summary>
     public bool NumericIsBit { get; private set; }
 
-    /// <summary>Records the vector arithmetic of the unit inlined under <paramref name="prefix"/> (its context clause <paramref name="context"/>).</summary>
-    public void RegisterUnitArithmetic(string prefix, string context)
+    /// <summary>
+    /// Records the context clause <paramref name="context"/> of the unit an elaboration inlines under
+    /// <paramref name="prefix"/> (empty for the top): its vector arithmetic and the packages it makes visible
+    /// (<see cref="InlinedUses"/>).
+    /// </summary>
+    public void RegisterUnitContext(string prefix, string context)
     {
         _unitArithmetic[prefix] = ArithmeticOf(context) ?? Signedness.Unsigned;
         var distinct = _unitArithmetic.Values.Distinct().ToList();
         _uniformArithmetic = distinct.Count == 1 ? distinct[0] : null;
+        InlinedUses = (InlinedUses ?? Visibility.OfContext(null)).Then(context);
     }
+
+    /// <summary>
+    /// The <c>use</c> clauses of every unit an elaboration inlined (v3.2.7 C8): the flattened text keeps only its top's
+    /// context clause, and an inlined unit's text sees its own; null when nothing was inlined.
+    /// </summary>
+    public Visibility? InlinedUses { get; private set; }
 
     /// <summary>The vector arithmetic of every registered unit when they all agree (the usual case), else null.</summary>
     private Signedness? _uniformArithmetic;
@@ -204,18 +321,20 @@ public class PackageRegistry
 #endif
     }
 
-    /// <summary>
-    /// Registers a function globally.
-    /// </summary>
+    /// <summary>Registers a function in its region (<see cref="FunctionDefinition.Region"/>) and by name.</summary>
     /// <param name="function">The function definition to register.</param>
-    /// <param name="packageName">Optional package name to associate with.</param>
-    public void RegisterFunction(FunctionDefinition function, string packageName = "global")
+    public void RegisterFunction(FunctionDefinition function)
     {
         _globalFunctions[function.Name] = function;
-        function.PackageName = packageName;
-        // A later declaration of the same signature (a body after its declaration) replaces it.
+        // Its region (v3.2.7 C8): its package, a subprogram's region inside a package (`pkg.f`: visible only in `f`), or
+        // the design's declarations outside packages. A later declaration of the same signature in the same region (a
+        // body after its declaration) replaces it; in another region it is another function (`c4.next_value` and
+        // `c8.next_value`, a `">"` nested in float_pkg's Nextafter and float_pkg's own).
+        function.Region ??= Visibility.Global;
+        string packageName = function.Region.Split('.')[0];
         var overloads = _overloads.TryGetValue(function.Name, out var list) ? list : _overloads[function.Name] = [];
-        int same = overloads.FindIndex(f => f.GetSignature().Equals(function.GetSignature(), StringComparison.OrdinalIgnoreCase));
+        int same = overloads.FindIndex(f => f.GetSignature().Equals(function.GetSignature(), StringComparison.OrdinalIgnoreCase)
+                                            && string.Equals(f.Region, function.Region, StringComparison.OrdinalIgnoreCase));
         if (same >= 0) overloads[same] = function; else overloads.Add(function);
 
         if (!_packages.ContainsKey(packageName))

@@ -94,6 +94,7 @@ public class DeferredUserFunction
     /// <param name="variables">The live scope the argument expressions resolve against.</param>
     /// <param name="line">The 1-based source line of the expression with the call (0 = unknown).</param>
     /// <param name="expected">The type the call's value goes to, for overloads that differ only in their result; null when unknown.</param>
+    /// <param name="package">The package a selected name (<c>work.pkg.f</c>) names: the function is one of its; null for a simple name.</param>
     public DeferredUserFunction(
         string functionName,
         IReadOnlyList<string> argExpressions,
@@ -101,7 +102,8 @@ public class DeferredUserFunction
         int returnTypeSize,
         AnalysisScope variables,
         int line = 0,
-        Variable? expected = null)
+        Variable? expected = null,
+        string? package = null)
     {
         FunctionName = functionName;
         _line = line;
@@ -111,7 +113,7 @@ public class DeferredUserFunction
         Variables = variables;
         _resultName = $"UserFunction-{functionName}";
         _resultArith = variables.Design.Packages.ArithmeticFor(_resultName);
-        _definition = Services.OverloadResolution.Resolve(functionName, argExpressions, variables, line, expected);
+        _definition = Services.OverloadResolution.Resolve(functionName, argExpressions, variables, line, expected, package);
         if (_definition is not null && !ReferenceEquals(_definition, variables.Design.Packages.GetFunction(functionName)))
         {
             // Another overload than the last declared (G110): its own return type and width.
@@ -168,7 +170,7 @@ public class DeferredUserFunction
         // An array of reals, integers… (`h(4.0)(0)`, C24b): its element slots, so an element of it decodes.
         if (!_arrayTypeResolved)
         {
-            _arrayType = _definition?.CustomReturnTypeName is { } named && ctx.Design.Packages.LookupType(named) is { Kind: TypeKind.Array, ElementSize: > 1 } t ? t : null;
+            _arrayType = _definition?.CustomReturnTypeName is { } named && ctx.Design.Packages.LookupType(named, _definition.Visibility) is { Kind: TypeKind.Array, ElementSize: > 1 } t ? t : null;
             _arrayTypeResolved = true;   // looked up once, also when it is not such an array (ufixed, sfixed)
         }
         _arrayType?.ShapeArray(resultVar);

@@ -52,6 +52,12 @@ public class Entity {
     /// <summary>The load this entity is read in.</summary>
     public DesignContext Design { get; }
 
+    /// <summary>
+    /// The declarations its text sees by its context clause (v3.2.7 C8: <c>use</c> clauses, LRM 12.4); null when the
+    /// reader did not know it (every package is seen, as before C8).
+    /// </summary>
+    public Visibility? Visibility { get; init; }
+
 
 
     /// <summary>
@@ -158,7 +164,7 @@ public class Entity {
             if (type is not ("generic" or "port"))
             {
                 // C16: the entity's declarative part (constant, type, subtype, attribute, use, alias…).
-                var declarations = new VariableSyntetizer(_streamer, new AnalysisScope(Design, [.. Generics, .. Ports, .. Declarations]));
+                var declarations = new VariableSyntetizer(_streamer, new AnalysisScope(Design, [.. Generics, .. Ports, .. Declarations], visibility: Visibility));
                 declarations.Syntetize(cancellationToken);
                 Declarations.UnionWith(declarations.Variables);
                 continue;
@@ -170,14 +176,14 @@ public class Entity {
             {
                 case "generic":
                     progress.ReportPhase(0.2f, "Parsing generics", ProcessingPhase.ParsingGenerics);
-                    syntetizer = new(_streamer, new AnalysisScope(Design, Ports), false, true);
+                    syntetizer = new(_streamer, new AnalysisScope(Design, Ports, visibility: Visibility), false, true);
                     syntetizer.Syntetize(cancellationToken);
                     Generics = syntetizer.Variables;
                     progress.ReportPhase(1f, $"Parsed {Generics.Count} generic(s)", ProcessingPhase.ParsingGenerics);
                     break;
                 case "port":
                     progress.ReportPhase(0.2f, "Parsing ports", ProcessingPhase.ParsingPorts);
-                    syntetizer = new(_streamer, new AnalysisScope(Design, Generics), true, false);
+                    syntetizer = new(_streamer, new AnalysisScope(Design, Generics, visibility: Visibility), true, false);
                     syntetizer.Syntetize(cancellationToken);
                     Ports = syntetizer.Variables;
                     progress.ReportPhase(1f, $"Parsed {Ports.Count} port(s)", ProcessingPhase.ParsingPorts);
@@ -221,7 +227,7 @@ public class Entity {
     /// </summary>
     private void ReadStatements(CancellationToken cancellationToken)
     {
-        var scope = new AnalysisScope(Design, [.. Generics, .. Ports, .. Declarations]);
+        var scope = new AnalysisScope(Design, [.. Generics, .. Ports, .. Declarations], visibility: Visibility);
         while (_streamer.Current is { } current && !Repositories.EndClause.Is(current, "end"))
         {
             string? label = null;

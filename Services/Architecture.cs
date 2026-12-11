@@ -101,6 +101,12 @@ public class Architecture
     public DesignContext Design { get; }
 
     /// <summary>
+    /// The declarations its text sees by its context clause (v3.2.7 C8: <c>use</c> clauses, LRM 12.4); null when the
+    /// reader did not know it (every package is seen, as before C8).
+    /// </summary>
+    public Visibility? Visibility { get; init; }
+
+    /// <summary>
     /// Synthesizes the architecture from raw data.
     /// </summary>
     /// <param name="RawArchitecture">The raw data of the architecture.</param>
@@ -140,7 +146,7 @@ public class Architecture
         ConsumeHeaderIs();
         progress.ReportPhase(0.3f, "Found architecture", ProcessingPhase.ParsingArchitecture, $"{Name} of {EntityName}");
         progress.ReportPhase(0.4f, "Parsing signals and types", ProcessingPhase.ParsingSignals);
-        VariableSyntetizer syntetizer = new(_streamer, new AnalysisScope(Design, [.._ports, .._generics, .. EntityDeclarations]), IsSignal: true, TypeRegistry: CustomTypes);
+        VariableSyntetizer syntetizer = new(_streamer, new AnalysisScope(Design, [.._ports, .._generics, .. EntityDeclarations], visibility: Visibility), IsSignal: true, TypeRegistry: CustomTypes);
         syntetizer.Syntetize(cancellationToken);
         _signals = syntetizer.Variables;
         _signals.UnionWith(EntityDeclarations);
@@ -208,7 +214,7 @@ public class Architecture
 
         // Pass TypeRegistry to VariableSyntetizer for custom type parsing
         progress.ReportPhase(0.4f, "Parsing signals and types", ProcessingPhase.ParsingSignals);
-        VariableSyntetizer syntetizer = new(_streamer, new AnalysisScope(Design, [.._ports, .._generics, .. EntityDeclarations]), IsSignal: true, TypeRegistry: CustomTypes);
+        VariableSyntetizer syntetizer = new(_streamer, new AnalysisScope(Design, [.._ports, .._generics, .. EntityDeclarations], visibility: Visibility), IsSignal: true, TypeRegistry: CustomTypes);
         syntetizer.Syntetize(cancellationToken);
         _signals = syntetizer.Variables;
         _signals.UnionWith(EntityDeclarations);
@@ -255,7 +261,7 @@ public class Architecture
 
         // v0.13.0 Fix: Move comparators list outside the loop to prevent repeated allocation
         // Previously created a new List<Variable> on every iteration, causing memory pressure
-        var comparators = new AnalysisScope(Design, [.. _ports, .. _generics, .. _signals]);
+        var comparators = new AnalysisScope(Design, [.. _ports, .. _generics, .. _signals], visibility: Visibility);
         // F-G-08 pass 5 (2026-07-22): stash the same set for reuse by
         // SyntetizeAssingations. Every concurrent assignment used to rebuild
         // this on-demand; on the elaborated capstone that was hundreds of
@@ -309,7 +315,7 @@ public class Architecture
     {
         // Scope for every sub-construct. Set by SyntetizeBehaviour before the loop;
         // block-local signals are added to this same backing set as blocks open.
-        var comparators = _assignmentVariables ?? new AnalysisScope(Design, [.. _ports, .. _generics, .. _signals]);
+        var comparators = _assignmentVariables ?? new AnalysisScope(Design, [.. _ports, .. _generics, .. _signals], visibility: Visibility);
         {
             // Check for labeled statements (label : process/for/if/etc or component instantiation)
             if (_streamer.Current?.Type == IDENTIFIERS)
@@ -529,7 +535,7 @@ public class Architecture
         bool pushed = false;
         try
         {
-            var scope = _assignmentVariables ?? new AnalysisScope(Design, [.. _ports, .. _generics, .. _signals]);
+            var scope = _assignmentVariables ?? new AnalysisScope(Design, [.. _ports, .. _generics, .. _signals], visibility: Visibility);
 
             _streamer.Expect(KEYWORDS); // consume 'block'
 
@@ -964,7 +970,7 @@ public class Architecture
         }
 
         // F-G-08 pass 5: reuse the HashSet stashed by SyntetizeBehaviour.
-        var variables = _assignmentVariables ?? new AnalysisScope(Design, [.. _ports, .. _signals, .. _generics]);
+        var variables = _assignmentVariables ?? new AnalysisScope(Design, [.. _ports, .. _signals, .. _generics], visibility: Visibility);
         Tasks.Add(ConcurrentStatements.AssignmentTask($"{st.Target} {st.Operator} {rhs}".Trim(), variables, st.First.SourceLine));
     }
 

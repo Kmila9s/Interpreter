@@ -203,7 +203,7 @@ public static class PackageSubtypeScanner
             // pass 1). Enum literals become package constants so a design
             // that `use`s the package resolves them like any other constant.
             int bodyLine = new DesignLibrary.LineIndex(src).LineOf(pkg.Groups["body"].Index);
-            foreach (var type in VariableSyntetizer.RegisterTypeDeclarations(design, body, pkgDef.Types, bodyLine))
+            foreach (var type in VariableSyntetizer.RegisterTypeDeclarations(design, body, pkgDef.Types, bodyLine, pkgName))
             {
                 if (type.Kind != TypeKind.Enumeration) continue;
                 foreach (var literal in type.LiteralConstants())

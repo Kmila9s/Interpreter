@@ -118,7 +118,8 @@ public sealed class SubprogramBody
         register(body);
 
         // Its notices cite its own file; `t(x)` sees its own subtypes.
-        var scope = outer.ForBody([.. formals, .. locals], definition.LocalTypes, definition.SourceFile);
+        // What it sees is its own region's (v3.2.7 C8): its package, its nested subprograms; not its caller's `use` clauses.
+        var scope = outer.ForBody([.. formals, .. locals], definition.LocalTypes, definition.SourceFile, definition.Visibility);
         // The formals and locals hide outer objects of the same name; a package's subprogram sees no caller's objects.
         if (!definition.IsPackageMember) scope.UnionWith(outer);
         try
@@ -177,13 +178,13 @@ public sealed class SubprogramBody
     private static Variable? ReturnShapeOf(FunctionDefinition definition, Services.PackageRegistry packages)
     {
         if (!definition.IsFunction) return null;
-        if (definition.CustomReturnTypeName is { } named && packages.LookupType(named) is { Kind: TypeKind.Record, Layout: { } layout })
+        if (definition.CustomReturnTypeName is { } named && packages.LookupType(named, definition.Visibility) is { Kind: TypeKind.Record, Layout: { } layout })
             return new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { Size = layout.Width, Layout = layout, CustomTypeName = named };
         // A constrained array of reals, integers… (`return (x, 0.0, z)`, C24b): its element slots.
-        if (definition.CustomReturnTypeName is { } array && packages.LookupType(array) is { Kind: TypeKind.Array, IsUnconstrained: false, ElementSize: > 1 } type)
+        if (definition.CustomReturnTypeName is { } array && packages.LookupType(array, definition.Visibility) is { Kind: TypeKind.Array, IsUnconstrained: false, ElementSize: > 1 } type)
             return type.ShapeArray(new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { Size = type.TotalSize });
         // An array of logic of the design (ufixed): its type, for the overloads that differ in their result (`return saturate(…)`).
-        if (definition.CustomReturnTypeName is { } logic && packages.LookupType(logic) is { Kind: TypeKind.Array, ElementSize: <= 1 })
+        if (definition.CustomReturnTypeName is { } logic && packages.LookupType(logic, definition.Visibility) is { Kind: TypeKind.Array, ElementSize: <= 1 })
             return new Variable("return", string.Empty, Constants.DATATYPES.STD_LOGIC_VECTOR) { TypeMark = logic.ToLowerInvariant() };
         return definition.ReturnTypeSize > 0
             ? new Variable("return", string.Empty, definition.ReturnType == Constants.DATATYPES.UNKNOWN ? Constants.DATATYPES.STD_LOGIC_VECTOR : definition.ReturnType)

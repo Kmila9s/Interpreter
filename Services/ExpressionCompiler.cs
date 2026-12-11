@@ -463,11 +463,11 @@ internal sealed class ExpressionCompiler
                     // overloads `operator !=`/`==`, so a plain `!= null` would
                     // bind to those overloads and report a null reference as
                     // non-null; the pattern bypasses them.
-                    if (Variables.Design.Packages.GetConstant(currentItem) is { } pkgConst)
+                    if (VisibleConstant(currentItem) is { } pkgConst)
                     {
                         variable = MaterializeConstant(pkgConst);
                     }
-                    else if (Variables.Design.Packages.GetFunction(currentItem) is { HasBody: true } call
+                    else if (Variables.Design.Packages.GetFunction(currentItem, Variables.Visibility) is { HasBody: true } call
                              && call.Parameters.All(p => p.DefaultValue is not null))
                     {
                         // G132: a function called without parentheses (no parameters, or every
@@ -575,6 +575,16 @@ internal sealed class ExpressionCompiler
                 // `work.pkg.c` / `pkg.c` — a package constant by selected name.
                 item = MaterializeConstant(selected);
             }
+            else if (currentItem.Split('.') is [.., var calledIn, var called]
+                     && _currentSyntetizeIndex + 1 < _data.Length && _data[_currentSyntetizeIndex + 1] == "("
+                     && Variables.Design.Packages.OverloadsIn(calledIn, called) is { Count: > 0 }
+                     && ParseUserDefinedFunctionCall(called, calledIn) is { success: true } selectedCall)
+            {
+                // `work.pkg.f(x)` / `pkg.f(x)` — a function of that package, whatever the use clauses make visible
+                // (v3.2.7 C8, G139: before, the call read as an operator and failed with «Stack empty»).
+                items.Add(IndexedResult(selectedCall.item));
+                continue;
+            }
             else
                 item = NewOperator(currentItem);
 
@@ -645,7 +655,7 @@ internal sealed class ExpressionCompiler
 
         // An object in scope, or a package constant (`TWO'length` in a package body, C24b).
         var signal = Variables.FirstOrDefault(v => v.Name.Equals(signalName, StringComparison.OrdinalIgnoreCase))
-            ?? (Variables.Design.Packages.GetConstant(signalName) is { } constant ? MaterializeConstant(constant) : null);
+            ?? (VisibleConstant(signalName) is { } constant ? MaterializeConstant(constant) : null);
         if (signal is null) return (false, null!);
 
         // Dynamic attributes: wrap in DeferredAttribute so Execute() re-evaluates.
@@ -1243,7 +1253,20 @@ internal sealed class ExpressionCompiler
     /// <c>Items</c> — <see cref="Execute()"/> switches on the type and
     /// invokes <c>Evaluate</c> per fire.
     /// </remarks>
-    private (bool success, object item) ParseUserDefinedFunctionCall(string functionName)
+    /// <summary>
+    /// The package constant <paramref name="name"/> as this text sees it (v3.2.7 C8: its own package's first, then the
+    /// one its <c>use</c> clauses make visible); one no <c>use</c> makes visible is still read, and reported (rule 26).
+    /// </summary>
+    private Variable? VisibleConstant(string name)
+    {
+        var constant = Variables.Design.Packages.GetConstant(name, Variables.Visibility, out bool visible);
+        if (constant is not null && !visible) Variables.ReportNotVisible(name, SourceLine);
+        return constant;
+    }
+
+    /// <param name="functionName">The function's simple name.</param>
+    /// <param name="package">The package a selected name (<c>work.pkg.f</c>) names; null for a simple name.</param>
+    private (bool success, object item) ParseUserDefinedFunctionCall(string functionName, string? package = null)
     {
         int nameAt = _currentSyntetizeIndex;
         // Skip the function name (already processed), move to "("
@@ -1290,7 +1313,7 @@ internal sealed class ExpressionCompiler
         // has no body (keeps black-box / IEEE stubs working as before).
         // A predefined function no declared body takes these arguments for (`Is_X` of a std_ulogic_vector in
         // fixed_pkg, whose Is_X are for ufixed and sfixed; C24b): the predefined one.
-        if (StandardFunctions.IsNative(Variables.Design.Packages, functionName) && !OverloadResolution.AnyAccepts(functionName, argExpressions, Variables, SourceLine))
+        if (package is null && StandardFunctions.IsNative(Variables.Design.Packages, functionName) && !OverloadResolution.AnyAccepts(functionName, argExpressions, Variables, SourceLine))
         {
             _currentSyntetizeIndex = nameAt;
             var standard = ParseFunctionCall(functionName);
@@ -1300,7 +1323,8 @@ internal sealed class ExpressionCompiler
         FunctionDefinition? def = null;
         try
         {
-            def = Variables.Design.Packages.GetFunction(functionName);
+            def = package is null ? Variables.Design.Packages.GetFunction(functionName, Variables.Visibility)
+                : Variables.Design.Packages.OverloadsIn(package, functionName) is { Count: > 0 } named ? named[^1] : null;
             if (def is { HasBody: true })
             {
                 var deferred = new Models.DeferredUserFunction(
@@ -1310,7 +1334,8 @@ internal sealed class ExpressionCompiler
                     def.ReturnTypeSize,
                     Variables,
                     SourceLine,
-                    _shape);
+                    _shape,
+                    package);
                 return (true, deferred);
             }
         }

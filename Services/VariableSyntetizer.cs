@@ -50,8 +50,11 @@ public class VariableSyntetizer : ISControl
     // A subprogram's declarative region: a range that cannot be computed here depends on the
     // parameters and is elaborated at each call, so its width is not a fallback to report.
     private bool _subprogramRegion;
-    // The subprograms read here belong to a package body (RegisterPackageBodySubprograms): they see the package, not their callers.
-    private bool _packageMember;
+    // The package whose body is read here (RegisterPackageBodySubprograms): its subprograms see the package, not their callers.
+    private string? _package;
+    // The region of the subprogram whose declarative part is read here (Visibility.Nested): the subprograms nested in
+    // it are visible only inside it (v3.2.7 C8, G142); null at the level of a unit or a package body.
+    private string? _region;
     // The types of the subprogram whose declarative part was read last (its local subtypes), for its definition.
     private TypeRegistry? _subprogramTypes;
     private TokenStream _streamer;
@@ -1156,17 +1159,18 @@ public class VariableSyntetizer : ISControl
     /// <summary>
     /// The local declarations of a subprogram (function or procedure) up to its
     /// body's <c>begin</c>, read with its <paramref name="parameters"/> and the
-    /// enclosing objects and types in scope.
+    /// enclosing objects and types in scope, seeing what its body sees (<paramref name="seen"/>;
+    /// its nested subprograms are declared in <paramref name="region"/>).
     /// </summary>
-    private List<Variable> ParseSubprogramLocals(List<ParameterDefinition> parameters)
+    private List<Variable> ParseSubprogramLocals(List<ParameterDefinition> parameters, Visibility? seen, string region)
     {
-        var scope = _comparator.With(_comparator);
+        var scope = _comparator.With(_comparator, seen);
         scope.UnionWith(Variables);
         foreach (var p in parameters) scope.Add(p.CreateVariable(_comparator.Design.Packages));
         var types = new TypeRegistry();
         foreach (var t in (_typeRegistry?.Types.Values ?? []).Concat(ParsedTypes.Types.Values)) types.TryRegister(t);
         _subprogramTypes = types;
-        return ParseSubprogramLocals(scope, types);
+        return ParseSubprogramLocals(scope, types, region);
     }
 
     /// <summary>
@@ -1175,9 +1179,10 @@ public class VariableSyntetizer : ISControl
     /// value depends on the parameters (<c>integer range 0 to s'length</c>,
     /// <c>:= 2 ** (bits - 1)</c>) is elaborated at each call in VHDL; it is kept typed
     /// by its type mark only, so valid code is never rejected. A nested subprogram
-    /// makes the whole part go through the parser at once.
+    /// makes the whole part go through the parser at once, declaring it in <paramref name="nestedIn"/>
+    /// and compiling its body when this reader does (G152: a package body's are compiled after the scan).
     /// </summary>
-    private List<Variable> ParseSubprogramLocals(AnalysisScope scope, TypeRegistry types)
+    private List<Variable> ParseSubprogramLocals(AnalysisScope scope, TypeRegistry types, string nestedIn)
     {
         var locals = new List<Variable>();
         if (string.Equals(_streamer.Current?.Value, "begin", StringComparison.OrdinalIgnoreCase)) return locals;
@@ -1195,7 +1200,7 @@ public class VariableSyntetizer : ISControl
             // A nested subprogram of a package's subprogram (float_pkg's Nextafter declares its own "=" and ">",
             // C24b) is the package's too: its file, and no caller's objects in sight.
             var whole = new VariableSyntetizer(_streamer, scope, TypeRegistry: types)
-                { _subprogramRegion = true, _packageMember = _packageMember, _sourceFile = _sourceFile };
+                { _subprogramRegion = true, _package = _package, _region = nestedIn, _sourceFile = _sourceFile, _checkBodies = _checkBodies };
             whole.Syntetize(_currentCt);
             return [.. whole.Variables];
         }
@@ -1312,8 +1317,22 @@ public class VariableSyntetizer : ISControl
         string name = Variable.CanonicalMark(_streamer.Current?.Value ?? string.Empty);
         var type = Variable.GetDatatype(name);
         TypeDefinition? custom = type != Constants.DATATYPES.UNKNOWN ? null
-            : _typeRegistry?.Get(name) ?? ParsedTypes.Get(name) ?? _comparator.Design.Packages.PackageType(name);
+            : _typeRegistry?.Get(name) ?? ParsedTypes.Get(name) ?? VisiblePackageType(name, _streamer.Current);
         return (type, name, custom);
+    }
+
+    /// <summary>
+    /// A package's type by its mark as this text sees it (v3.2.7 C8, G139): a selected name (<c>work.pkg.t</c>,
+    /// <c>pkg.t</c>) names that package's; a simple name the one its regions or <c>use</c> clauses make visible. One only a
+    /// package it does not see declares is still taken, and reported at <paramref name="at"/> (rule 26).
+    /// </summary>
+    private TypeDefinition? VisiblePackageType(string mark, Token? at)
+    {
+        var packages = _comparator.Design.Packages;
+        if (mark.Split('.') is [.., var package, var simple]) return packages.TypeIn(package, simple);
+        var type = packages.PackageType(mark, _comparator.Visibility, out bool visible);
+        if (type is not null && !visible && at is not null) _comparator.ReportNotVisible(mark, at.SourceLine);
+        return type;
     }
 
     /// <summary>
@@ -1333,7 +1352,11 @@ public class VariableSyntetizer : ISControl
         // v0.13.0: Handle custom types - they are IDENTIFIERS not KEYWORDS
         // For custom types found in the registry, consume the type identifier directly
         // A custom type name, or another name of a predefined one (numeric_std's UNRESOLVED_UNSIGNED: C24b).
-        if (customTypeDef != null || _streamer.Current?.Type == IDENTIFIERS)
+        if (customTypeDef != null && _streamer.Current?.Type == QUALIFIED_IDENTIFIERS)
+        {
+            _streamer.Expect(QUALIFIED_IDENTIFIERS); // a package's type by selected name (`work.pkg.word`, v3.2.7 C8)
+        }
+        else if (customTypeDef != null || _streamer.Current?.Type == IDENTIFIERS)
         {
             _streamer.Expect(IDENTIFIERS); // consume custom type name (e.g., 'reg_array_t')
         }
@@ -1497,11 +1520,12 @@ public class VariableSyntetizer : ISControl
     /// architecture and registers them into <paramref name="into"/>. Returns the
     /// parsed types so the caller can publish enum literals.
     /// </summary>
-    public static IReadOnlyList<TypeDefinition> RegisterTypeDeclarations(DesignContext design, string declarativeText, TypeRegistry into, int firstLine)
+    public static IReadOnlyList<TypeDefinition> RegisterTypeDeclarations(DesignContext design, string declarativeText, TypeRegistry into, int firstLine, string packageName)
     {
         // Lines from firstLine, the text's own line in its file, so a notice cites the user's line.
         var streamer = TokenStream.FromLines(design.Parser, declarativeText.Split('\n'), firstLine);
-        var parser = new VariableSyntetizer(streamer, new AnalysisScope(design), TypeRegistry: into);
+        // A bound names a constant of its own package first (two instances of a generic package, C8).
+        var parser = new VariableSyntetizer(streamer, new AnalysisScope(design, visibility: Visibility.InPackage(packageName)), TypeRegistry: into);
         while (streamer.Current != null)
         {
             if (streamer.Current.Value.Equals("type", StringComparison.OrdinalIgnoreCase))
@@ -1523,16 +1547,17 @@ public class VariableSyntetizer : ISControl
     /// <paramref name="firstLine"/> of <paramref name="file"/>: the bodies keep those lines, and an
     /// error in them cites that file.
     /// </summary>
-    public static void RegisterPackageBodySubprograms(DesignContext design, string packageBodyText, string file, int firstLine, string? packageName = null)
+    public static void RegisterPackageBodySubprograms(DesignContext design, string packageBodyText, string file, int firstLine, string packageName)
     {
-        var scope = new AnalysisScope(design, file: file);
+        // Its subprograms see their package's declarations first (v3.2.7 C8: `STEP` of each instance of a generic package).
+        var scope = new AnalysisScope(design, file: file, visibility: Visibility.InPackage(packageName));
         var streamer = TokenStream.FromLines(scope.Parser, packageBodyText.Split('\n'), firstLine);
         // The body's own types and constants (math_real's `EPSILON`, C24b) go to its package, where its
-        // subprograms read them; without a package name (a body read alone) they are left to the parse.
-        var types = packageName is null ? null : design.Packages.GetPackage(packageName)?.Types;
+        // subprograms read them.
+        var types = design.Packages.GetPackage(packageName)?.Types;
         // A scan registers the bodies for cross-file calls without their package's objects in scope:
         // they are checked where they are compiled for a call, not here (v3.2.4 E).
-        var parser = new VariableSyntetizer(streamer, scope, TypeRegistry: types) { _sourceFile = file, _checkBodies = false, _packageMember = true };
+        var parser = new VariableSyntetizer(streamer, scope, TypeRegistry: types) { _sourceFile = file, _checkBodies = false, _package = packageName };
         while (streamer.Current != null)
         {
             string word = streamer.Current.Value.ToLowerInvariant();
@@ -1550,11 +1575,11 @@ public class VariableSyntetizer : ISControl
                     // An enumeration's literals are constants of the package, as for its declaration (math_real's VECTORING).
                     if (t.Kind == TypeKind.Enumeration)
                         foreach (var literal in t.LiteralConstants())
-                            if (design.Packages.GetConstant(packageName!, literal.Name) is null)
-                                design.Packages.RegisterConstant(literal, packageName!);
+                            if (design.Packages.GetConstant(packageName, literal.Name) is null)
+                                design.Packages.RegisterConstant(literal, packageName);
                 }
             }
-            else if (word == "constant" && types is not null) RegisterBodyConstant(scope, streamer, packageName!, types);
+            else if (word == "constant" && types is not null) RegisterBodyConstant(scope, streamer, packageName, types);
             else streamer.MoveNext();
         }
     }
@@ -1566,7 +1591,8 @@ public class VariableSyntetizer : ISControl
     /// </summary>
     public static void RegisterPackageConstants(DesignContext design, string declarativeText, string file, int firstLine, string packageName, TypeRegistry types)
     {
-        var scope = new AnalysisScope(design, file: file);
+        // A value names a constant of its own package first (two instances of a generic package, C8).
+        var scope = new AnalysisScope(design, file: file, visibility: Visibility.InPackage(packageName));
         var streamer = TokenStream.FromLines(scope.Parser, declarativeText.Split('\n'), firstLine);
         var package = design.Packages.GetPackage(packageName);
         // Only at the package's level: `constant left_index : integer` inside a subprogram's parameter list is a formal.
@@ -2200,6 +2226,23 @@ public class VariableSyntetizer : ISControl
     /// signature + body extraction is part of task #20 (IEEE library
     /// synthesis), which needs the same machinery.
     /// </remarks>
+    // The region a subprogram read here is declared in (v3.2.7 C8): the subprogram whose declarative part this reader
+    // reads, else its package, else the design's own declarations.
+    private string DeclaringRegion => _region ?? _package ?? Visibility.Global;
+
+    /// <summary>
+    /// The region of the subprogram <paramref name="name"/> read here (where its nested subprograms are declared) and
+    /// what its signature and body see: that region first, then what this reader sees; its formals' type marks are read
+    /// there too. Null when this reader's context is not known (the reading without visibility).
+    /// </summary>
+    private (string Region, Visibility? Seen) SubprogramRegion(string name, List<ParameterDefinition> parameters)
+    {
+        string region = Visibility.Nested(DeclaringRegion, name);
+        var seen = _comparator.Visibility?.Inside(region);
+        foreach (var p in parameters) p.Visibility = seen;
+        return (region, seen);
+    }
+
     private void SkipFunctionDeclaration()
     {
         // F-G-08 pass 4: shared iteration guard for the four while loops below.
@@ -2229,6 +2272,7 @@ public class VariableSyntetizer : ISControl
             _streamer.MoveNext(); // consume '('
             TryParseParameterList(parameters);
         }
+        var (region, seen) = SubprogramRegion(functionNameRaw, parameters);
 
         if (_streamer.Current?.Value?.ToLower() == "return")
         {
@@ -2262,7 +2306,7 @@ public class VariableSyntetizer : ISControl
             }
             // G133: a return type named by a constrained vector subtype has its width and base mark.
             if (customReturnTypeName is not null
-                && (_typeRegistry?.Get(customReturnTypeName) ?? ParsedTypes.Get(customReturnTypeName) ?? _comparator.Design.Packages.PackageType(customReturnTypeName))
+                && (_typeRegistry?.Get(customReturnTypeName) ?? ParsedTypes.Get(customReturnTypeName) ?? VisiblePackageType(customReturnTypeName, null))
                     is { Kind: TypeKind.Subtype, BaseType: Constants.DATATYPES.STD_LOGIC_VECTOR } named)
             {
                 returnType = Constants.DATATYPES.STD_LOGIC_VECTOR;
@@ -2290,7 +2334,7 @@ public class VariableSyntetizer : ISControl
         // read by the same declaration parser as a process's: user types (arrays of
         // vectors, records), constant bounds and initial values (G54: a local
         // `m : mem_t` was untyped and the function returned '0').
-        var localVariables = ParseSubprogramLocals(parameters);
+        var localVariables = ParseSubprogramLocals(parameters, seen, region);
         if (_streamer.Current?.Value?.ToLower() == "begin")
         {
             _streamer.MoveNext(); // consume 'begin'
@@ -2398,11 +2442,13 @@ public class VariableSyntetizer : ISControl
                 SourceFile = _sourceFile,
                 LocalVariables = localVariables,
                 LocalTypes = _subprogramTypes,
-                IsPackageMember = _packageMember,
+                IsPackageMember = _package is not null,
+                Region = DeclaringRegion,
+                Visibility = seen,
                 IsFunction = true,
             };
             _comparator.Design.Functions.Register(def);
-            _comparator.Design.Packages.RegisterFunction(def, "global");
+            _comparator.Design.Packages.RegisterFunction(def);
             // Its body is checked now, called or not: compile errors and R2 are analysis errors (v3.2.4 E).
             if (_checkBodies) _regionBodies.Add(def);
         }
@@ -2585,6 +2631,7 @@ public class VariableSyntetizer : ISControl
             _streamer.MoveNext(); // consume '('
             TryParseParameterList(parameters);
         }
+        var (region, seen) = SubprogramRegion(procedureNameRaw, parameters);
 
         // Optional 'is'.
         // A declaration ahead of its body (`procedure p(...);`, for mutual recursion): no body here;
@@ -2602,7 +2649,7 @@ public class VariableSyntetizer : ISControl
         // Local declarations (variables, constants, types) between 'is' and the
         // body-opening 'begin', read like a function's (G94: a local `l : line`
         // was skipped, so `write(l, …)` in the body found no `l`).
-        var localVariables = ParseSubprogramLocals(parameters);
+        var localVariables = ParseSubprogramLocals(parameters, seen, region);
         if (_streamer.Current?.Value?.ToLower() == "begin")
         {
             _streamer.MoveNext();
@@ -2668,7 +2715,9 @@ public class VariableSyntetizer : ISControl
                 SourceFile = _sourceFile,
                 LocalVariables = localVariables,
                 LocalTypes = _subprogramTypes,
-                IsPackageMember = _packageMember,
+                IsPackageMember = _package is not null,
+                Region = DeclaringRegion,
+                Visibility = seen,
                 IsFunction = false,   // procedures may have side effects
             };
             _comparator.Design.Functions.Register(procedure);

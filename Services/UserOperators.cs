@@ -41,7 +41,7 @@ internal static class UserOperators
             // A sign is the binary operator over a zero (ExpressionCompiler.WithUnarySigns): `-a` is the unary "-" of a.
             if (arity == 2 && operands[0].Postfix is [SignZero])
                 operands = [operands[1]];
-            if (OverloadResolution.ResolveOperator(packages, Name(op), operands) is { } function)
+            if (OverloadResolution.ResolveOperator(scope, Name(op), operands, line) is { } function)
             {
                 output.RemoveRange(bounds[0], output.Count - bounds[0]);
                 output.Add(new DeferredUserFunction(function, operands, scope, line));

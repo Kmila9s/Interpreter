@@ -13,18 +13,39 @@ namespace Interpreter.Services;
 /// </summary>
 internal static class OverloadResolution
 {
-    /// <summary>The function <paramref name="name"/> called with <paramref name="actuals"/> means; null when it is not declared.</summary>
+    /// <summary>
+    /// The function <paramref name="name"/> called with <paramref name="actuals"/> means, among those the call sees
+    /// (v3.2.7 C8: by region and <c>use</c> clause; of <paramref name="package"/> for a selected name <c>pkg.f</c>);
+    /// null when it is not declared. When it sees none, among all of them, and says so (rule 26).
+    /// </summary>
     /// <param name="expected">The type the call's value goes to (an assignment's target), which picks among overloads that
     /// differ only in their result (<c>saturate</c> of ufixed and of sfixed, C24b); null when unknown.</param>
-    public static FunctionDefinition? Resolve(string name, IReadOnlyList<string> actuals, AnalysisScope scope, int line, Variable? expected = null) =>
-        Resolve(name, scope.Design.Packages.Overloads(name), scope.Design.Packages.GetFunction(name), actuals, scope, line, expected);
-
-    /// <summary>The procedure <paramref name="name"/> called with <paramref name="actuals"/> means, among its overloads (float_pkg's break_number, C24b).</summary>
-    public static FunctionDefinition? ResolveProcedure(string name, IReadOnlyList<string> actuals, AnalysisScope scope, int line)
+    public static FunctionDefinition? Resolve(string name, IReadOnlyList<string> actuals, AnalysisScope scope, int line, Variable? expected = null,
+        string? package = null)
     {
-        var candidates = scope.Design.Functions.Overloads(name).Where(f => !f.IsFunction).ToList();
-        return Resolve(name, candidates, scope.Design.Functions.Get(name), actuals, scope, line, null);
+        var packages = scope.Design.Packages;
+        bool visible = true;
+        var candidates = package is null ? packages.Overloads(name, scope.Visibility, out visible) : packages.OverloadsIn(package, name);
+        if (!visible) scope.ReportNotVisible(name, line);
+        // A selected name takes only its package's: never another package's function of that name.
+        return Resolve(name, candidates, Declared(candidates, package is null ? packages.GetFunction(name) : null), actuals, scope, line, expected);
     }
+
+    /// <summary>The procedure <paramref name="name"/> called with <paramref name="actuals"/> means, among the overloads the call sees (float_pkg's break_number, C24b).</summary>
+    public static FunctionDefinition? ResolveProcedure(string name, IReadOnlyList<string> actuals, AnalysisScope scope, int line, string? package = null)
+    {
+        var functions = scope.Design.Functions;
+        bool visible = true;
+        var seen = package is null ? functions.Overloads(name, scope.Visibility, out visible) : functions.OverloadsIn(package, name);
+        if (!visible) scope.ReportNotVisible(name, line);
+        var candidates = seen.Where(f => !f.IsFunction).ToList();
+        return Resolve(name, candidates, Declared(candidates, package is null ? functions.Get(name) : null), actuals, scope, line, null);
+    }
+
+    // The subprogram a call takes when the actuals do not decide: the last declared, when the call sees it; else the
+    // last the call sees.
+    private static FunctionDefinition? Declared(IReadOnlyList<FunctionDefinition> candidates, FunctionDefinition? last) =>
+        last is not null && candidates.Contains(last) ? last : candidates.Count > 0 ? candidates[^1] : last;
 
     private static FunctionDefinition? Resolve(string name, IReadOnlyList<FunctionDefinition> candidates, FunctionDefinition? declared,
         IReadOnlyList<string> actuals, AnalysisScope scope, int line, Variable? expected)
@@ -71,7 +92,7 @@ internal static class OverloadResolution
     public static bool AnyAccepts(string name, IReadOnlyList<string> actuals, AnalysisScope scope, int line)
     {
         var packages = scope.Design.Packages;
-        var candidates = packages.Overloads(name).Where(f => f.HasBody).ToList();
+        var candidates = packages.Overloads(name, scope.Visibility, out _).Where(f => f.HasBody).ToList();
         if (candidates.Count == 0) return false;
         if (actuals.Any(a => a.Contains("=>", StringComparison.Ordinal))) return true;
         var kinds = actuals.Select(a => KindOf(packages, ExpressionCompiler.Compile(a, scope, line))).ToList();
@@ -84,9 +105,10 @@ internal static class OverloadResolution
     /// null — then the predefined operator applies. <paramref name="packages"/>: the load's packages. Only an operand of a type of the design (a record, an array of
     /// logic) selects a user operator: the predefined operators of the standard types stay the ones Kmila evaluates.
     /// </summary>
-    public static FunctionDefinition? ResolveOperator(PackageRegistry packages, string name, IReadOnlyList<Ir.IrExpr> operands)
+    public static FunctionDefinition? ResolveOperator(AnalysisScope scope, string name, IReadOnlyList<Ir.IrExpr> operands, int line)
     {
-        var candidates = packages.Overloads(name);
+        var packages = scope.Design.Packages;
+        var candidates = packages.Overloads(name, scope.Visibility, out bool visible);
         if (candidates.Count == 0) return null;
         var kinds = operands.Select(e => KindOf(packages, e)).ToList();
         // A record, or a vector of an array type of the design (ufixed, sfixed: fixed_pkg's "abs", "+", C24b).
@@ -95,7 +117,9 @@ internal static class OverloadResolution
         if (!kinds.Any(OfDesign)) return null;
         var matches = candidates.Where(c => c.Parameters.Count == kinds.Count && Accepts(packages, c, kinds)
             && c.Parameters.Select((p, i) => !OfDesign(OfParameter(packages, p)) || OfDesign(kinds[i])).All(ok => ok)).ToList();
-        return matches.Count == 1 ? matches[0] : null;
+        if (matches.Count != 1) return null;
+        if (!visible) scope.ReportNotVisible(name, line);
+        return matches[0];
     }
 
     private enum Kind { Unknown, Integer, Real, Vector, Logic, Boolean, Text, Record }
@@ -137,7 +161,7 @@ internal static class OverloadResolution
 
     // A parameter of a record type (G135): its record name; otherwise its scalar or vector kind.
     private static Static OfParameter(PackageRegistry packages, ParameterDefinition p) =>
-        p.CustomTypeName is { } named && packages.LookupType(named) is { Kind: TypeKind.Record }
+        p.CustomTypeName is { } named && packages.LookupType(named, p.Visibility) is { Kind: TypeKind.Record }
             ? new Static(Kind.Record, named)
             : OfMarked(packages, p.Type, p.CustomTypeName ?? p.TypeMark);
 
