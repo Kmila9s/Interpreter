@@ -31,6 +31,15 @@ public sealed class TypeAttribute : IDeferredOperand
         : _attribute == "pos" || _scale is { Literals: null, Type: DATATYPES.INTEGER } && _attribute is "high" or "low" or "left" or "right" or "val" ? "integer"
         : null;
 
+    /// <summary>
+    /// The value of a bound of an integer type (<c>integer'high</c>, <c>natural'low</c>, <c>positive'left</c>), known
+    /// when the design is read; null for any other attribute (L2, v3.2.7: the IR describes it as a constant).
+    /// </summary>
+    internal long? StaticBound =>
+        _argument is null && _scale is { Literals: null, Type: DATATYPES.INTEGER } && !_scale.Name.Equals("real", StringComparison.OrdinalIgnoreCase)
+            ? _attribute switch { "low" or "left" => _scale.Low, "high" or "right" => _scale.High, _ => null }
+            : null;
+
     /// <summary>The attributes that take one argument.</summary>
     public static bool TakesArgument(string attribute) =>
         attribute is "pos" or "val" or "succ" or "pred" or "leftof" or "rightof" or "image" or "value";

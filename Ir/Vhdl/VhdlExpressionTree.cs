@@ -115,6 +115,7 @@ internal static class VhdlExpressionTree
             int i => Number(i),
             long l => new IrConst(l.ToString(CultureInfo.InvariantCulture), l, IrTypeKind.Integer, 32),
             string text => Text(text),
+            TypeAttribute { StaticBound: long bound } => new IrConst(bound.ToString(CultureInfo.InvariantCulture), bound, IrTypeKind.Integer, 32),
             IDeferredOperand other => new IrOpaque(other.GetType().Name, "an operand the IR does not describe"),
             _ => new IrOpaque(item.ToString() ?? string.Empty, $"an operand of type {item.GetType().Name} the IR does not describe"),
         };
