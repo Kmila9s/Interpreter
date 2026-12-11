@@ -298,7 +298,22 @@ internal sealed class LutMapper
 
     private bool IsWiring(Cell cell) =>
         cell.Kind is CellKind.BUF or CellKind.CONCAT or CellKind.CONST or CellKind.TO_INTEGER or CellKind.TO_VECTOR or CellKind.RESIZE
-        || ShiftAmount(cell) is not null;
+        || ShiftAmount(cell) is not null || DivisorShift(cell) is not null;
+
+    /// <summary>
+    /// k when <paramref name="cell"/> divides by the constant 2^k and is wiring (L2, v3.2.7): when x is unsigned, or
+    /// its sign bit is a constant 0, <c>x / 2^k</c> is its bits from k up and <c>x mod 2^k</c> (or <c>rem</c>) its low
+    /// k bits, as yosys reduces them. Null otherwise: a divider of a signed value rounds toward zero and stays one.
+    /// </summary>
+    private int? DivisorShift(Cell cell)
+    {
+        if (cell.Kind is not (CellKind.DIV or CellKind.MOD)) return null;
+        if (cell.Inputs.FirstOrDefault(p => p.Name == "A") is not { } a || cell.Inputs.FirstOrDefault(p => p.Name == "B") is not { } b) return null;
+        if (ConstantValue(N(b.NetId)) is not { } d || d <= 0 || !d.IsPowerOfTwo) return null;
+        int an = N(a.NetId);
+        if (cell.Attrs?.GetValueOrDefault("Signed") == "true" && Resolve(new Bit(an, W(an) - 1)) != Zero) return null;
+        return (int)(d.GetBitLength() - 1);
+    }
 
     private long? ShiftAmount(Cell cell)
     {
@@ -389,6 +404,10 @@ internal sealed class LutMapper
         {
             case CellKind.CONST:
                 return Unknown;
+            case CellKind.MOD when an >= 0 && DivisorShift(cell) is int k:
+                return bit.Index < k && bit.Index < W(an) ? new Bit(an, bit.Index) : Zero;
+            case CellKind.DIV when an >= 0 && DivisorShift(cell) is int k:
+                return bit.Index + k < W(an) ? new Bit(an, bit.Index + k) : Zero;
             case CellKind.CONCAT when an >= 0 && bn >= 0:
                 int wb = W(bn);
                 return bit.Index < wb ? new Bit(bn, bit.Index) : bit.Index - wb < W(an) ? new Bit(an, bit.Index - wb) : Zero;

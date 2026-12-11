@@ -38,7 +38,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     {
         foreach (var local in callee.Locals)
             if (local.Kind == IrObjectKind.Variable && local.InitialValue is { Length: > 0 } initial)
-                Running[DriveKey.Whole(local)] = Ctx.Constant(initial.Trim('"', '\''), SynthWidth.Of(local));
+                Running[DriveKey.Whole(local)] = Ctx.ObjectConstant(local, initial);
     }
 
     /// <summary>The objects whose own (previous) value was read before being written: a clocked variable that needs a register.</summary>
@@ -153,6 +153,9 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         {
             case IrOpaque:
             case IrRef:
+                // An integer object keeps its range's width: `cnt := 0; … cnt := cnt + 1` counts on all of it (L2, v3.2.7).
+                if (signal.Type == IrTypeKind.Integer)
+                    value = Ctx.Widen(value, SynthWidth.Of(signal), Group);
                 WrittenWhole.Add(DriveKey.Whole(signal));
                 StaticWrites.Add(DriveKey.Whole(signal));
                 Running[DriveKey.Whole(signal)] = value;

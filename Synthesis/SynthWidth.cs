@@ -20,6 +20,10 @@ internal static class SynthWidth
         _ => Math.Max(1, s.Width),
     };
 
+    /// <summary>Whether the integer <paramref name="s"/> takes negative values (two's complement); true without a range, as GHDL's integer.</summary>
+    public static bool IsSigned(IrSignal s) =>
+        s.ValueRange is { } v ? v.Low < 0 : s.Range is { } r ? Math.Min(r.Left, r.Right) < 0 : true;
+
     /// <summary>Bits to hold every integer of <c>low to high</c> (two's complement when <paramref name="low"/> is negative).</summary>
     public static int RangeBits(long low, long high) =>
         low >= 0 ? Bits(high) : Math.Max(Bits(Math.Max(high, 0)), Bits(-low - 1)) + 1;
