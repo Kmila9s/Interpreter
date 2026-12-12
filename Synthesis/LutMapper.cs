@@ -1052,11 +1052,31 @@ internal sealed class LutMapper
         if (ConstantValue(N(sel.NetId)) is { } at)
             return at >= 0 && at < words ? Literal(new Bit(sn, (int)at * element + i)) : new Lit(Unknown, false);
         var data = new List<Lit>();
-        for (int j = 0; j < words; j++) data.Add(Literal(new Bit(sn, j * element + i)));
+        foreach (int j in Reachable(N(sel.NetId), words)) data.Add(Literal(new Bit(sn, j * element + i)));
+        if (data.Count == 0) return new Lit(Unknown, false);
         if (data.All(d => d == data[0])) return data[0];
         var select = SelectorLeaves(N(sel.NetId), words);
         var bits = data.Where(d => !d.IsConstant).Select(d => d.Bit).Distinct().ToList();
         return bits.Count == 0 ? NodeOf(select, NodeKind.Rom, select.Count) : NodeOf(select.Concat(bits), NodeKind.Mux, bits.Count);
+    }
+
+    /// <summary>
+    /// The words of <paramref name="words"/> an index can reach: those whose bits agree with the index bits constants
+    /// decide (<c>v(k * 32 + i)</c> with <c>i</c> from an unrolled loop reaches one word in 32: yosys's <c>opt_expr</c> and
+    /// <c>peepopt shiftmul</c> leave a multiplexer of those, v3.2.7 L8).
+    /// </summary>
+    private IEnumerable<int> Reachable(int sel, int words)
+    {
+        int used = words <= 1 ? 0 : (int)Math.Ceiling(Math.Log2(words));
+        int mask = 0, value = 0;
+        for (int k = 0; k < Math.Min(used, W(sel)); k++)
+            if (Literal(new Bit(sel, k)) is { IsConstant: true } c && c.Bit != Unknown)
+            {
+                mask |= 1 << k;
+                if (c.Bit == One) value |= 1 << k;
+            }
+        for (int j = 0; j < words; j++)
+            if ((j & mask) == value) yield return j;
     }
 
     // Bit i of a ROM in logic: a function of its selector (its data are constants).
@@ -1633,9 +1653,12 @@ internal sealed class LutMapper
     private int MuxLuts(int data, int select)
     {
         if (data + select <= _k) return 1;
-        int luts = _k >= 6 ? (data - 1 + 2) / 3 : (int)Math.Ceiling((data - 1) * 5 / 7.0);
+        // A LUT4 takes a 2:1; a 4:1 fits in two (A = s1 ? s0 : (s0 ? d1 : d0), B = s1 ? (A ? d3 : d2) : A, as abc maps it;
+        // v3.2.7 L8); wider trees as yosys maps them (8:1 in 5).
+        int luts = _k >= 6 ? (data - 1 + 2) / 3 : data <= 4 ? Math.Min(2, data - 1) : (int)Math.Ceiling((data - 1) * 5 / 7.0);
         return Math.Max(luts, Tree(data + select));
     }
+
 
     /// <summary>A function of <paramref name="inputs"/> bits with no structure (a ROM bit): Shannon expansion into k-input LUTs.</summary>
     private int RomLuts(int inputs)

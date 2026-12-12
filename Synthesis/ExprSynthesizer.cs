@@ -267,6 +267,10 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         // S15: a concatenation is as wide as its parts together (the IR's one width rule).
         int width = Math.Max(1, IrOps.ResultWidth(node.Op, a.Width, b.Width,
             node.Left.Type == IrTypeKind.Integer, node.Right.Type == IrTypeKind.Integer));
+        // A product of two integers holds every value of its operands' widths together, up to the 32 bits GHDL computes
+        // integers on (wreduce keeps those): `k * 8` with k in 0 to 3 is 5 bits, not the 4 of the wider operand (v3.2.7 L8).
+        if (kind == CellKind.MUL && node.Left.Type == IrTypeKind.Integer && node.Right.Type == IrTypeKind.Integer)
+            width = Math.Max(width, Math.Min(a.Width + b.Width, 32));
         return ctx.Gate(kind, node.Symbol, a, b, width, SourceLine, signedDividend: kind is CellKind.DIV or CellKind.MOD && SignedValue(node.Left));
     }
 
@@ -319,10 +323,11 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         if (!node.IsStandard)
         {
             if (frame.Call(node, this) is { } inlined) return inlined;
-            ctx.AddDiagnostic("UserFunctionBlackBox",
-                $"function \"{node.Name}\" at line {Line} is drawn as an opaque constant: " +
-                (node.Callee is null ? "its body is not available (declared only, or in a package Kmila did not read)" : "its body could not be inlined (see the diagnostic above)"),
-                SourceLine, DiagnosticSeverity.Info);
+            // A body that could not be inlined was reported with its cause by the inliner (one diagnostic per site, v3.2.7 L8).
+            if (node.Callee is null)
+                ctx.AddDiagnostic("UserFunctionBlackBox",
+                    $"function \"{node.Name}\" at line {Line} is drawn as an opaque constant: its body is not available (declared only, or in a package Kmila did not read)",
+                    SourceLine, DiagnosticSeverity.Info);
             return ctx.Constant($"UserFunction-{node.Name}", Math.Max(1, node.Width));
         }
         var args = node.Arguments.Select(a => a is null ? ctx.Constant("@open", 1) : Of(a)).ToList();

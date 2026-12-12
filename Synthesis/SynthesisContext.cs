@@ -327,7 +327,11 @@ internal sealed class SynthesisContext
     /// <param name="severity">Info / Warning / Error; see <see cref="DiagnosticSeverity"/>.</param>
     public void AddDiagnostic(string kind, string message, string? sourceLine = null,
         DiagnosticSeverity severity = DiagnosticSeverity.Warning)
-        => _diagnostics.Add(new Diagnostic(kind, message, sourceLine, severity));
+    {
+        // Once per site: a construct drawn again (a condition read by two branches) says the same thing once (rule 25, v3.2.7 L8).
+        var diagnostic = new Diagnostic(kind, message, sourceLine, severity);
+        if (!_diagnostics.Contains(diagnostic)) _diagnostics.Add(diagnostic);
+    }
 
     /// <summary>
     /// Freezes the accumulated state into an immutable <see cref="Netlist"/>
