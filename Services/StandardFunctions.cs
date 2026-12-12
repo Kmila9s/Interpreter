@@ -182,6 +182,17 @@ public static partial class StandardFunctions
         return IsNative(packages, name);
     }
 
+    /// <summary>
+    /// True when the design declares a function <paramref name="name"/> with a body (a <c>rotate_right</c> of its own,
+    /// v3.2.7 L5): it hides the predefined one of that name (LRM 12.3), so a call resolves among the declared overloads
+    /// first and takes the predefined one only when none accepts the arguments
+    /// (<c>ExpressionCompiler.ParseUserDefinedFunctionCall</c>).
+    /// </summary>
+    public static bool IsDeclaredByDesign(PackageRegistry packages, string name)
+    {
+        return packages.Overloads(name).Any(f => f is { HasBody: true } && f.SourceFile?.StartsWith("ieee/", StringComparison.Ordinal) != true);
+    }
+
     /// <summary>True when Kmila implements <paramref name="name"/> itself (whatever the design or a verbatim package declares).</summary>
     public static bool IsNative(PackageRegistry packages, string name)
     {

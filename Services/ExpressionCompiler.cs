@@ -408,7 +408,8 @@ internal sealed class ExpressionCompiler
                     // Could be standard function, user-defined function, or array access
                     // An object in scope hides a function of the same name (LRM 12.3: float_pkg's formal `arg`
                     // against math_complex's ARG, C24b): `arg(2 downto 0)` is a slice of it, not a call.
-                    if (!Variables.Contains(currentItem) && StandardFunctions.IsStandardFunction(Variables.Design.Packages, currentItem))
+                    if (!Variables.Contains(currentItem) && StandardFunctions.IsStandardFunction(Variables.Design.Packages, currentItem)
+                        && !StandardFunctions.IsDeclaredByDesign(Variables.Design.Packages, currentItem))
                     {
                         var funcResult = ParseFunctionCall(currentItem);
                         if (funcResult.success)
@@ -789,7 +790,7 @@ internal sealed class ExpressionCompiler
         string argsString = token[(openParen + 1)..closeParen].Trim();
 
         // Check if it's a standard function
-        if (!StandardFunctions.IsStandardFunction(Variables.Design.Packages, functionName))
+        if (!StandardFunctions.IsStandardFunction(Variables.Design.Packages, functionName) || StandardFunctions.IsDeclaredByDesign(Variables.Design.Packages, functionName))
         {
             return (false, null!);
         }
