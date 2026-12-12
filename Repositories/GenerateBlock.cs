@@ -92,6 +92,20 @@ public class GenerateBlock : ISControl
     public List<object> Tasks { get; private set; } = new();
 
     /// <summary>
+    /// The component instances of the generate (its nested generates' included): one copy per iteration,
+    /// labelled <c>{generate}__{i}__{label}</c> as <see cref="Services.GenerateUnroller"/> names them, with
+    /// each generate parameter replaced by its value in the actuals (v3.2.7 L5).
+    /// </summary>
+    public List<Services.ComponentInstance> Instances { get; } = [];
+
+    /// <summary>The generate parameters of the enclosing generates, with their value in the current iteration.</summary>
+    private IReadOnlyDictionary<string, string> _outer = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    // The parameters in scope while a body is read (the enclosing ones and this generate's own), and the label prefix of its copies.
+    private IReadOnlyDictionary<string, string> _parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    private string _copy = string.Empty;
+
+    /// <summary>
     /// <paramref name="tasks"/> with every (nested) generate replaced by its statements: a
     /// generate is elaboration-time structure, its unrolled statements are ordinary
     /// concurrent statements. Returns <paramref name="tasks"/> itself when it has none.
@@ -312,6 +326,8 @@ public class GenerateBlock : ISControl
         // Create loop variable
         // The generate parameter is a constant in each copy (LRM 11.8): readers may fold it.
         Variable loopVar = new(LoopVariableName, iterationValue.ToString(), Constants.DATATYPES.INTEGER) { IsConstant = true };
+        _parameters = new Dictionary<string, string>(_outer, StringComparer.OrdinalIgnoreCase) { [LoopVariableName] = iterationValue.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+        _copy = $"{_outerCopy}{Label}__{iterationValue}__";
         var iterationVariables = _variables.With([.. _variables, loopVar]);
 
         // Create a new token stream from body tokens
@@ -410,9 +426,9 @@ public class GenerateBlock : ISControl
         }
         if (label is not null && IsInstantiation(stream))
         {
-            // A component instance in a generate body is flattened by SourceElaborator
-            // when it can be; one it left here is not modelled yet (G57).
-            stream.SkipPastSemicolon();
+            // One copy per iteration (synthesis and the hierarchy count it; the simulator runs the
+            // copies SourceElaborator flattens, G57).
+            Instances.Add(InstantiationReader.Read(stream, _copy + label, _parameters));
             return;
         }
         if (ConcurrentStatements.IsProcedureCall(stream))
@@ -457,6 +473,8 @@ public class GenerateBlock : ISControl
             if (bodyTokens.Count > 0)
             {
                 TokenStream bodyStream = new(bodyTokens);
+                _parameters = _outer;
+                _copy = _outerCopy;
                 ParseGenerateBody(bodyStream, _variables.With(_variables));
             }
         }
@@ -574,9 +592,7 @@ public class GenerateBlock : ISControl
                     break;
                 case "for":
                 {
-                    GenerateBlock forGen = new(variables, stream);
-                    forGen.Syntetize();
-                    Tasks.Add(forGen);
+                    Nested(variables, stream, string.Empty);
                     break;
                 }
                 case "with":
@@ -628,13 +644,11 @@ public class GenerateBlock : ISControl
                     }
                     case "for":
                     {
-                        GenerateBlock labeledFor = new(variables, stream);
-                        labeledFor.Syntetize();
-                        Tasks.Add(labeledFor);
+                        Nested(variables, stream, stmtLabel);
                         break;
                     }
                     case "if":
-                        DispatchIfOrIfGenerate(stream, variables);
+                        DispatchIfOrIfGenerate(stream, variables, stmtLabel);
                         break;
                     case "with":
                     {
@@ -667,13 +681,11 @@ public class GenerateBlock : ISControl
     /// Dispatches an <c>if</c> at the current position as either a nested
     /// if-generate or a regular if-statement.
     /// </summary>
-    private void DispatchIfOrIfGenerate(TokenStream stream, AnalysisScope variables)
+    private void DispatchIfOrIfGenerate(TokenStream stream, AnalysisScope variables, string label = "")
     {
         if (LooksLikeIfGenerate(stream))
         {
-            GenerateBlock nestedGen = new(variables, stream);
-            nestedGen.Syntetize();
-            Tasks.Add(nestedGen);
+            Nested(variables, stream, label);
         }
         else
         {
@@ -683,6 +695,18 @@ public class GenerateBlock : ISControl
             EndClause.Consume(stream, variables.Diagnostics, "if");
         }
     }
+
+    /// <summary>A generate nested in this one's body: it sees the parameters in scope, and its instances are this one's.</summary>
+    private void Nested(AnalysisScope variables, TokenStream stream, string label)
+    {
+        GenerateBlock nested = new(variables, stream, label) { _outer = _parameters, _outerCopy = _copy };
+        nested.Syntetize();
+        Tasks.Add(nested);
+        Instances.AddRange(nested.Instances);
+    }
+
+    // The label prefix of the enclosing generates' copy.
+    private string _outerCopy = string.Empty;
 
     /// <summary>
     /// Consumes 'end generate [label] ;'.

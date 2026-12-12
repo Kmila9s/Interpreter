@@ -360,6 +360,7 @@ public class Architecture
                                     GenerateBlock forGen = new(comparators, _streamer, label);
                                     forGen.Syntetize();
                                     Tasks.Add(forGen);
+                                    Instances.AddRange(forGen.Instances);
                                 }
                                 // A genuine validation rejection (missing ';', assign to an
                                 // input port, type/width mismatch) must surface; only a
@@ -378,6 +379,7 @@ public class Architecture
                                     GenerateBlock ifGen = new(comparators, _streamer, label);
                                     ifGen.Syntetize();
                                     Tasks.Add(ifGen);
+                                    Instances.AddRange(ifGen.Instances);
                                 }
                                 // A genuine validation rejection must surface; only a
                                 // synthesis-complexity failure is blackboxed.
@@ -414,7 +416,7 @@ public class Architecture
                                 // that this switch used to bypass).
                                 try
                                 {
-                                    var entityInstance = ParseComponentInstantiation(label);
+                                    var entityInstance = InstantiationReader.Read(_streamer, label);
                                     if (entityInstance != null)
                                     {
                                         Instances.Add(entityInstance);
@@ -453,7 +455,7 @@ public class Architecture
                         // handled by `case "entity":` in the KEYWORDS switch above.
                         try
                         {
-                            var instance = ParseComponentInstantiation(label);
+                            var instance = InstantiationReader.Read(_streamer, label);
                             if (instance != null)
                             {
                                 Instances.Add(instance);
@@ -811,127 +813,6 @@ public class Architecture
             }
             _streamer.MoveNext();
         }
-    }
-
-    /// <summary>
-    /// Parses a component instantiation and returns metadata about it.
-    /// v0.16.0: Added to support hierarchical design discovery.
-    /// </summary>
-    private ComponentInstance? ParseComponentInstantiation(string instanceLabel)
-    {
-        var instance = new ComponentInstance { InstanceName = instanceLabel, SourceLine = _streamer.Current?.SourceLine ?? 0 };
-
-        // `component c` names the component as a bare `c` does (G24).
-        if (_streamer.Current?.Value?.ToLower() == "component") _streamer.MoveNext();
-
-        // `configuration [lib.]cfg`: the configuration names the unit instantiated (G20).
-        if (_streamer.Current?.Value?.ToLower() == "configuration")
-        {
-            _streamer.MoveNext();
-            instance.EntityName = (_streamer.Current?.Value ?? string.Empty).Split('.')[^1];
-            _streamer.MoveNext();
-        }
-        // Check for 'entity' keyword (direct entity instantiation)
-        else if (_streamer.Current?.Value?.ToLower() == "entity")
-        {
-            _streamer.MoveNext(); // consume 'entity'
-
-            // Parse library.entity format: work.EntityName or just EntityName
-            string entityRef = _streamer.Current?.Value ?? string.Empty;
-            _streamer.MoveNext();
-
-            if (_streamer.Current?.Value == ".")
-            {
-                // Has library prefix
-                instance.LibraryName = entityRef;
-                _streamer.MoveNext(); // consume '.'
-                instance.EntityName = _streamer.Current?.Value ?? string.Empty;
-                _streamer.MoveNext();
-            }
-            else
-            {
-                instance.EntityName = entityRef;
-            }
-
-            // Check for architecture specification: (arch_name)
-            if (_streamer.Current?.Value == "(")
-            {
-                _streamer.MoveNext(); // consume '('
-                // The architecture name (`entity work.e(rtl)`)
-                instance.ArchitectureName = _streamer.Current?.Value;
-                while (_streamer.Current != null && _streamer.Current.Value != ")")
-                {
-                    _streamer.MoveNext();
-                }
-                if (_streamer.Current?.Value == ")")
-                    _streamer.MoveNext(); // consume ')'
-            }
-        }
-        else
-        {
-            // Component name directly (uses component declaration)
-            instance.EntityName = _streamer.Current?.Value ?? string.Empty;
-            _streamer.MoveNext();
-        }
-
-        // Parse optional generic map
-        if (_streamer.Current?.Value?.ToLower() == "generic")
-        {
-            _streamer.MoveNext(); // consume 'generic'
-            if (_streamer.Current?.Value?.ToLower() == "map")
-            {
-                _streamer.MoveNext(); // consume 'map'
-                ParseGenericMap(instance);
-            }
-        }
-
-        // Parse port map
-        if (_streamer.Current?.Value?.ToLower() == "port")
-        {
-            _streamer.MoveNext(); // consume 'port'
-            if (_streamer.Current?.Value?.ToLower() == "map")
-            {
-                _streamer.MoveNext(); // consume 'map'
-                ParsePortMap(instance);
-            }
-        }
-
-        // Consume trailing semicolon
-        if (_streamer.Current?.Value == ";")
-        {
-            _streamer.MoveNext();
-        }
-
-        return instance;
-    }
-
-    /// <summary>The associations between the <c>(</c> at <paramref name="open"/> and the stream's position (after the closing <c>)</c>), as written.</summary>
-    private List<string> AssociationsFrom(int open)
-    {
-        string inner = string.Join(" ", _streamer.Slice(open + 1, _streamer.Position - 1).Select(t => t.Value));
-        return [.. VhdlText.TopLevelSplit(inner, ",").Select(a => a.Trim()).Where(a => a.Length > 0)];
-    }
-
-    /// <summary>A <c>generic map</c>'s associations, as written (<see cref="ComponentInstance.GenericAssociations"/>).</summary>
-    private void ParseGenericMap(ComponentInstance instance) => ReadAssociationList(instance.GenericAssociations);
-
-    /// <summary>A <c>port map</c>'s associations, as written (<see cref="ComponentInstance.PortAssociations"/>).</summary>
-    private void ParsePortMap(ComponentInstance instance) => ReadAssociationList(instance.PortAssociations);
-
-    /// <summary>
-    /// Reads the parenthesized association list at the stream's position (nested parentheses
-    /// included) into <paramref name="into"/> and leaves the stream after its closing <c>)</c>;
-    /// nothing when the stream is not at <c>(</c>.
-    /// </summary>
-    private void ReadAssociationList(List<string> into)
-    {
-        if (_streamer.Current?.Value != "(")
-            return;
-        int open = _streamer.Position;
-        _streamer.MoveNext();
-        for (int depth = 1; _streamer.Current != null && depth > 0; _streamer.MoveNext())
-            depth += _streamer.Current.Value switch { "(" => 1, ")" => -1, _ => 0 };
-        into.AddRange(AssociationsFrom(open));
     }
 
     /// <summary>
