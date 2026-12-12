@@ -983,39 +983,61 @@ internal sealed class LutMapper
         return new Lit(key, false);
     }
 
-    // A shift by an amount known only while running: each bit selects among the bits it can come from.
+    // A shift by an amount known only while running, as yosys's techmap draws $shl/$shr/$sshr and rotations: a
+    // logarithmic shifter, one stage of 2:1 multiplexers per amount bit (stage s moves by 2^s), shared by every bit of
+    // the result. A position a stage fills with a constant 0 is an AND with the inverted amount bit; amount bits above
+    // ⌈log2 width⌉ clear (or, for a signed shift right, fill with the sign) every bit at once.
     private Lit Shift(Cell cell, int i)
     {
         var a = cell.Inputs.FirstOrDefault(p => p.Name == "A");
         var n = cell.Inputs.FirstOrDefault(p => p.Name == "N");
         if (a is null || n is null) return Gate(cell.Inputs.SelectMany(p => AllBits(N(p.NetId))).Select(Literal), cell.Kind.ToString());
         int an = N(a.NetId), width = W(an);
-        // The amount bits that choose among the reachable bits: a rotation of 2^m bits reads the low m (the rest wrap
-        // around); a shift reads the low ⌈log2 width⌉ and, from the higher ones, only whether any is set (all
-        // out: one OR, shared by every bit).
-        var amountBits = AllBits(N(n.NetId)).Select(Literal).ToList();
-        int low = Math.Min(amountBits.Count, (int)Math.Ceiling(Math.Log2(Math.Max(2, width))));
         bool rotate = cell.Kind is CellKind.ROL or CellKind.ROR;
-        var high = amountBits.Skip(low).Where(x => !x.IsConstant).ToList();
-        var selectors = amountBits.Take(low).ToList();
-        if (high.Count > 0 && !(rotate && (width & (width - 1)) == 0))
-            selectors.Add(rotate ? Gate(high, "high", commutative: true) : Fold(high, absorbing: One, invert: false));
-        var amount = selectors.Where(x => !x.IsConstant).Select(x => x.Bit).Distinct().ToList();
-        long reach = amount.Count >= 30 ? width : Math.Min(width, 1L << amount.Count);
-        var data = new List<Bit>();
-        for (long d = 0; d < reach; d++)
+        var amountBits = AllBits(N(n.NetId)).Select(Literal).ToList();
+        int stages = Math.Min(amountBits.Count, (int)Math.Ceiling(Math.Log2(Math.Max(2, width))));
+        // A rotation of 2^m bits reads only its low m amount bits (the rest wrap around to the same place).
+        var high = rotate && (width & (width - 1)) == 0 ? [] : amountBits.Skip(stages).Where(x => !x.IsConstant || x.Bit == One).ToList();
+        var fill = cell.Kind == CellKind.SHR && cell.Attrs?.GetValueOrDefault("Signed") == "true" ? Literal(new Bit(an, width - 1)) : new Lit(Zero, false);
+        var shifted = Stage(cell, an, width, amountBits, stages - 1, i, fill);
+        if (high.Count == 0) return shifted;
+        var any = Fold(high, absorbing: One, invert: false);   // shifted out entirely: the fill
+        return Choose(any, fill, shifted);
+    }
+
+    private readonly Dictionary<(Cell, int, int), Lit> _stages = [];
+
+    // Bit i after stages 0..s of a logarithmic shifter.
+    private Lit Stage(Cell cell, int an, int width, List<Lit> amount, int s, int i, Lit fill)
+    {
+        if (s < 0) return i >= 0 && i < width ? Literal(new Bit(an, i)) : fill;
+        if (_stages.TryGetValue((cell, s, i), out var known)) return known;
+        long step = 1L << s;
+        long from = cell.Kind switch
         {
-            long from = cell.Kind switch
-            {
-                CellKind.SHL => i - d,
-                CellKind.SHR => i + d,
-                CellKind.ROL => ((i - d) % width + width) % width,
-                _ => (i + d) % width,
-            };
-            if (from >= 0 && from < width && Literal(new Bit(an, (int)from)) is { IsConstant: false } x) data.Add(x.Bit);
-        }
-        data = data.Distinct().ToList();
-        return NodeOf(amount.Concat(data), NodeKind.Mux, data.Count);
+            CellKind.SHL => i - step,
+            CellKind.SHR => i + step,
+            CellKind.ROL => ((i - step) % width + width) % width,
+            _ => (i + step) % width,
+        };
+        var stay = Stage(cell, an, width, amount, s - 1, i, fill);
+        var moved = from >= 0 && from < width ? Stage(cell, an, width, amount, s - 1, (int)from, fill) : fill;
+        return _stages[(cell, s, i)] = Choose(amount[s], moved, stay);
+    }
+
+    // sel ? one : zero, simplified as yosys's opt does: a constant select, equal inputs, a constant input (an AND or OR).
+    private Lit Choose(Lit sel, Lit one, Lit zero)
+    {
+        if (sel.Bit == One) return sel.Inverted ? zero : one;
+        if (sel.Bit == Zero) return sel.Inverted ? one : zero;
+        if (sel.IsConstant || one == zero) return zero;
+        if (one.Bit == Zero) return Gate([sel.Not(), zero], "and", commutative: true);
+        if (zero.Bit == Zero) return Gate([sel, one], "and", commutative: true);
+        if (one.Bit == One) return Gate([sel, zero], "or", commutative: true);
+        if (zero.Bit == One) return Gate([sel.Not(), one], "or", commutative: true);
+        if (one.IsConstant || zero.IsConstant) return one.IsConstant ? zero : one;
+        return NodeOf([sel.Bit, one.Bit, zero.Bit], NodeKind.Mux, 2,
+            $"mux|{sel.Bit.Net}:{sel.Bit.Index}{(sel.Inverted ? "~" : "")}|{one.Bit.Net}:{one.Bit.Index}{(one.Inverted ? "~" : "")}|{zero.Bit.Net}:{zero.Bit.Index}{(zero.Inverted ? "~" : "")}");
     }
 
     // A read of an element chosen while running (a memory kept in registers, a bit of a vector): a multiplexer.
