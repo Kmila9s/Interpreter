@@ -239,7 +239,7 @@ public class Operation : IAssignment {
     {
         if (aggregate.StaticWidth(Variables) is int targetWidth
             && ExpressionWidthInference.TryComputeWidth(RawRhs, Variables) is int w && w != targetWidth)
-            Conformance($"width mismatch: {targetWidth}-bit aggregate target assigned a {w}-bit value", "aligns the value to the right (truncated on the left or extended with '0')");
+            Conformance($"width mismatch: {targetWidth}-bit aggregate target assigned a {w}-bit value", VectorIndexing.FitRule);
     }
 
     /// <summary>
@@ -264,7 +264,7 @@ public class Operation : IAssignment {
 
         int targetWidth = VectorIndexing.RangeWidth(Result, idx.Left, idx.Right);
         if (ExpressionWidthInference.TryComputeWidth(RawRhs, Variables) is int w && w != targetWidth)
-            Conformance($"width mismatch: {targetWidth}-bit slice of \"{Result.Name}\" assigned a {w}-bit value", "aligns the value to the right (truncated on the left or extended with '0')");
+            Conformance($"width mismatch: {targetWidth}-bit slice of \"{Result.Name}\" assigned a {w}-bit value", VectorIndexing.FitRule);
     }
 
     /// <summary>
@@ -338,7 +338,7 @@ public class Operation : IAssignment {
                 string lhsClass = lhsScalar ? "std_logic" : "std_logic_vector";
                 string rhsClass = rhsScalar ? "std_logic" : "std_logic_vector";
                 Conformance($"type mismatch: cannot assign a {rhsClass} value to {lhsClass} signal \"{Result.Name}\"",
-                    lhsScalar ? "keeps the value's rightmost (least significant) bit" : "extends the bit with '0' to the vector's width");
+                    lhsScalar ? VectorIndexing.RightmostBitRule : "extends the bit with '0' to the vector's width");
                 return;
             }
 
@@ -365,7 +365,7 @@ public class Operation : IAssignment {
                 rhsW ??= ExpressionWidthInference.TryComputeWidth(rawRhs, Variables);
 
                 if (rhsW is int w && lhsW != w)
-                    Conformance($"width mismatch: {lhsW}-bit signal \"{Result.Name}\" assigned a {w}-bit value", "aligns the value to the right (truncated on the left or extended with '0')");
+                    Conformance($"width mismatch: {lhsW}-bit signal \"{Result.Name}\" assigned a {w}-bit value", VectorIndexing.FitRule);
             }
             return;
         }
@@ -377,7 +377,7 @@ public class Operation : IAssignment {
         // C4 — a concatenation is always an array, so it is illegal into a scalar target.
         if (lhsScalar && ExpressionWidthInference.HasTopLevelConcat(rawRhs))
         {
-            Conformance($"type mismatch: cannot assign a std_logic_vector value to std_logic signal \"{Result.Name}\"", "keeps the value's rightmost (least significant) bit");
+            Conformance($"type mismatch: cannot assign a std_logic_vector value to std_logic signal \"{Result.Name}\"", VectorIndexing.RightmostBitRule);
             return;
         }
 
@@ -386,7 +386,7 @@ public class Operation : IAssignment {
         {
             int? exprW = ExpressionWidthInference.TryComputeWidth(rawRhs, Variables);
             if (exprW is int ew && ew != Result.Size)
-                Conformance($"width mismatch: {Result.Size}-bit signal \"{Result.Name}\" assigned a {ew}-bit value", "aligns the value to the right (truncated on the left or extended with '0')");
+                Conformance($"width mismatch: {Result.Size}-bit signal \"{Result.Name}\" assigned a {ew}-bit value", VectorIndexing.FitRule);
         }
     }
 

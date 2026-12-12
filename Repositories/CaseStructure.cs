@@ -337,7 +337,7 @@ public class CaseStructure : ISControl
 
         // Every choice resolved once, here (v3.2.2): literals, constants, enumeration literals, ranges.
         foreach (var br in Branches)
-            br.Compiled = [.. br.Choices.Select(c => CompiledChoice.Resolve(c, _variables))];
+            br.Compiled = CompiledChoice.ResolveAll(br.Choices, _variables);
 
         // C6 (non-exhaustive): a std_logic / std_logic_vector / bit selector
         // always requires a `when others` branch — those types carry meta-values

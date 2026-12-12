@@ -46,18 +46,6 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
     public string CallName => First.Value;
 
     /// <summary>
-    /// Reserved words that end an expression: one of them inside a right-hand side
-    /// at the top level means the <c>;</c> of the statement is missing.
-    /// </summary>
-    private static readonly HashSet<string> StatementWords = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "end", "begin", "if", "elsif", "then", "case", "is", "loop", "for", "while",
-        "process", "wait", "report", "assert", "exit", "next", "return", "with", "select",
-        "generate", "port", "map", "variable", "signal", "constant", "procedure", "function",
-        "entity", "architecture", "component", "block", "until", "severity", "postponed",
-    };
-
-    /// <summary>
     /// Reads one simple statement at the current position, including its <c>;</c>.
     /// </summary>
     /// <param name="stream">Stream positioned on the statement's first token.</param>
@@ -182,7 +170,7 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
                 && !(history is [.., { Value: ")" }] && Token.IsAttributeMarkText(cur.Value)))
                 throw new ParserException(
                     $"Unexpected token '{cur.Value}' inside the statement — not a valid VHDL identifier, keyword, operator, or literal", cur);
-            if (depth == 0 && cur.Type == KEYWORDS && StatementWords.Contains(cur.Value))
+            if (depth == 0 && cur.Type == KEYWORDS && StatementWords.ExpressionEnd.Contains(cur.Value))
             {
                 // A label `lbl :` before the next statement belongs to it, not to this value.
                 int next = history.Count >= 2 && history[^1].Value == ":" && history[^2].Type == IDENTIFIERS

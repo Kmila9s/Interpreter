@@ -58,19 +58,6 @@ internal static class ElaborationValue
         Checked(ExpressionCompiler.Compile(text, scope, line), scope, text, line, what, requireStatic: true).Holds(Ir.Values.EvalContext.Elaboration(scope.Design));
 
     /// <summary>The first object of <paramref name="postfix"/> whose value changes while simulating (a signal, a variable, a port).</summary>
-    private static Variable? ChangingObject(IEnumerable<object> postfix)
-    {
-        foreach (var item in postfix)
-        {
-            var found = item switch
-            {
-                Variable { IsConstant: false, IsStub: false } v when v is not (UnresolvedCallResult or StaticAttributeValue) => v,
-                Ir.IrExpr nested => ChangingObject(nested.Postfix),
-                DeferredFunction call => ChangingObject(call.Arguments.Where(a => a is not string)),
-                _ => null,
-            };
-            if (found is not null) return found;
-        }
-        return null;
-    }
+    private static Variable? ChangingObject(IEnumerable<object> postfix) =>
+        Ir.IrReads.Objects(postfix).FirstOrDefault(v => v is { IsConstant: false, IsStub: false } and not (UnresolvedCallResult or StaticAttributeValue));
 }

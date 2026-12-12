@@ -98,12 +98,24 @@ public partial class Operator
     // Rule 26 (v3.2.5 I4j): operand types GHDL has no operator for, given their natural meaning —
     // a std_logic in a boolean operation is "= '1'", a std_logic in integer arithmetic is 0 or 1.
     // The analysis already said so (ExpressionCompiler.CheckOperandTypes); here only the value.
-    private bool LogicAsBoolean(OperandForm own, OperandForm other) =>
-        _op is "and" or "or" or "xor" or "nand" or "nor" or "xnor"
-        && own.Type is DATATYPES.STD_LOGIC or DATATYPES.BIT && other.Type == DATATYPES.BOOLEAN;
+    // The one rule, shared with the analysis (ExpressionCompiler.StaticResult, v3.2.7 S4).
+    private bool LogicAsBoolean(OperandForm own, OperandForm other) => LogicAsBoolean(_op, own.Type, other.Type);
 
-    private bool LogicAsInteger(OperandForm own, OperandForm other) =>
-        OperatorType == OperatorType.ARITH_OPERATION && own.Type is DATATYPES.STD_LOGIC or DATATYPES.BIT && other.Type is DATATYPES.INTEGER or DATATYPES.NATURAL;
+    private bool LogicAsInteger(OperandForm own, OperandForm other) => LogicAsInteger(OperatorType, own.Type, other.Type);
+
+    /// <summary>A one-bit logic operand (<c>std_logic</c>, <c>bit</c>).</summary>
+    internal static bool IsLogic(DATATYPES? type) => type is DATATYPES.STD_LOGIC or DATATYPES.BIT;
+
+    /// <summary>
+    /// Rule 26: <paramref name="own"/>, a logic bit, in the boolean operation <paramref name="op"/> (lower case) with a
+    /// boolean reads as <c>= '1'</c>.
+    /// </summary>
+    internal static bool LogicAsBoolean(string op, DATATYPES? own, DATATYPES? other) =>
+        op is "and" or "or" or "xor" or "nand" or "nor" or "xnor" && IsLogic(own) && other == DATATYPES.BOOLEAN;
+
+    /// <summary>Rule 26: <paramref name="own"/>, a logic bit, in integer arithmetic reads as 0 or 1.</summary>
+    internal static bool LogicAsInteger(OperatorType kind, DATATYPES? own, DATATYPES? other) =>
+        kind == OperatorType.ARITH_OPERATION && IsLogic(own) && other is DATATYPES.INTEGER or DATATYPES.NATURAL;
 
     private IrValue Natural(IrValue v, OperandForm own, OperandForm other) =>
         LogicAsBoolean(own, other) ? IrValues.Of(Truth.Of(v), IrTypeKind.Boolean)

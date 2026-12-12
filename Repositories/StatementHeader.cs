@@ -16,13 +16,6 @@ namespace Interpreter.Repositories;
 /// </summary>
 internal static class StatementHeader
 {
-    /// <summary>Reserved words that start a sequential statement and never occur inside an expression.</summary>
-    private static readonly HashSet<string> StatementWords = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "if", "case", "for", "while", "loop", "wait", "report", "assert", "null", "exit", "next",
-        "return", "end", "elsif", "else", "begin", "variable", "signal", "constant", "process",
-    };
-
     /// <summary>
     /// Reads the header tokens up to one of <paramref name="closers"/> at the top level (left
     /// unconsumed). Returns the tokens and whether the closer was found; when it was not, the
@@ -39,7 +32,7 @@ internal static class StatementHeader
                 return (tokens, true);
             if (depth == 0 && tokens.Count > 0)
             {
-                if (cur.Type == KEYWORDS && StatementWords.Contains(cur.Value)) return (tokens, false);
+                if (cur.Type == KEYWORDS && StatementWords.HeaderEnd.Contains(cur.Value)) return (tokens, false);
                 if (cur.Value is "<=" or ":=")
                 {
                     int next = ConcurrentAssignmentTermination.StrayTargetStart(cur, depth, tokens);

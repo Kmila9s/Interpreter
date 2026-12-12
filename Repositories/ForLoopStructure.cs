@@ -284,13 +284,21 @@ public class ForLoopStructure : ISControl
             var other => int.TryParse(other?.ToString(), out int v) ? v : parsed,
         };
 
+    /// <summary>
+    /// The text of one bound of a <c>for</c> range (a loop's or a generate's): the tokens up to <c>to</c>, <c>downto</c>,
+    /// <c>loop</c> or <c>generate</c> (or, without <c>loop</c>, up to the body's first statement), without the subtype
+    /// and <c>range</c> that may precede the first bound (<c>for j in std_logic range '0' to '1'</c>).
+    /// </summary>
+    internal static string ReadBound(TokenStream stream)
+    {
+        string expr = string.Join(' ', StatementHeader.Read(stream, "to", "downto", "loop", "generate").Tokens.Select(t => t.Value));
+        var prefix = System.Text.RegularExpressions.Regex.Match(expr, @"^[A-Za-z_][\w.]*\s+range\s+(.+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return prefix.Success ? prefix.Groups[1].Value.Trim() : expr;
+    }
+
     private (int Value, Ir.IrExpr? Dynamic) ParseRangeValue()
     {
-        // Tokens up to 'to', 'downto', 'loop' or 'generate' (or, without 'loop', up to the body's first statement).
-        string expr = string.Join(' ', StatementHeader.Read(_streamer, "to", "downto", "loop", "generate").Tokens.Select(t => t.Value));
-        // `for j in std_logic range '0' to '1'`: the subtype's name and `range` precede the first bound.
-        var prefix = System.Text.RegularExpressions.Regex.Match(expr, @"^[A-Za-z_][\w.]*\s+range\s+(.+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (prefix.Success) expr = prefix.Groups[1].Value.Trim();
+        string expr = ReadBound(_streamer);
         if (string.IsNullOrEmpty(expr))
             return (0, null);
 

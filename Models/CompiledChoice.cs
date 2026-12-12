@@ -25,6 +25,10 @@ public abstract class CompiledChoice
     /// <summary>This choice in the IR (v3.2.4 D): a value, an object read while simulating, or a range.</summary>
     internal abstract Ir.Expressions.IrChoice View(Ir.IrScope scope);
 
+    /// <summary>The choices of one alternative (of a <c>case</c> or a <c>with … select</c>), each resolved once.</summary>
+    public static IReadOnlyList<CompiledChoice> ResolveAll(IEnumerable<string> choices, AnalysisScope scope) =>
+        [.. choices.Select(c => Resolve(c, scope))];
+
     /// <summary>
     /// Resolves <paramref name="text"/>, one choice as written, against <paramref name="scope"/>:
     /// literal bits first, then an object in scope, then a package constant, else the text.

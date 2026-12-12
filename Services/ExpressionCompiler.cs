@@ -197,8 +197,6 @@ internal sealed class ExpressionCompiler
     private static bool IsLiteral(string t) =>
         t.Length > 0 && (char.IsDigit(t[0]) || t[0] is '\'' or '"');
 
-    private static bool IsLogic(Constants.DATATYPES? t) => t is Constants.DATATYPES.STD_LOGIC or Constants.DATATYPES.BIT;
-
     private StaticOperand StaticResult(Operator op, StaticOperand l, StaticOperand r)
     {
         string name = op.OperatorName.ToLowerInvariant();
@@ -206,19 +204,18 @@ internal sealed class ExpressionCompiler
         var matching = new StaticOperand(Constants.DATATYPES.STD_LOGIC, 1, string.Empty);   // `?=` gives a std_logic
         if (op.OperatorType == Constants.OperatorType.LOGIC_OPERATION && name is "and" or "or" or "xor" or "nand" or "nor" or "xnor" or "?=" or "?/=")
         {
-            if (name is not ("?=" or "?/=") && ((IsLogic(l.Type) && r.Type == Constants.DATATYPES.BOOLEAN) || (l.Type == Constants.DATATYPES.BOOLEAN && IsLogic(r.Type))))
+            if (Operator.LogicAsBoolean(name, l.Type, r.Type) || Operator.LogicAsBoolean(name, r.Type, l.Type))
             {
-                var logic = IsLogic(l.Type) ? l : r;
+                var logic = Operator.IsLogic(l.Type) ? l : r;
                 Conformance(name, $"no function declarations for operator \"{name}\" between a boolean and a {logic.Type!.Value.ToString().ToLowerInvariant()}",
                     $"reads {Shown(logic)} as {Shown(logic)} = '1'");
                 return new(Constants.DATATYPES.BOOLEAN, 0, string.Empty);
             }
             if (name is "?=" or "?/=") return matching;
         }
-        if (op.OperatorType == Constants.OperatorType.ARITH_OPERATION
-            && ((IsLogic(l.Type) && r.Type is Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL) || (l.Type is Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL && IsLogic(r.Type))))
+        if (Operator.LogicAsInteger(op.OperatorType, l.Type, r.Type) || Operator.LogicAsInteger(op.OperatorType, r.Type, l.Type))
         {
-            var logic = IsLogic(l.Type) ? l : r;
+            var logic = Operator.IsLogic(l.Type) ? l : r;
             Conformance(name, $"no function declarations for operator \"{name}\" between a {logic.Type!.Value.ToString().ToLowerInvariant()} and an integer",
                 $"reads {Shown(logic)} as the integer 1 when it is '1' (else 0)");
             return new(Constants.DATATYPES.INTEGER, 0, string.Empty);

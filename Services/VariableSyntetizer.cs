@@ -2823,12 +2823,6 @@ public class VariableSyntetizer : ISControl
         _streamer.Expect(KEYWORDS); // begin
     }
 
-    /// <summary>Reserved words that start a statement and never a declaration.</summary>
-    private static readonly HashSet<string> StatementKeywords = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "process", "if", "case", "while", "loop", "wait", "assert", "report", "with", "block", "postponed", "null",
-    };
-
     /// <summary>
     /// True when <paramref name="token"/> starts a statement, not a declaration: a name (every
     /// declaration starts with its reserved word) or a statement's reserved word.
@@ -2837,7 +2831,7 @@ public class VariableSyntetizer : ISControl
         token.Type == IDENTIFIERS
             ? !IsDeclarationWord(token.Value)
               && (_streamer.Peek()?.Value == ":" || Interpreter.Repositories.SimpleStatement.PeekAfterTarget(_streamer)?.Value is "<=" or ":=")
-            : token.Type == KEYWORDS && StatementKeywords.Contains(token.Value);
+            : token.Type == KEYWORDS && Interpreter.Repositories.StatementWords.ConcurrentStart.Contains(token.Value);
 
     /// <summary>Words that start a declaration in a declarative region.</summary>
     private static readonly HashSet<string> DeclarationWords = new(StringComparer.OrdinalIgnoreCase)

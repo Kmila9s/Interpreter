@@ -202,7 +202,7 @@ public class SelectedAssignment : ISControl, IAssignment
     private void CompileChoices()
     {
         foreach (var choice in Choices)
-            choice.Compiled = [.. choice.Choices.Select(c => CompiledChoice.Resolve(c, _variables))];
+            choice.Compiled = CompiledChoice.ResolveAll(choice.Choices, _variables);
         _choicesCompiled = true;
     }
 

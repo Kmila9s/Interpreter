@@ -219,16 +219,7 @@ public class GenerateBlock : ISControl
     private int ParseRangeValue()
     {
         int line = _streamer!.Current?.SourceLine ?? 0;
-        var bound = new List<string>();
-        while (_streamer.Current != null)
-        {
-            string currentVal = _streamer.Current.Value.ToLower();
-            if (currentVal == "to" || currentVal == "downto" || currentVal == "generate")
-                break;
-            bound.Add(_streamer.Current.Value);
-            _streamer.MoveNext();
-        }
-        string expr = string.Join(" ", bound);
+        string expr = ForLoopStructure.ReadBound(_streamer);
         if (expr.Length == 0)
             throw new Parser.Models.ParserException($"generate \"{Label}\": a bound of its range is missing", line, 0, Label);
         return Models.ElaborationValue.Int(expr, _variables, line, $"the range of generate \"{Label}\"");

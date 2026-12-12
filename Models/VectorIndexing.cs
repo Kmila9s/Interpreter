@@ -85,6 +85,12 @@ public static class VectorIndexing
         return string.Concat(current.AsSpan(0, span.Start), bits, current.AsSpan(span.Start + span.Width));
     }
 
+    /// <summary>What a run does with a vector of another width (rule 26), as a diagnostic says it: <see cref="Fit"/>.</summary>
+    public const string FitRule = "aligns the value to the right (truncated on the left or extended with '0')";
+
+    /// <summary>What a run does with a vector written to one bit (rule 26), as a diagnostic says it.</summary>
+    public const string RightmostBitRule = "keeps the value's rightmost (least significant) bit";
+
     /// <summary>Right-aligns <paramref name="bits"/> to <paramref name="width"/> (truncates on the left, zero-extends).</summary>
     public static string Fit(string bits, int width) =>
         bits.Length >= width ? bits[^width..] : bits.PadLeft(width, '0');
