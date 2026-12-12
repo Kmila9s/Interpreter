@@ -384,9 +384,26 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
             conditions.Add(ChoiceMatcher.Match(selector, alternative.Choices, statement.Matching, expressions));
             branches.Add(walked);
         }
-        Merge(conditions, branches, otherwise);
+        // A case that names every literal of its enumeration and has no `others`: no value is left, so what an object
+        // takes when no choice holds is a don't-care, as GHDL synthesizes it (its default is 'X'; yosys's fsm_detect
+        // then finds such a state register self-resetting, v3.2.7 L4).
+        if (otherwise is null && NamesEveryLiteral(statement))
+            otherwise = branches.SelectMany(b => b).Where(kv => !Running.TryGetValue(kv.Key, out var before) || !ReferenceEquals(before, kv.Value))
+                .Select(kv => kv.Key).Distinct().ToDictionary(k => k, k => Ctx.Constant(new string('-', CurrentWidth(k, branches)), CurrentWidth(k, branches)));
+        Merge(conditions, branches, otherwise, (statement.Selector as IrRef)?.Signal);
         return true;
     }
+
+    private static bool NamesEveryLiteral(IrCase statement) =>
+        statement.Selector is IrRef { Signal.EnumLiterals: { Count: > 0 } literals }
+        && statement.Alternatives.SelectMany(a => a.Choices).All(c => c is IrChoiceValue)
+        && statement.Alternatives.SelectMany(a => a.Choices).Cast<IrChoiceValue>().Select(c => c.Text.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase) is var named
+        && literals.All(named.Contains);
+
+    // The width an object has in the branches of a case (the first branch that writes it).
+    private static int CurrentWidth(DriveKey key, IReadOnlyList<Dictionary<DriveKey, Net>> branches) =>
+        branches.Select(b => b.GetValueOrDefault(key)).First(n => n is not null)!.Width;
 
     /// <summary>Runs <paramref name="body"/> on a copy of the current values and returns the values after it.</summary>
     public Dictionary<DriveKey, Net> Walk(IReadOnlyList<IrStatement> body)
@@ -406,7 +423,9 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     /// <c>cond1 ? v1 : cond2 ? v2 : … : otherwise</c> (otherwise: the else branch, or the value
     /// before the statement).
     /// </summary>
-    public void Merge(IReadOnlyList<Net> conditions, IReadOnlyList<Dictionary<DriveKey, Net>> branches, Dictionary<DriveKey, Net>? otherwise)
+    /// <remarks><paramref name="selector"/>: the object a <c>case</c> selects on, whose undefined default stays drawn (see <see cref="SynthesisContext.Mux"/>).</remarks>
+    public void Merge(IReadOnlyList<Net> conditions, IReadOnlyList<Dictionary<DriveKey, Net>> branches, Dictionary<DriveKey, Net>? otherwise,
+        IrSignal? selector = null)
     {
         var touched = new List<DriveKey>();   // in first-change order: the order the multiplexers are built
         var seen = new HashSet<DriveKey>();
@@ -423,7 +442,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
             var before = Current(key);
             var chain = otherwise?.GetValueOrDefault(key) ?? before;
             for (int i = branches.Count - 1; i >= 0; i--)
-                chain = Ctx.Mux(conditions[i], branches[i].GetValueOrDefault(key) ?? before, chain, Group);
+                chain = Ctx.Mux(conditions[i], branches[i].GetValueOrDefault(key) ?? before, chain, Group, keepUndefined: key.Signal == selector);
             Running[key] = chain;
         }
     }

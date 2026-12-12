@@ -97,6 +97,7 @@ internal sealed class LutMapper
     private readonly List<string> _name = [];
     private readonly List<sbyte[]?> _constant = [];   // per bit: 0, 1, or -1 (not a 0/1 constant); null: not constant
     private readonly List<Cell?> _driver = [];
+    private readonly HashSet<int> _undefined = [];   // constants wholly undefined (SynthesisContext.IsUndefined)
     private readonly Dictionary<string, List<int>> _parts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(int Whole, int Index), Bit> _partOf = [];   // bit i of a signal driven on its own net
     private readonly HashSet<string> _bram = new(StringComparer.OrdinalIgnoreCase);
@@ -134,6 +135,7 @@ internal sealed class LutMapper
             int id = Number(n.Id, n.Width, n.Name);
             if (n.Origin != NetOrigin.Constant) continue;
             _constant[id] = ConstantBits(n.ConstValue, _width[id]);
+            if (SynthesisContext.IsUndefined(n)) _undefined.Add(id);
             if (IsSymbol(n.ConstValue))
             {
                 var key = (_width[id], n.ConstValue!.Trim().ToLowerInvariant());
@@ -192,7 +194,8 @@ internal sealed class LutMapper
             if (known.TryGetValue(fabric, out var estimate)) return estimate;
         LutEstimate result = default!;
         // Long chains of logic (a case of hundreds of choices) recurse deep: map on a thread with room for it.
-        var thread = new Thread(() => result = new LutMapper(netlist, fabric).Map(netlist), 256 * 1024 * 1024);
+        // State registers one-hot, as synth_ice40 recodes them (the netlist itself keeps its encoding: FsmRecode).
+        var thread = new Thread(() => { var mapped = FsmRecode.OneHot(netlist); result = new LutMapper(mapped, fabric).Map(mapped); }, 256 * 1024 * 1024);
         thread.Start();
         thread.Join();
         lock (known) known[fabric] = result;
@@ -350,7 +353,18 @@ internal sealed class LutMapper
 
     private bool IsWiring(Cell cell) =>
         cell.Kind is CellKind.BUF or CellKind.CONCAT or CellKind.CONST or CellKind.TO_INTEGER or CellKind.TO_VECTOR or CellKind.RESIZE
-        || ShiftAmount(cell) is not null || DivisorShift(cell) is not null;
+        || ShiftAmount(cell) is not null || DivisorShift(cell) is not null || DefinedInput(cell) is not null;
+
+    /// <summary>
+    /// The input a multiplexer passes when its other one is wholly undefined (yosys's <c>opt_expr -mux_undef</c>, v3.2.7 L4: the
+    /// default the case on a state register keeps drawn, <see cref="SynthesisContext.Mux"/>), or null for any other cell.
+    /// </summary>
+    private Pin? DefinedInput(Cell cell)
+    {
+        if (cell.Kind != CellKind.MUX) return null;
+        Pin? d0 = cell.Inputs.FirstOrDefault(p => p.Name == "D0"), d1 = cell.Inputs.FirstOrDefault(p => p.Name == "D1");
+        return d0 is null || d1 is null ? null : _undefined.Contains(N(d0.NetId)) ? d1 : _undefined.Contains(N(d1.NetId)) ? d0 : null;
+    }
 
     /// <summary>
     /// k when <paramref name="cell"/> divides by the constant 2^k and is wiring (L2/L3, v3.2.7), as <c>ghdl synth</c>
@@ -462,6 +476,8 @@ internal sealed class LutMapper
         {
             case CellKind.CONST:
                 return Unknown;
+            case CellKind.MUX when DefinedInput(cell) is { } defined:
+                return bit.Index < W(N(defined.NetId)) ? new Bit(N(defined.NetId), bit.Index) : Zero;
             case CellKind.MOD when an >= 0 && DivisorShift(cell) is int k:
                 return bit.Index < k && bit.Index < W(an) ? new Bit(an, bit.Index) : Zero;
             case CellKind.DIV when an >= 0 && DivisorShift(cell) is int k:

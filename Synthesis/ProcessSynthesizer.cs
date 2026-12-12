@@ -108,6 +108,10 @@ internal static class ProcessSynthesizer
             foreach (var (q, d) in body.Drivers(key, value))
             {
                 var attrs = new Dictionary<string, string> { ["Edge"] = clock.Edge.Rising ? "rising" : "falling" };
+                // What yosys's fsm_detect reads of a register (v3.2.7 L4): the asynchronous controls at the root of its D
+                // (outside the next-state logic), and an explicit initial value of a register without them (GHDL's init).
+                if (clock.Asynchronous.Count > 0) attrs["AsyncControls"] = clock.Asynchronous.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                else if (key.Signal.HasInitializer && key.Signal.Kind != IrObjectKind.Variable) attrs["Init"] = "true";
                 if (body.Memories.Contains(key) && !body.StaticWrites.Contains(key))
                 {
                     attrs["Memory"] = "true";

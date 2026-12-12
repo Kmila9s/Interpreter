@@ -128,6 +128,12 @@ public sealed class IrSignal
     public string? InitialValue { get; init; }
 
     /// <summary>
+    /// True when the declaration gives an explicit initial value (<c>signal state : state_t := C0;</c>): GHDL hands it to
+    /// yosys as an init attribute, which keeps a register from being recoded as an FSM (v3.2.7 L4).
+    /// </summary>
+    public bool HasInitializer { get; init; }
+
+    /// <summary>
     /// True for an implicit signal a front-end creates for an attribute (<c>S'delayed(T)</c>, LRM 16.2.3, v3.2.7 G145):
     /// a signal of the design in every respect, but not one the user declared, so runs do not record it (GHDL does not dump it).
     /// </summary>

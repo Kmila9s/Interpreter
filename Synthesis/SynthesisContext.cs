@@ -105,9 +105,14 @@ internal sealed class SynthesisContext
     /// <summary>
     /// <c>sel ? d1 : d0</c>, folded: the same value on both inputs, or a constant selector, needs no cell.
     /// </summary>
-    public Net Mux(Net sel, Net d1, Net d0, string? sourceLine)
+    public Net Mux(Net sel, Net d1, Net d0, string? sourceLine, bool keepUndefined = false)
     {
         if (ReferenceEquals(d1, d0) || d1.Id == d0.Id) return d0;
+        // yosys's opt_expr -mux_undef (v3.2.7 L4): an input that is wholly undefined (the 'X' default GHDL gives a case
+        // that names every value, or a '-' / 'U' written by the design) leaves the other one. keepUndefined draws the
+        // multiplexer anyway, for what yosys reads before that pass (fsm_detect, FsmRecode); LutMapper counts it as wiring.
+        if (!keepUndefined && IsUndefined(d0)) return d1;
+        if (!keepUndefined && IsUndefined(d1)) return d0;
         if (sel.Origin == NetOrigin.Constant && sel.ConstValue is { } v)
         {
             string bit = v.Trim('\'', '"').ToLowerInvariant();
@@ -118,6 +123,10 @@ internal sealed class SynthesisContext
         AddCell(CellKind.MUX, [new Pin("S", sel.Id), new Pin("D1", d1.Id), new Pin("D0", d0.Id)], [new Pin("Y", y.Id)], sourceLine);
         return y;
     }
+
+    /// <summary>A constant every bit of which is a don't-care for synthesis: 'U', 'X', 'W' or '-' (what ghdl synth emits as x).</summary>
+    public static bool IsUndefined(Net net) =>
+        net.Origin == NetOrigin.Constant && net.ConstValue?.Trim('\'', '"') is { Length: > 0 } bits && bits.All(c => c is '-' or 'x' or 'X' or 'u' or 'U' or 'w' or 'W');
 
     /// <summary>A two-input cell <paramref name="kind"/> (attribute <c>Op</c> = <paramref name="op"/>) whose output is a new internal net <paramref name="width"/> bits wide.</summary>
     public Net Gate(CellKind kind, string op, Net a, Net b, int width, string? sourceLine, bool signedDividend = false)

@@ -30,6 +30,7 @@ internal static class VhdlTypes
         // A value computed at each call (`:= val`, IrSubprogram.Starts) is not a constant: its placeholder is not text.
         InitialValue = kind == IrObjectKind.Variable && v.CallInitial is null && v.Value is string or long or int or bool ? v.Value.ToString() : null,
         IsImplicit = v is Models.ImplicitSignal,
+        HasInitializer = v.HasInitializer,
     };
 
     /// <summary>The IR port mode of a VHDL port.</summary>
