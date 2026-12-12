@@ -67,8 +67,37 @@ public class Entity {
     public void SetArchitecture(Architecture architecture)
     {
         Architecture = architecture;
+        if (architecture.Name.Length > 0) _architectures[architecture.Name] = architecture;
         foreach (var statement in Statements)
             if (!architecture.Tasks.Contains(statement)) architecture.Tasks.Insert(0, statement);
+    }
+
+    // Every architecture of the entity by name; Architecture is the last analysed (the default binding, LRM 7.3.3).
+    private readonly Dictionary<string, Architecture> _architectures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Entity> _bound = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The names of the entity's architectures, in no particular order.</summary>
+    public IReadOnlyCollection<string> ArchitectureNames => _architectures.Keys;
+
+    /// <summary>
+    /// The entity bound to its architecture <paramref name="name"/> (<c>entity work.e(name)</c>, LRM 7.3.3): itself when
+    /// that is its default architecture, otherwise the same entity (one view per name, sharing its interface) with that
+    /// body; null when the entity has no architecture of that name.
+    /// </summary>
+    public Entity? WithArchitecture(string name)
+    {
+        if (!_architectures.TryGetValue(name, out var architecture)) return null;
+        if (ReferenceEquals(architecture, Architecture)) return this;
+        lock (_bound)
+        {
+            if (!_bound.TryGetValue(name, out var view))
+            {
+                view = (Entity)MemberwiseClone();
+                view.Architecture = architecture;
+                _bound[name] = view;
+            }
+            return view;
+        }
     }
 
     /// <summary>
