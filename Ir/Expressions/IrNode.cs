@@ -97,6 +97,13 @@ public sealed record IrBinary(IrOp Op, string Symbol, IrNode Left, IrNode Right,
 public sealed record IrFunctionCall(string Name, bool IsStandard, IReadOnlyList<IrNode?> Arguments, IrSubprogram? Callee,
     IrTypeKind Type, int Width) : IrNode(Type, Width)
 {
+    /// <summary>
+    /// When <see cref="Callee"/> is null because a formal takes its range from an actual whose width is known only where
+    /// the call is drawn (<c>add_bv(pc, to_bv(4, W))</c>): the body for the actuals' widths in formal order (0 = unknown),
+    /// or null when it still has no shape. Null when the call has no declaration with a body.
+    /// </summary>
+    public Func<IReadOnlyList<int>, IrSubprogram?>? ShapedBy { get; init; }
+
     /// <inheritdoc />
     public override IReadOnlyList<IrNode> Children => [.. Arguments.OfType<IrNode>()];
 

@@ -13,8 +13,9 @@ namespace Interpreter.Synthesis;
 internal static class SubprogramInliner
 {
     /// <summary>The net of <paramref name="call"/>'s result, or null (diagnostic added) when it cannot be inlined.</summary>
+    /// <param name="drawn">The actuals already drawn, in formal order (null: draw it when read).</param>
     public static Net? Function(IrSubprogram callee, IrFunctionCall call, ExprSynthesizer caller, SynthesisContext ctx, string? group,
-        HashSet<IrSubprogram> inlining)
+        HashSet<IrSubprogram> inlining, IReadOnlyList<Net?>? drawn = null)
     {
         if (!inlining.Add(callee))
         {
@@ -31,7 +32,7 @@ internal static class SubprogramInliner
                 var actual = i < call.Arguments.Count ? call.Arguments[i] : null;
                 frame.Bind(callee.Parameters[i].Signal, actual
                     ?? throw new SynthesisUnsupported(caller.Line, $"call of \"{callee.Name}\"", $"formal \"{callee.Parameters[i].Signal.Name}\" takes its default value, which synthesis does not read yet"),
-                    caller);
+                    caller, drawn is not null && i < drawn.Count ? drawn[i] : null);
             }
             frame.StartCall(callee, caller.Line);
             frame.Run(callee.Body);
@@ -85,7 +86,11 @@ internal static class SubprogramInliner
 
         public Net Result => Running[_ret];
 
-        public void Bind(IrSignal formal, IrNode actual, ExprSynthesizer caller) => _formals[formal] = (actual, caller);
+        public void Bind(IrSignal formal, IrNode actual, ExprSynthesizer caller, Net? drawn = null)
+        {
+            _formals[formal] = (actual, caller);
+            if (drawn is not null) _read[formal] = drawn;
+        }
 
         public override (IrNode Node, ExprSynthesizer Caller)? Actual(IrSignal s) => _formals.TryGetValue(s, out var a) ? a : null;
 

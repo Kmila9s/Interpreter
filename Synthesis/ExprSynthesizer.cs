@@ -323,8 +323,8 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         if (!node.IsStandard)
         {
             if (frame.Call(node, this) is { } inlined) return inlined;
-            // A body that could not be inlined was reported with its cause by the inliner (one diagnostic per site, v3.2.7 L8).
-            if (node.Callee is null)
+            // A body that could not be inlined, or shaped, was reported with its cause (one diagnostic per site, v3.2.7 L8).
+            if (node.Callee is null && node.ShapedBy is null)
                 ctx.AddDiagnostic("UserFunctionBlackBox",
                     $"function \"{node.Name}\" at line {Line} is drawn as an opaque constant: its body is not available (declared only, or in a package Kmila did not read)",
                     SourceLine, DiagnosticSeverity.Info);

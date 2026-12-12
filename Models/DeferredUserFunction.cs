@@ -52,20 +52,42 @@ public class DeferredUserFunction
         if (_definition is not { } d) return null;
         if (!d.Parameters.Any(p => p.IsUnconstrained)) return _body;
         if (_described is not null || _bound is null) return _described;
-        var actuals = new Variable?[d.Parameters.Count];
-        for (int i = 0; i < actuals.Length; i++)
-        {
-            actuals[i] = _bound[i] is { } text ? Variables.Find(text) : null;
-            if (!d.Parameters[i].IsUnconstrained) continue;
-            if (actuals[i] is null && i < described.Count && described[i] is { Width: > 0 and < 1 << 20 } node)
-            {
-                actuals[i] = new Variable($"actual {i + 1} of {FunctionName}", "", DATATYPES.STD_LOGIC_VECTOR) { Size = node.Width };
-                actuals[i]!.SetDeclaredRange(node.Width - 1, 0, true);
-            }
-            if (actuals[i] is not { CallRange: null }) return null;
-        }
-        return _described = SubprogramBody.Shaped(d, i => d.Parameters[i].CreateVariable(Variables.Design.Packages, actuals[i]?.Value, actuals[i]), Variables);
+        return _described = BodyShapedBy([.. described.Select(n => n?.Width ?? 0)]);
     }
+
+    /// <summary>
+    /// The body compiled for actuals <paramref name="widths"/> bits wide (in formal order; 0 = unknown, an object's own
+    /// range wins): null when a formal's shape is still unknown. Synthesis asks for it with the widths of the actuals it
+    /// drew (an actual that is itself a call, v3.2.7 L9); one body per set of widths.
+    /// </summary>
+    internal SubprogramBody? BodyShapedBy(IReadOnlyList<int> widths)
+    {
+        if (_definition is not { } d || _bound is null) return null;
+        if (!d.Parameters.Any(p => p.IsUnconstrained)) return _body;
+        string key = string.Join(",", widths);
+        lock (_shaped)
+        {
+            if (_shaped.TryGetValue(key, out var known)) return known;
+            var actuals = new Variable?[d.Parameters.Count];
+            bool shaped = true;
+            for (int i = 0; i < actuals.Length && shaped; i++)
+            {
+                actuals[i] = _bound[i] is { } text ? Variables.Find(text) : null;
+                if (!d.Parameters[i].IsUnconstrained) continue;
+                if (actuals[i] is null && i < widths.Count && widths[i] is > 0 and < 1 << 20 and var width)
+                {
+                    actuals[i] = new Variable($"actual {i + 1} of {FunctionName}", "", DATATYPES.STD_LOGIC_VECTOR) { Size = width };
+                    actuals[i]!.SetDeclaredRange(width - 1, 0, true);
+                }
+                shaped = actuals[i] is { CallRange: null };
+            }
+            return _shaped[key] = shaped
+                ? SubprogramBody.Shaped(d, i => d.Parameters[i].CreateVariable(Variables.Design.Packages, actuals[i]?.Value, actuals[i]), Variables)
+                : null;
+        }
+    }
+
+    private readonly Dictionary<string, SubprogramBody?> _shaped = new(StringComparer.Ordinal);
 
     // The actuals as written, in formal order (null = none): their objects shape a described body.
     private readonly IReadOnlyList<string?>? _bound;

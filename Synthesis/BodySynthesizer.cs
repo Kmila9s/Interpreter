@@ -172,8 +172,21 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
 
     public virtual (IrNode Node, ExprSynthesizer Caller)? Actual(IrSignal s) => null;
 
-    public virtual Net? Call(IrFunctionCall call, ExprSynthesizer expressions) =>
-        call.Callee is { } callee ? SubprogramInliner.Function(callee, call, expressions, Ctx, Group, _inlining) : null;
+    public virtual Net? Call(IrFunctionCall call, ExprSynthesizer expressions)
+    {
+        if (call.Callee is { } callee) return SubprogramInliner.Function(callee, call, expressions, Ctx, Group, _inlining);
+        if (call.ShapedBy is not { } shapedBy) return null;
+        // A formal shaped by an actual whose width only its drawing gives (a call): the actuals once, then the body for
+        // their widths, reading those same nets (v3.2.7 L9).
+        var drawn = call.Arguments.Select(a => a is null ? null : expressions.Of(a)).ToList();
+        if (shapedBy([.. drawn.Select(n => n?.Width ?? 0)]) is not { } body)
+        {
+            Ctx.AddDiagnostic("UserFunctionBlackBox", $"function \"{call.Name}\" at line {expressions.Line} is drawn as an opaque constant: "
+                + "a formal takes its range from an actual whose width synthesis does not know", Group, DiagnosticSeverity.Info);
+            return null;
+        }
+        return SubprogramInliner.Function(body, call, expressions, Ctx, Group, _inlining, drawn);
+    }
 
     // ── writes ───────────────────────────────────────────────────────────────────────────
 

@@ -226,7 +226,10 @@ internal static class VhdlExpressionTree
         {
             var args = u.Actuals.Select(a => a?.RootIn(scope)).ToList();
             var body = u.DescribedBodyFor(args);
-            return new IrFunctionCall(u.FunctionName, false, args, body?.View(scope), VhdlTypes.KindOf(u.ReturnType), u.ReturnTypeSize);
+            return new IrFunctionCall(u.FunctionName, false, args, body?.View(scope), VhdlTypes.KindOf(u.ReturnType), u.ReturnTypeSize)
+            {
+                ShapedBy = body is null && u.Definition is not null ? widths => u.BodyShapedBy(widths)?.View(scope) : null,
+            };
         }
 
         private IrNode Index(DeferredIndex d)
