@@ -54,7 +54,7 @@ internal static class ProcessSynthesizer
     private static bool IsVariable(DriveKey key) => key.Signal.Kind is IrObjectKind.Variable or IrObjectKind.Parameter or IrObjectKind.LoopParameter;
 
     /// <summary>Drives each signal <paramref name="body"/> wrote from its value (a BUF; combinational), and forgets it.</summary>
-    private static List<DriveKey> DriveSignals(BodySynthesizer body, SynthesisContext ctx, string group)
+    internal static List<DriveKey> DriveSignals(BodySynthesizer body, SynthesisContext ctx, string group)
     {
         var driven = new List<DriveKey>();
         foreach (var (key, value) in body.Running.ToList())
