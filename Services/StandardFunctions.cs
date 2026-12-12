@@ -271,7 +271,9 @@ public static partial class StandardFunctions
             // An argument that is not an object, an integer or text (a read or call evaluated now) is its value
             // as ToArgVariable gives it, as the folding before R1 read it.
             default:
-                var values = Array.ConvertAll(arguments, a => a is Variable or int or string ? a : ExpressionCompiler.ToArgVariable(ctx, a));
+                var values = new object[arguments.Length];
+                for (int i = 0; i < values.Length; i++)
+                    values[i] = arguments[i] is Variable or int or string ? arguments[i] : ExpressionCompiler.ToArgVariable(ctx, arguments[i]);
                 var call = new Models.DeferredFunction(functionName, values, ResultType(functionName, values), variables);
                 var value = call.EvaluateValue(ctx, out var form);
                 return Operator.Box(value, form) ?? "0";

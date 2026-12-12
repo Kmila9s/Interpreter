@@ -91,7 +91,11 @@ public sealed class Aggregate : IDeferredOperand
         var shape = _shape is null ? null : ctx.ShapeOf(_shape);
         if (shape?.Layout is { } layout) return RecordBits(ctx, layout);
         if (shape is null || shape.Size <= 0)
-            return string.Concat(_elements.Select(e => FieldCodec.LogicBits(ValueOf(ctx, e))));
+        {
+            var bits = new System.Text.StringBuilder();
+            foreach (var e in _elements) bits.Append(FieldCodec.LogicBits(ValueOf(ctx, e)));
+            return bits.ToString();
+        }
         return ArrayBits(ctx, shape);
     }
 

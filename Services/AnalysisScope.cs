@@ -66,6 +66,14 @@ public sealed class AnalysisScope : HashSet<Variable>
     public AnalysisScope ForBody(IEnumerable<Variable> objects, TypeRegistry? localTypes, string? file, Visibility? visibility) =>
         new(Design, objects, localTypes ?? LocalTypes, file ?? File, visibility ?? Visibility);
 
+    /// <summary>The visible object named <paramref name="name"/> (case ignored), or null.</summary>
+    public Variable? Named(string name)
+    {
+        foreach (var v in this)
+            if (v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return v;
+        return null;
+    }
+
     /// <summary>
     /// Reports that <paramref name="name"/>, at <paramref name="line"/>, is resolved although no region or <c>use</c>
     /// clause of the text makes it visible (rule 26: it runs; GHDL rejects it), when the text's context is known.

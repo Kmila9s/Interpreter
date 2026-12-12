@@ -53,11 +53,17 @@ public class DeferredFunction
         ResultType = resultType;
         Variables = variables;
         // A name argument is looked up once, here, not on every evaluation (v3.2.2).
-        _arguments = [.. arguments.Select(arg => arg is string s
-            ? variables.FirstOrDefault(v => v.Name.Equals(s, StringComparison.OrdinalIgnoreCase)) ?? (object)s
-            : arg)];
-        // The arithmetic of each value-object argument and of the result, fixed now (v3.2.5 C7).
-        _argReads = [.. _arguments.Select(a => a is Variable v ? new Ir.Values.OperandCache(variables.Design.Packages.ArithmeticFor(v.Name)) : null)];
+        // The arithmetic of each value-object argument and of the result, fixed now (v3.2.5 C7). Loops, not
+        // capturing lambdas: a folding at run time builds one call per evaluation (v3.2.7 S5).
+        _arguments = new object[arguments.Length];
+        _argReads = new Ir.Values.OperandCache?[arguments.Length];
+        for (int i = 0; i < arguments.Length; i++)
+        {
+            object arg = arguments[i];
+            if (arg is string s && variables.Named(s) is { } named) arg = named;
+            _arguments[i] = arg;
+            if (arg is Variable v) _argReads[i] = new Ir.Values.OperandCache(variables.Design.Packages.ArithmeticFor(v.Name));
+        }
         _resultArith = variables.Design.Packages.ArithmeticFor("Function-" + functionName);
     }
 

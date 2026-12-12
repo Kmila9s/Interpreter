@@ -165,21 +165,27 @@ internal sealed class Executor
     /// holds now, with the suspended calls' cells in place. A function in it that ends the
     /// simulation leaves <see cref="Ended"/> set and answers false.
     /// </summary>
-    public bool ConditionHolds(Ir.IrWait wait) => InWait(() => wait.Holds(Context), false);
+    public bool ConditionHolds(Ir.IrWait wait) => InWait(wait, static (x, w) => w.Holds(x.Context), false);
 
     /// <summary>The current values of the signal <paramref name="parts"/> a wait or a sensitivity list names (C5/C6).</summary>
-    public Ir.IrValue[] PartValues(IReadOnlyList<Ir.IrExpr> parts) => InWait(() => parts.Select(p => p.EvaluateArgument(Context, out _)).ToArray(), []);
+    public Ir.IrValue[] PartValues(IReadOnlyList<Ir.IrExpr> parts) => InWait(parts, static (x, ps) =>
+    {
+        var values = new Ir.IrValue[ps.Count];
+        for (int i = 0; i < values.Length; i++) values[i] = ps[i].EvaluateArgument(x.Context, out _);
+        return values;
+    }, []);
 
     /// <summary>
     /// True when one of <paramref name="parts"/> differs from <paramref name="values"/> (an event on it,
     /// LRM 10.2); <paramref name="values"/> then takes the new values, so the next event is against them.
     /// </summary>
-    public bool PartsChanged(IReadOnlyList<Ir.IrExpr> parts, Ir.IrValue[] values) => InWait(() =>
+    public bool PartsChanged(IReadOnlyList<Ir.IrExpr> parts, Ir.IrValue[] values) => InWait((parts, values), static (x, s) =>
     {
+        var (parts, values) = s;
         bool changed = false;
         for (int i = 0; i < values.Length; i++)
         {
-            var now = parts[i].EvaluateArgument(Context, out _);
+            var now = parts[i].EvaluateArgument(x.Context, out _);
             if (now == values[i]) continue;
             values[i] = now;
             changed = true;
@@ -187,14 +193,17 @@ internal sealed class Executor
         return changed;
     }, false);
 
-    /// <summary>Reads <paramref name="read"/> where the process waits (<paramref name="ended"/> when a function in it ended the run).</summary>
-    private T InWait<T>(Func<T> read, T ended)
+    /// <summary>
+    /// Reads <paramref name="read"/> of <paramref name="state"/> where the process waits (<paramref name="ended"/> when a
+    /// function in it ended the run). The reader is static and takes its state: a wait is read at every event (v3.2.7 S5).
+    /// </summary>
+    private T InWait<TState, T>(TState state, Func<Executor, TState, T> read, T ended)
     {
         var current = Context.Activation;
         try
         {
             Reinstate(); // a wait inside a procedure reads its formals: its calls' cells first
-            return read();
+            return read(this, state);
         }
         catch (FunctionEndedRun e) { Ended = e.End; return ended; }
         catch (SimulationRuntimeException e) when (!e.Located) { throw Locate(e); } // the wait may be in a body of another file
