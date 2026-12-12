@@ -526,7 +526,7 @@ internal sealed class LutMapper
     /// </summary>
     private static (int High, int Low)? Range(Cell cell, int whole)
     {
-        string? r = cell.Attrs?.GetValueOrDefault("Range");
+        string? r = cell.Attrs?.GetValueOrDefault("Bits") ?? cell.Attrs?.GetValueOrDefault("Range");   // Bits: a nested word, flat
         if (r is null) return null;
         var parts = r.Split(':');
         if (!int.TryParse(parts[0], out int h) || !int.TryParse(parts[^1], out int l) || parts.Length > 2) return null;
@@ -1214,6 +1214,15 @@ internal sealed class LutMapper
                 return;
             }
         }
+        if (cell.Kind == CellKind.DFF && cell.Attrs?.GetValueOrDefault("Memory") != "true"
+            && cell.Outputs.Count > 0 && W(N(cell.Outputs[0].NetId)) <= WideNet)
+        {
+            // yosys's opt_clean: a flip-flop no observed logic reads is gone, so each bit read brings its own input
+            // alone (one word of a register file read, not the whole file; v3.2.7 L6).
+            if (_active.Add(cell)) RequireBits(cell, "CLK");
+            if (_registerBits.Add((cell, index))) RegisterBit(cell, index);
+            return;
+        }
         if (!_active.Add(cell)) return;
         switch (cell.Kind)
         {
@@ -1260,26 +1269,33 @@ internal sealed class LutMapper
         var d = dff.Inputs.FirstOrDefault(p => p.Name == "D");
         if (d is null || dff.Outputs.Count == 0) return;
         int qNet = N(dff.Outputs[0].NetId);
-        int dn = N(d.NetId), width = W(qNet);
-        if (width > WideNet)
+        if (W(qNet) > WideNet)
         {
             // Too wide to trace bit by bit (a delay line of thousands of words): its input as it is.
-            RequireNet(dn);
+            RequireNet(N(d.NetId));
             return;
         }
-        for (int i = 0; i < width; i++)
-        {
-            var raw = Unreset(new Bit(dn, Math.Min(i, W(dn) - 1)));
-            if (!_fabric.FfClockEnable) { Require(raw); continue; }
-            var selects = new List<Lit>();
-            var loaded = Loaded(raw, Resolve(new Bit(qNet, i)), selects, 0);
-            if (loaded is null) continue;   // the register only keeps its value: no input to compute
-            RequireLit(loaded.Value);
-            // The clock enable: when the register loads, a function of the selects that lead away from Q
-            // (one LUT shared by the bits with the same selects; a single select is the pin itself).
-            if (selects.Count == 1) RequireLit(selects[0] with { Inverted = false });
-            else if (selects.Count > 1) RequireLit(Gate(selects.Select(x => x with { Inverted = false }).Distinct(), "ce", commutative: true));
-        }
+        for (int i = 0; i < W(qNet); i++) RegisterBit(dff, i);
+    }
+
+    private readonly HashSet<(Cell, int)> _registerBits = [];
+
+    /// <summary>The input of bit <paramref name="i"/> of a register (see <see cref="RegisterInputs"/>).</summary>
+    private void RegisterBit(Cell dff, int i)
+    {
+        if (dff.Inputs.FirstOrDefault(p => p.Name == "D") is not { } d || dff.Outputs.Count == 0) return;
+        int qNet = N(dff.Outputs[0].NetId), dn = N(d.NetId);
+        if (i >= W(qNet)) return;
+        var raw = Unreset(new Bit(dn, Math.Min(i, W(dn) - 1)));
+        if (!_fabric.FfClockEnable) { Require(raw); return; }
+        var selects = new List<Lit>();
+        var loaded = Loaded(raw, Resolve(new Bit(qNet, i)), selects, 0);
+        if (loaded is null) return;   // the register only keeps its value: no input to compute
+        RequireLit(loaded.Value);
+        // The clock enable: when the register loads, a function of the selects that lead away from Q
+        // (one LUT shared by the bits with the same selects; a single select is the pin itself).
+        if (selects.Count == 1) RequireLit(selects[0] with { Inverted = false });
+        else if (selects.Count > 1) RequireLit(Gate(selects.Select(x => x with { Inverted = false }).Distinct(), "ce", commutative: true));
     }
 
     /// <summary>
@@ -1309,12 +1325,8 @@ internal sealed class LutMapper
 
     private Lit? LoadedOnce(Bit b, Bit q, List<Lit> selects, int depth)
     {
-        if (depth < 16 && !b.IsConstant && _driver[b.Net] is { Kind: CellKind.MUX } mux && WidthOf(mux, "S") == 1)
+        if (depth < 16 && Choice(b) is var (s, b1, b0))
         {
-            var s = Literal(In(mux, "S", 0));
-            int w1 = WidthOf(mux, "D1"), w0 = WidthOf(mux, "D0");
-            var b1 = In(mux, "D1", w1 == 1 ? 0 : Math.Min(b.Index, w1 - 1));
-            var b0 = In(mux, "D0", w0 == 1 ? 0 : Math.Min(b.Index, w0 - 1));
             if (s.Bit == One) return Loaded(s.Inverted ? b0 : b1, q, selects, depth + 1);
             if (s.Bit == Zero) return Loaded(s.Inverted ? b1 : b0, q, selects, depth + 1);
             bool keeps1 = Keeps(b1, q, depth + 1), keeps0 = Keeps(b0, q, depth + 1);
@@ -1340,13 +1352,43 @@ internal sealed class LutMapper
     {
         var b = Resolve(raw);
         if (b == q) return true;
-        if (depth >= 16 || b.IsConstant || _driver[b.Net] is not { Kind: CellKind.MUX } mux || WidthOf(mux, "S") != 1) return false;
+        if (depth >= 16 || b.IsConstant || _driver[b.Net] is not { Kind: CellKind.MUX or CellKind.RAM_WRITE }) return false;
         if (_keeps.TryGetValue((b, q), out bool known)) return known;
         _keeps[(b, q)] = false;   // a loop back here keeps nothing new
-        int w1 = WidthOf(mux, "D1"), w0 = WidthOf(mux, "D0");
-        bool keeps = Keeps(In(mux, "D1", w1 == 1 ? 0 : Math.Min(b.Index, w1 - 1)), q, depth + 1)
-            || Keeps(In(mux, "D0", w0 == 1 ? 0 : Math.Min(b.Index, w0 - 1)), q, depth + 1);
+        if (Choice(b) is not var (_, b1, b0)) return false;
+        bool keeps = Keeps(b1, q, depth + 1) || Keeps(b0, q, depth + 1);
         return _keeps[(b, q)] = keeps;
+    }
+
+    /// <summary>
+    /// The bit <paramref name="b"/> as a choice <c>select ? one : zero</c>: a multiplexer's bit, or a bit of a memory write
+    /// into registers (its word's decoder of the address chooses the data over the word kept, v3.2.7 L6: the register
+    /// loads it through its clock enable, as yosys's <c>memory_dff</c> and DFFE give); null for anything else.
+    /// </summary>
+    private (Lit Select, Bit One, Bit Zero)? Choice(Bit b)
+    {
+        if (b.IsConstant) return null;
+        switch (_driver[b.Net])
+        {
+            case { Kind: CellKind.MUX } mux when WidthOf(mux, "S") == 1:
+            {
+                int w1 = WidthOf(mux, "D1"), w0 = WidthOf(mux, "D0");
+                return (Literal(In(mux, "S", 0)), In(mux, "D1", w1 == 1 ? 0 : Math.Min(b.Index, w1 - 1)),
+                    In(mux, "D0", w0 == 1 ? 0 : Math.Min(b.Index, w0 - 1)));
+            }
+            case { Kind: CellKind.RAM_WRITE } write when !IsBram(write)
+                && int.TryParse(write.Attrs?.GetValueOrDefault("Element"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int element)
+                && element > 0 && WidthOf(write, "Din") > 0 && WidthOf(write, "Sel") is > 0 and <= 30:
+            {
+                int word = b.Index / element, bits = WidthOf(write, "Sel");
+                var decoder = word >= 1 << bits ? new Lit(Zero, false)
+                    : Fold(Enumerable.Range(0, bits).Select(k => Literal(In(write, "Sel", k)) is var l && (word >> k & 1) != 0 ? l : l.Not()),
+                        absorbing: Zero, invert: false);
+                return (decoder, In(write, "Din", Math.Min(b.Index % element, WidthOf(write, "Din") - 1)), In(write, "MemIn", b.Index));
+            }
+            default:
+                return null;
+        }
     }
 
     private readonly Dictionary<(Bit, Bit), bool> _keeps = [];

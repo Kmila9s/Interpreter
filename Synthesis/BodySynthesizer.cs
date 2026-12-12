@@ -207,28 +207,15 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
             case IrIndex or IrSlice or IrField when StaticPath(target.Path, expressions) is { } selectors:
                 Insert(signal, selectors, value);
                 return;
-            case IrIndex or IrSlice or IrField when FirstRuntimeIndex(target.Path, expressions) is { } index:
-            {
-                // A word (or bit, or a field of a word) chosen while running: a memory write over the whole object.
-                var whole = DriveKey.Whole(signal);
-                var memIn = Current(whole);
-                var sel = expressions.Of(index);
-                var memOut = Ctx.NewInternal(memIn.Width, Group);
-                var attrs = new Dictionary<string, string>
-                {
-                    ["Element"] = Math.Max(1, signal.ElementWidth).ToString(CultureInfo.InvariantCulture),
-                    ["Source"] = signal.Name,
-                };
-                if (signal.Length > 0) attrs["N"] = signal.Length.ToString(CultureInfo.InvariantCulture);
-                if (signal.Kind == IrObjectKind.Variable) attrs["IsVariable"] = "true";
-                if (target.Path is not IrIndex { Source: IrRef }) attrs["Path"] = target.Name + " " + Describe(target.Path);
-                Ctx.AddCell(CellKind.RAM_WRITE, [new Pin("MemIn", memIn.Id), new Pin("Sel", sel.Id), new Pin("Din", value.Id)],
-                    [new Pin("MemOut", memOut.Id)], Group, attrs);
-                Running[whole] = memOut;
-                WrittenWhole.Add(whole);
-                if (signal.ElementWidth > 0) Memories.Add(whole);
+            case IrIndex { Source: IrIndex { Source: IrRef } outer } word when NestedWord(signal, outer, word, expressions) is { } at:
+                // A word of an array of arrays (`banks(b)(a) <= d`): one memory of every word, at {outer, inner}, as
+                // GHDL elaborates it (before, the outer element was taken as the word, v3.2.7 L6).
+                MemoryWrite(target, signal, at.Sel, value, word.Width, at.Words);
                 return;
-            }
+            case IrIndex or IrSlice or IrField when FirstRuntimeIndex(target.Path, expressions) is { } index:
+                // A word (or bit, or a field of a word) chosen while running: a memory write over the whole object.
+                MemoryWrite(target, signal, expressions.Of(index), value, Math.Max(1, signal.ElementWidth), signal.Length);
+                return;
             default:
                 throw new SynthesisUnsupported(line, $"assignment to '{target.Name}'", "a target whose selectors synthesis does not draw");
         }
@@ -244,7 +231,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         var before = Current(whole);
         var after = Ctx.NewInternal(before.Width, Group);
         Ctx.AddCell(CellKind.BUF, [new Pin("A", before.Id), new Pin("B", part.Id)], [new Pin("Y", after.Id)], Group,
-            SynthWidth.PartAttributes("insert", selectors, signal));
+            SynthWidth.PartAttributes("insert", selectors, signal, part.Width));
         Running[whole] = after;
         StaticWrites.Add(whole);
         if (!Parts.TryGetValue(whole, out var parts)) Parts[whole] = parts = [];
@@ -275,9 +262,61 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
             var q = Ctx.UniqueNetFor(name, width);
             var d = Ctx.NewInternal(width, Group);
             Ctx.AddCell(CellKind.BUF, [new Pin("A", value.Id)], [new Pin("Y", d.Id)], Group,
-                SynthWidth.PartAttributes("slice", selectors, key.Signal));
+                SynthWidth.PartAttributes("slice", selectors, key.Signal, width));
             yield return (q, d);
         }
+    }
+
+    /// <summary>A memory write of <paramref name="value"/> into the word <paramref name="sel"/> of the whole object.</summary>
+    private void MemoryWrite(IrObjectTarget target, IrSignal signal, Net sel, Net value, int element, int words)
+    {
+        var whole = DriveKey.Whole(signal);
+        var memIn = Current(whole);
+        var memOut = Ctx.NewInternal(memIn.Width, Group);
+        var attrs = new Dictionary<string, string>
+        {
+            ["Element"] = element.ToString(CultureInfo.InvariantCulture),
+            ["Source"] = signal.Name,
+        };
+        if (words > 0) attrs["N"] = words.ToString(CultureInfo.InvariantCulture);
+        if (signal.Kind == IrObjectKind.Variable) attrs["IsVariable"] = "true";
+        if (target.Path is not IrIndex { Source: IrRef }) attrs["Path"] = target.Name + " " + Describe(target.Path);
+        Ctx.AddCell(CellKind.RAM_WRITE, [new Pin("MemIn", memIn.Id), new Pin("Sel", sel.Id), new Pin("Din", value.Id)],
+            [new Pin("MemOut", memOut.Id)], Group, attrs);
+        Running[whole] = memOut;
+        WrittenWhole.Add(whole);
+        if (signal.ElementWidth > 0) Memories.Add(whole);
+    }
+
+    /// <summary>
+    /// The word <paramref name="word"/> of an array of arrays as one index into all its words: the outer index above
+    /// the inner one's bits (a power of two of words per element; null otherwise, or when the widths do not say it).
+    /// </summary>
+    private (Net Sel, int Words)? NestedWord(IrSignal signal, IrIndex outer, IrIndex word, ExprSynthesizer expressions)
+    {
+        if (signal.ElementWidth <= 0 || signal.Length <= 0 || outer.Width != signal.ElementWidth || word.Width <= 0
+            || outer.Width % word.Width != 0) return null;
+        int inner = outer.Width / word.Width;
+        if ((inner & (inner - 1)) != 0) return null;
+        int innerBits = System.Numerics.BitOperations.Log2((uint)inner), outerBits = Math.Max(1, (int)Math.Ceiling(Math.Log2(signal.Length)));
+        var high = expressions.Fold(outer.Index) is long k
+            ? Ctx.Constant(Convert.ToString(k, 2).PadLeft(outerBits, '0')[^outerBits..], outerBits)
+            : Low(expressions.Of(outer.Index), outerBits);
+        if (innerBits == 0) return (high, signal.Length);
+        var sel = Ctx.NewInternal(outerBits + innerBits, Group);
+        Ctx.AddCell(CellKind.CONCAT, [new Pin("A", high.Id), new Pin("B", Low(expressions.Of(word.Index), innerBits).Id)], [new Pin("Y", sel.Id)], Group);
+        return (sel, signal.Length * inner);
+    }
+
+    // The low `bits` bits of an index (widened when it is narrower).
+    private Net Low(Net index, int bits)
+    {
+        if (index.Width < bits) return Ctx.Widen(index, bits, Group);
+        if (index.Width == bits) return index;
+        var y = Ctx.NewInternal(bits, Group);
+        Ctx.AddCell(CellKind.BUF, [new Pin("A", index.Id)], [new Pin("Y", y.Id)], Group,
+            new Dictionary<string, string> { ["Op"] = "slice", ["Range"] = $"{bits - 1}:0" });
+        return y;
     }
 
     /// <summary>The first index of a target path (from the object outwards) that is read while running, or null.</summary>
