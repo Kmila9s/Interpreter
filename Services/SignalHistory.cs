@@ -439,8 +439,12 @@ public class SignalHistory
     /// Exports history to VCD (Value Change Dump) format for GTKWave visualization.
     /// </summary>
     /// <param name="moduleName">The name of the module/entity.</param>
+    /// <param name="signalNames">
+    /// Only these signals (by name, case ignored; a record's fields go with their signal), or null for all of them (M4
+    /// from the UI). The time unit and the instants are those of the whole run, so a signal kept has the same changes.
+    /// </param>
     /// <returns>VCD formatted string.</returns>
-    public string ExportToVcd(string moduleName)
+    public string ExportToVcd(string moduleName, IReadOnlyCollection<string>? signalNames = null)
     {
         lock (_lock)
         {
@@ -450,9 +454,7 @@ public class SignalHistory
                 .Distinct()
                 .Order()
                 .ToList();
-            // 1ps when every instant lands on a whole picosecond, else 1fs (G103).
-            bool wholePs = allTimes.All(t => t.Fs % PhysicalTime.FsPerPs == 0);
-            var (unit, fsPerUnit) = wholePs ? ("1ps", (ulong)PhysicalTime.FsPerPs) : ("1fs", 1UL);
+            var (unit, fsPerUnit) = VcdFormat.Timescale(allTimes.Select(t => t.Fs));
 
             var sb = new System.Text.StringBuilder();
 
@@ -471,8 +473,9 @@ public class SignalHistory
             // never change over sim-time so VCD viewers shouldn't carry them
             // as $var entries — they'd render as flat straight lines and
             // clutter the pane. Audit F-G-03 (2026-07-09).
+            var only = signalNames is null ? null : new HashSet<string>(signalNames, StringComparer.OrdinalIgnoreCase);
             var signals = _history.Keys
-                .Where(k => k.Kind != IrObjectKind.Constant)
+                .Where(k => k.Kind != IrObjectKind.Constant && (only is null || only.Contains(k.Name)))
                 .OrderBy(k => k.Name)
                 .ToList();
             sb.AppendLine($"$scope module {moduleName} $end");
@@ -628,7 +631,7 @@ public class SignalHistory
     private static void AddColumn(System.Text.StringBuilder sb, List<VcdColumn> columns, IrSignal signal,
         string kind, int width, string name, Func<IrValue?, object?> project, Func<object?, string> format)
     {
-        string id = GenerateVcdId(columns.Count);
+        string id = VcdFormat.Id(columns.Count);
         sb.AppendLine($"$var {kind} {width} {id} {name} $end");
         columns.Add(new VcdColumn(signal, id, project, format));
     }
@@ -666,32 +669,6 @@ public class SignalHistory
         int exp10 = exponent + whole.Length - 1 - lead;
         string mantissa = digits[0] + "." + (digits.Length > 1 ? digits[1..] : "0");
         return (d < 0 ? "-" : string.Empty) + mantissa + (exp10 != 0 ? "e" + exp10.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty);
-    }
-
-    /// <summary>
-    /// Generates a VCD identifier from an index.
-    /// VCD uses printable ASCII characters (33-126) as identifiers.
-    /// </summary>
-    private static string GenerateVcdId(int index)
-    {
-        // Use characters ! through ~ (ASCII 33-126)
-        const int baseChar = 33;
-        const int range = 94; // 126 - 33 + 1
-
-        if (index < range)
-        {
-            return ((char)(baseChar + index)).ToString();
-        }
-
-        // For larger indices, use multiple characters
-        var result = new System.Text.StringBuilder();
-        while (index >= 0)
-        {
-            result.Insert(0, (char)(baseChar + (index % range)));
-            index = index / range - 1;
-            if (index < 0) break;
-        }
-        return result.ToString();
     }
 
     /// <summary>The width of a signal in bits: the declared one, else the length of its (bit-string) value.</summary>
