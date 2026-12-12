@@ -91,7 +91,7 @@ public class SignalScheduler
     private readonly Dictionary<Variable, SignalDrivers> _signals = new(ReferenceEqualityComparer.Instance);
     private readonly List<SignalDrivers> _active = [];
     private readonly HashSet<SignalDrivers> _activeSet = new(ReferenceEqualityComparer.Instance);
-    private readonly SortedDictionary<ulong, List<SignalDrivers>> _future = [];
+    private readonly TimeQueue<SignalDrivers> _future = new();
     private readonly object _lock = new();
     private long _seq;
     private int _pendingNow;
@@ -190,8 +190,7 @@ public class SignalScheduler
                 }
                 else
                 {
-                    if (!_future.TryGetValue(t.AtFs, out var list)) _future[t.AtFs] = list = [];
-                    list.Add(signal);
+                    _future.Add(t.AtFs, signal);
                 }
             }
         }
@@ -486,11 +485,9 @@ public class SignalScheduler
         lock (_lock)
         {
             _nowFs = nowFs;
-            while (_future.Count > 0)
+            while (_future.TryTakeDue(nowFs, out var due))
             {
-                var first = _future.First();
-                if (first.Key > nowFs) break;
-                foreach (var signal in first.Value)
+                foreach (var signal in due)
                 {
                     bool any = false;
                     foreach (var driver in signal.Drivers)
@@ -498,7 +495,6 @@ public class SignalScheduler
                             if (!t.Now && t.AtFs <= nowFs) { t.Now = true; _pendingNow++; any = true; }
                     if (any) Activate(signal);
                 }
-                _future.Remove(first.Key);
             }
         }
     }
@@ -524,6 +520,6 @@ public class SignalScheduler
     /// <summary>The next instant (fs) at which a transaction is scheduled, or null.</summary>
     public ulong? NextScheduledFs
     {
-        get { lock (_lock) return _future.Count > 0 ? _future.Keys.First() : null; }
+        get { lock (_lock) return _future.Earliest; }
     }
 }

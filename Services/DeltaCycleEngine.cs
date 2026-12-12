@@ -76,7 +76,7 @@ public class DeltaCycleEngine : IDisposable
     /// (fs). Populated at Initialize (time 0 for every process containing `wait`)
     /// and each time a <c>wait for</c> suspends one (now + its delay).
     /// </summary>
-    private readonly SortedDictionary<ulong, List<ProcessState>> _pendingProcessWakes = new();
+    private readonly TimeQueue<ProcessState> _pendingProcessWakes = new();
 
     /// <summary>
     /// Processes that suspended on a <c>wait for</c> of zero (or a negative run-time
@@ -113,19 +113,10 @@ public class DeltaCycleEngine : IDisposable
     /// F-G-13 MVP: queue a wait-driven process for execution at the instant
     /// <paramref name="atFs"/>. Called from Initialize (time 0) and when a wait yields.
     /// </summary>
-    private void ScheduleProcessWake(ProcessState process, ulong atFs)
-    {
-        if (!_pendingProcessWakes.TryGetValue(atFs, out var list))
-        {
-            list = new List<ProcessState>();
-            _pendingProcessWakes[atFs] = list;
-        }
-        list.Add(process);
-    }
+    private void ScheduleProcessWake(ProcessState process, ulong atFs) => _pendingProcessWakes.Add(atFs, process);
 
     /// <summary>The earliest instant (fs) a wait-driven process is queued to wake, or null when none is (read by <see cref="NextEventFs"/>).</summary>
-    private ulong? NextProcessWakeFs =>
-        _pendingProcessWakes.Count > 0 ? _pendingProcessWakes.Keys.First() : (ulong?)null;
+    private ulong? NextProcessWakeFs => _pendingProcessWakes.Earliest;
 
     /// <summary>
     /// The next instant (fs) the design itself has something at — a transaction of a driver or a timed
@@ -215,11 +206,7 @@ public class DeltaCycleEngine : IDisposable
     private void CancelPendingWait(ProcessState process)
     {
         if (process.ConditionWait != null) UnregisterConditionBlocked(process);
-        if (process.TimeoutFs is { } timeout && timeout > _nowFs && _pendingProcessWakes.TryGetValue(timeout, out var timed))
-        {
-            timed.Remove(process);
-            if (timed.Count == 0) _pendingProcessWakes.Remove(timeout);
-        }
+        if (process.TimeoutFs is { } timeout && timeout > _nowFs) _pendingProcessWakes.Remove(timeout, process);
         _deltaWakes.RemoveAll(w => ReferenceEquals(w.Process, process));
         process.TimeoutFs = null;
     }
@@ -866,18 +853,7 @@ public class DeltaCycleEngine : IDisposable
     {
         while (true)
         {
-            ulong? readyFs = null;
-            foreach (var kv in _pendingProcessWakes)
-            {
-                if (kv.Key <= _nowFs) readyFs = kv.Key;
-                break; // SortedDictionary — no later key would qualify.
-            }
-            List<ProcessState> list;
-            if (readyFs != null)
-            {
-                _pendingProcessWakes.Remove(readyFs.Value, out list!);
-            }
-            else
+            if (!_pendingProcessWakes.TryTakeDue(_nowFs, out var list))
             {
                 if (_deltaWakes.Count == 0) return;
                 list = [.. _deltaWakes.Where(w => w.Commit < _commits).Select(w => w.Process)];

@@ -60,7 +60,7 @@ public class DeferredFunction
         for (int i = 0; i < arguments.Length; i++)
         {
             object arg = arguments[i];
-            if (arg is string s && variables.Named(s) is { } named) arg = named;
+            if (arg is string s && variables.Find(s) is { } named) arg = named;
             _arguments[i] = arg;
             if (arg is Variable v) _argReads[i] = new Ir.Values.OperandCache(variables.Design.Packages.ArithmeticFor(v.Name));
         }
