@@ -88,6 +88,8 @@ internal static class FsmRecode
     {
         if (net == q) return null;
         if (nets[net].ConstValue is { } value) return Code(value);
+        if (driver.TryGetValue(net, out var wire) && wire.Kind == CellKind.BUF)
+            return ConstantWhenNoStateMatches(wire.Inputs[0].NetId, q, nets, driver, outcome);
         if (!driver.TryGetValue(net, out var mux) || mux.Kind != CellKind.MUX) return null;
         string select = mux.Inputs.First(p => p.Name == "S").NetId;
         if (!outcome.TryGetValue(select, out bool taken)) return null;
@@ -96,7 +98,7 @@ internal static class FsmRecode
 
     // The tree of multiplexers under `net`: true when its leaves are constants (collected) or the register's own value.
     private static bool Leaves(string net, string q, Dictionary<string, Net> nets, Dictionary<string, Cell> driver,
-        HashSet<Cell> tree, List<string> states)
+        HashSet<Cell> tree, List<string> states, HashSet<Cell>? path = null)
     {
         if (net == q) return true;
         if (nets[net].ConstValue is { } value)
@@ -105,9 +107,15 @@ internal static class FsmRecode
             if (!IsDontCare(code) && !states.Contains(code)) states.Add(code);
             return true;
         }
-        if (!driver.TryGetValue(net, out var cell) || cell.Kind != CellKind.MUX) return false;
+        if (!driver.TryGetValue(net, out var cell) || cell.Kind is not (CellKind.MUX or CellKind.BUF)) return false;
+        // A loop back into the tree (a next value that keeps itself: a latch) is no multiplexer tree.
+        path ??= new HashSet<Cell>(ReferenceEqualityComparer.Instance);
+        if (path.Contains(cell)) return false;
         if (!tree.Add(cell)) return true;
-        return cell.Inputs.Where(p => p.Name != "S").All(p => Leaves(p.NetId, q, nets, driver, tree, states));
+        path.Add(cell);
+        bool all = cell.Inputs.Where(p => p.Name != "S").All(p => Leaves(p.NetId, q, nets, driver, tree, states, path));
+        path.Remove(cell);
+        return all;
     }
 
     private static string? Other(Cell comparison, string q) =>
@@ -128,8 +136,8 @@ internal static class FsmRecode
 
         public void Recode(Machine m, Dictionary<string, Net> nets, Dictionary<string, Cell> driver)
         {
-            _dropped.Add(m.Register);
-            foreach (var mux in m.Tree) _dropped.Add(mux);
+            // The old register and its tree stay: once the comparisons read the one-hot bits, nothing the estimate
+            // counts reaches them, unless a net of the tree is read elsewhere (a next-state signal), which keeps its value.
             var bits = m.States.ToDictionary(s => s, s => NewNet($"{nets[m.Q].Name}_onehot_{s}", NetOrigin.Internal));
             var memo = new Dictionary<(string, string), string>();
             foreach (var state in m.States)
@@ -156,6 +164,7 @@ internal static class FsmRecode
             if (nets[net].ConstValue is { } value) return Constant(Code(value) == state);
             if (memo.TryGetValue((net, state), out var known)) return known;
             var mux = driver[net];
+            if (mux.Kind == CellKind.BUF) return memo[(net, state)] = Next(mux.Inputs[0].NetId, state, m, bits, nets, driver, memo);
             string y = NewNet($"{nets[m.Q].Name}_next_{state}", NetOrigin.Internal);
             _cells.Add(new Cell(NewId(), CellKind.MUX,
                 [.. mux.Inputs.Select(p => p.Name == "S" ? p : p with { NetId = Next(p.NetId, state, m, bits, nets, driver, memo) })],

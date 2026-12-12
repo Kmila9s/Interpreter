@@ -394,6 +394,9 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         return true;
     }
 
+    private static bool OfStateType(IrSignal signal, IrSignal? selector) =>
+        selector is { EnumLiterals: { } literals } && (signal == selector || signal.EnumLiterals is { } own && own.SequenceEqual(literals, StringComparer.OrdinalIgnoreCase));
+
     private static bool NamesEveryLiteral(IrCase statement) =>
         statement.Selector is IrRef { Signal.EnumLiterals: { Count: > 0 } literals }
         && statement.Alternatives.SelectMany(a => a.Choices).All(c => c is IrChoiceValue)
@@ -423,7 +426,10 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     /// <c>cond1 ? v1 : cond2 ? v2 : … : otherwise</c> (otherwise: the else branch, or the value
     /// before the statement).
     /// </summary>
-    /// <remarks><paramref name="selector"/>: the object a <c>case</c> selects on, whose undefined default stays drawn (see <see cref="SynthesisContext.Mux"/>).</remarks>
+    /// <remarks>
+    /// <paramref name="selector"/>: the object a <c>case</c> selects on. The undefined default of an object of its enumerated
+    /// type (the state, or its next value in a two-process machine) stays drawn (see <see cref="SynthesisContext.Mux"/>).
+    /// </remarks>
     public void Merge(IReadOnlyList<Net> conditions, IReadOnlyList<Dictionary<DriveKey, Net>> branches, Dictionary<DriveKey, Net>? otherwise,
         IrSignal? selector = null)
     {
@@ -442,7 +448,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
             var before = Current(key);
             var chain = otherwise?.GetValueOrDefault(key) ?? before;
             for (int i = branches.Count - 1; i >= 0; i--)
-                chain = Ctx.Mux(conditions[i], branches[i].GetValueOrDefault(key) ?? before, chain, Group, keepUndefined: key.Signal == selector);
+                chain = Ctx.Mux(conditions[i], branches[i].GetValueOrDefault(key) ?? before, chain, Group, keepUndefined: OfStateType(key.Signal, selector));
             Running[key] = chain;
         }
     }
