@@ -33,6 +33,7 @@ internal static class SubprogramInliner
                     ?? throw new SynthesisUnsupported(caller.Line, $"call of \"{callee.Name}\"", $"formal \"{callee.Parameters[i].Signal.Name}\" takes its default value, which synthesis does not read yet"),
                     caller);
             }
+            frame.StartCall(callee, caller.Line);
             frame.Run(callee.Body);
             return frame.Result;
         }
@@ -58,6 +59,7 @@ internal static class SubprogramInliner
             var frame = new ProcedureFrame(ctx, group, inlining, callee, caller);
             frame.StartLocals(callee);
             for (int i = 0; i < callee.Parameters.Count; i++) frame.Bind(callee.Parameters[i], call.Arguments[i].Actual, call.SourceLine);
+            frame.StartCall(callee, call.SourceLine);
             frame.Run(callee.Body);
             frame.Return();
         }

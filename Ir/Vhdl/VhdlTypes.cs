@@ -27,7 +27,8 @@ internal static class VhdlTypes
         ElementWidth = v.ElementSize,
         Length = v.ElementSize > 0 ? v.ArrayLength : 0,
         StaticValue = kind is IrObjectKind.Constant or IrObjectKind.Generic ? v.Value?.ToString() : null,
-        InitialValue = kind == IrObjectKind.Variable && v.Value is string or long or int or bool ? v.Value.ToString() : null,
+        // A value computed at each call (`:= val`, IrSubprogram.Starts) is not a constant: its placeholder is not text.
+        InitialValue = kind == IrObjectKind.Variable && v.CallInitial is null && v.Value is string or long or int or bool ? v.Value.ToString() : null,
         IsImplicit = v is Models.ImplicitSignal,
     };
 

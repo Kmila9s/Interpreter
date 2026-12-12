@@ -41,6 +41,46 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
                 Running[DriveKey.Whole(local)] = Ctx.ObjectConstant(local, initial);
     }
 
+    /// <summary>
+    /// The locals of <paramref name="callee"/> shaped or valued at each call, once its formals are bound, as an activation
+    /// starts them (L2/L3, v3.2.7): a range (<c>r : bit_vector(width - 1 downto 0)</c>) gives the local a value of the
+    /// call's width, its declared value repeated; an initial value that reads objects (<c>temp := val</c>) is written.
+    /// </summary>
+    public void StartCall(IrSubprogram callee, int line)
+    {
+        foreach (var start in callee.Starts)
+        {
+            var local = start.Local;
+            switch (start)
+            {
+                case IrLocalRange range:
+                    Running[DriveKey.Whole(local)] = CallShaped(callee, range, line);
+                    break;
+                case IrLocalInitial initial:
+                    Write(new IrObjectTarget(local, local.Name, new IrRef(local, local.Name, local.Type, SynthWidth.Of(local))),
+                        Expressions(line).Of(initial.Value), line);
+                    break;
+            }
+        }
+    }
+
+    // The value a local with a per-call range starts with: its declared value (each element's 'left) at this call's width.
+    private Net CallShaped(IrSubprogram callee, IrLocalRange range, int line)
+    {
+        var expressions = Expressions(line);
+        var local = range.Local;
+        if (expressions.Fold(range.Left) is not long left || expressions.Fold(range.Right) is not long right)
+            throw new SynthesisUnsupported(line, $"call of \"{callee.Name}\"",
+                $"the range of its local \"{local.Name}\" ({range.Left} to/downto {range.Right}) depends on a value known only while running");
+        bool downto = range.Ascending is null ? range.Downto : expressions.Fold(range.Ascending) is long ascending ? ascending == 0 : range.Downto;
+        long count = Math.Max(0, downto ? left - right + 1 : right - left + 1);
+        int unit = Math.Max(1, local.ElementWidth);
+        int width = (int)Math.Max(1, count * unit);
+        // The declared value at its declared width: one element's bits, repeated (a bit_vector's '0', a std_logic_vector's 'U').
+        string element = local.InitialValue is { Length: > 0 } declared && declared.Length >= unit ? declared[..unit] : new string('0', unit);
+        return Ctx.Constant(string.Concat(Enumerable.Repeat(element, (int)Math.Max(1, count))), width);
+    }
+
     /// <summary>The objects whose own (previous) value was read before being written: a clocked variable that needs a register.</summary>
     public HashSet<DriveKey> ReadBeforeWrite { get; } = [];
 

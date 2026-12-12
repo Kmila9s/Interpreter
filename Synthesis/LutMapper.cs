@@ -141,8 +141,10 @@ internal sealed class LutMapper
                 _constant[id] = ConstantBits(code.ToString(CultureInfo.InvariantCulture), _width[id]);
             }
         }
+        var merged = MergeIdentical(netlist);
         foreach (var cell in netlist.Cells)
-            foreach (var o in cell.Outputs) _driver[N(o.NetId)] = cell;
+            if (!merged.Contains(cell))
+                foreach (var o in cell.Outputs) _driver[N(o.NetId)] = cell;
         // An internal net nothing drives (a selected assignment with no choice left: no `others`) has no value: a don't-care.
         foreach (var n in netlist.Nets)
             if (n.Origin == NetOrigin.Internal && N(n.Id) is int id && _driver[id] is null && _constant[id] is null)
@@ -241,7 +243,57 @@ internal sealed class LutMapper
     }
 
     // A pin may name a net the netlist does not list: it counts as a one-bit net with no driver.
-    private int N(string id) => _number.TryGetValue(id, out int n) ? n : Number(id, 1, id);
+    private int N(string id) => _number.TryGetValue(_same.GetValueOrDefault(id, id), out int n) ? n : Number(id, 1, id);
+
+    // A net whose driver repeats another cell (same kind, attributes and inputs) → that cell's output net.
+    private readonly Dictionary<string, string> _same = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// yosys's <c>opt_merge</c>: a combinational cell with the kind, attributes and inputs of one before it gives the same
+    /// value, so its outputs are that cell's (three calls of a function with the same argument are one circuit). Only
+    /// cells whose outputs are internal nets; registers, memories and black boxes keep their own. The cells merged away.
+    /// </summary>
+    private HashSet<Cell> MergeIdentical(Netlist netlist)
+    {
+        var internalNets = netlist.Nets.Where(n => n.Origin == NetOrigin.Internal).Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
+        var driver = new Dictionary<string, Cell>(StringComparer.Ordinal);
+        foreach (var cell in netlist.Cells)
+            if (cell.Outputs.Count > 0 && Mergeable(cell.Kind) && cell.Outputs.All(o => internalNets.Contains(o.NetId)))
+                foreach (var o in cell.Outputs) driver[o.NetId] = cell;
+        var merged = new HashSet<Cell>(ReferenceEqualityComparer.Instance);
+        var seen = new Dictionary<string, Cell>(StringComparer.Ordinal);
+        var done = new HashSet<Cell>(ReferenceEqualityComparer.Instance);   // keyed (or on the way: a loop keeps its nets)
+
+        // The net that stands for id once its driver's inputs are merged (inputs first: one pass, whatever the cell order).
+        string Canonical(string id)
+        {
+            if (_same.TryGetValue(id, out var to)) return to;
+            if (driver.TryGetValue(id, out var cell) && done.Add(cell))
+            {
+                string key = KeyOf(cell, cell.Inputs.Select(p => Canonical(p.NetId)));
+                if (seen.TryGetValue(key, out var first))
+                {
+                    for (int i = 0; i < cell.Outputs.Count; i++) _same[cell.Outputs[i].NetId] = first.Outputs[i].NetId;
+                    merged.Add(cell);
+                }
+                else seen[key] = cell;
+            }
+            return _same.GetValueOrDefault(id, id);
+        }
+
+        foreach (var cell in netlist.Cells)
+            foreach (var o in cell.Outputs) Canonical(o.NetId);
+        return merged;
+    }
+
+    private string KeyOf(Cell cell, IEnumerable<string> inputs) =>
+        $"{cell.Kind}|{(cell.Attrs is { } a ? string.Join(';', a.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value}")) : "")}|"
+        + string.Join(',', cell.Inputs.Zip(inputs, (p, id) => $"{p.Name}={id}"))
+        + "|" + string.Join(',', cell.Outputs.Select(o => W(_number[o.NetId])));
+
+    private static bool Mergeable(CellKind kind) =>
+        kind is not (CellKind.DFF or CellKind.RAM_READ or CellKind.RAM_WRITE or CellKind.BLACKBOX_PROCESS or CellKind.BLACKBOX_COMPONENT
+            or CellKind.EDGE_DETECT or CellKind.LAST_VALUE or CellKind.STABLE or CellKind.CONST);
 
     private int W(int net) => _width[net];
 
@@ -301,17 +353,23 @@ internal sealed class LutMapper
         || ShiftAmount(cell) is not null || DivisorShift(cell) is not null;
 
     /// <summary>
-    /// k when <paramref name="cell"/> divides by the constant 2^k and is wiring (L2, v3.2.7): when x is unsigned, or
-    /// its sign bit is a constant 0, <c>x / 2^k</c> is its bits from k up and <c>x mod 2^k</c> (or <c>rem</c>) its low
-    /// k bits, as yosys reduces them. Null otherwise: a divider of a signed value rounds toward zero and stays one.
+    /// k when <paramref name="cell"/> divides by the constant 2^k and is wiring (L2/L3, v3.2.7), as <c>ghdl synth</c>
+    /// hands it to yosys: <c>x mod 2^k</c> is always x's low k bits (VHDL's <c>mod</c> takes the divisor's sign, so in
+    /// two's complement it is the low bits whatever x's sign: GHDL emits an extract). <c>x / 2^k</c> is x's bits from k
+    /// up, and <c>x rem 2^k</c> its low k bits, when x is unsigned or its sign bit is a constant 0 — through wiring
+    /// (GHDL's <c>uext</c>) or above the carry out of a sum of zero-extended operands (yosys's <c>wreduce</c> gives an
+    /// <c>$add</c> max(a, b) + 1 bits). Otherwise GHDL emits a signed divider (<c>sdiv</c>, rounding toward zero) and yosys keeps it.
     /// </summary>
+    private static bool IsZero(Lit l) => l.Bit == Zero && !l.Inverted || l.Bit == One && l.Inverted;
+
     private int? DivisorShift(Cell cell)
     {
         if (cell.Kind is not (CellKind.DIV or CellKind.MOD)) return null;
         if (cell.Inputs.FirstOrDefault(p => p.Name == "A") is not { } a || cell.Inputs.FirstOrDefault(p => p.Name == "B") is not { } b) return null;
         if (ConstantValue(N(b.NetId)) is not { } d || d <= 0 || !d.IsPowerOfTwo) return null;
         int an = N(a.NetId);
-        if (cell.Attrs?.GetValueOrDefault("Signed") == "true" && Resolve(new Bit(an, W(an) - 1)) != Zero) return null;
+        bool floorMod = cell.Kind == CellKind.MOD && cell.Attrs?.GetValueOrDefault("Op") == "mod";
+        if (!floorMod && cell.Attrs?.GetValueOrDefault("Signed") == "true" && !IsZero(Literal(new Bit(an, W(an) - 1)))) return null;
         return (int)(d.GetBitLength() - 1);
     }
 
@@ -608,6 +666,14 @@ internal sealed class LutMapper
             _building.Remove(b);
             _lit[b] = bit;
             return bit;
+        }
+        // A signed divider by 2^k (not wiring) gives a value no wider than its dividend: the bits above copy its sign (wreduce).
+        if (_driver[b.Net] is { Kind: CellKind.DIV or CellKind.MOD } divider && b.Index > 0 && DividendWidth(divider) is int dw && b.Index >= dw)
+        {
+            if (!_building.Add(b)) return new Lit(b, false);
+            var sign = Literal(new Bit(b.Net, dw - 1));
+            _building.Remove(b);
+            return _lit[b] = sign;
         }
         if (_driver[b.Net] is not { } cell || !IsLogic(cell) || W(b.Net) > WideNet) return new Lit(b, false);
         if (!_building.Add(b)) return new Lit(b, false);   // a combinational loop is cut where it closes
@@ -1526,7 +1592,10 @@ internal sealed class LutMapper
                 return (int)Math.Max(products, 2 * products - 5);
             }
             case CellKind.DIV or CellKind.MOD:
-                if (ConstantValue(bn) is { } d && d > 0 && (d & (d - 1)) == 0) return 0;   // a power of two: wiring
+                if (ConstantValue(bn) is { } d && d > 0 && (d & (d - 1)) == 0)
+                    // A power of two: wiring (DivisorShift), or a signed divider rounding toward zero, which yosys reduces
+                    // to x plus its sign, shifted: one LUT beside an SB_CARRY per result bit read.
+                    return DivisorShift(cell) is not null ? 0 : Math.Min(SignificantSigned(an), need);
                 return n * m;
             default:   // POW
                 return n * m;
@@ -1553,6 +1622,31 @@ internal sealed class LutMapper
             if (r != Zero) count = i + 1;
         }
         return count;
+    }
+
+    // The signed width of the result of a signed divider by 2^k that is not wiring (its dividend's, k bits fewer for a
+    // quotient); null for any other cell.
+    // Once per cell: a chain of halvings (`temp := temp / 2` in a loop) reads each dividend's width again at every step.
+    private int? DividendWidth(Cell cell)
+    {
+        if (_dividendWidth.TryGetValue(cell, out var known)) return known;
+        _dividendWidth[cell] = null;   // a loop back through this cell sees no width
+        int? width = cell.Attrs?.GetValueOrDefault("Signed") == "true" && cell.Inputs.FirstOrDefault(p => p.Name == "A") is { } a
+            && cell.Inputs.FirstOrDefault(p => p.Name == "B") is { } d && ConstantValue(N(d.NetId)) is { } v && v > 0 && v.IsPowerOfTwo
+            && DivisorShift(cell) is null ? Math.Max(1, SignificantSigned(N(a.NetId)) - (cell.Kind == CellKind.DIV ? (int)(v.GetBitLength() - 1) : 0)) : null;
+        return _dividendWidth[cell] = width;
+    }
+
+    private readonly Dictionary<Cell, int?> _dividendWidth = new(ReferenceEqualityComparer.Instance);
+
+    // The bits of a two's complement value below the copies of its sign bit (wreduce's width of a signed operand).
+    private int SignificantSigned(int net)
+    {
+        int w = W(net);
+        var sign = Literal(new Bit(net, w - 1));
+        int top = w - 1;
+        while (top > 0 && Literal(new Bit(net, top - 1)) == sign) top--;
+        return top + 1;
     }
 
     private BigInteger? ConstantValue(int net)

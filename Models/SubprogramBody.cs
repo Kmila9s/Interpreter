@@ -256,6 +256,11 @@ public sealed class SubprogramBody
             SourceFile = Definition.SourceFile,
             Parameters = formals,
             Locals = locals,
+            // As an activation starts them: by local, a range before the initial value it shapes.
+            Starts = [.. LocalRanges.Select(r => (r.Local, Order: 0, Start: (Ir.IrLocalStart)new Ir.IrLocalRange(locals[r.Local],
+                        r.Left.RootIn(scope), r.Right.RootIn(scope), r.Downto, r.Ascending?.RootIn(scope))))
+                .Concat(LocalInitials.Select(i => (i.Local, Order: 1, Start: (Ir.IrLocalStart)new Ir.IrLocalInitial(locals[i.Local], i.Value.RootIn(scope)))))
+                .OrderBy(s => s.Local).ThenBy(s => s.Order).Select(s => s.Start)],
             LoopParameters = loops,
             Body = Statements,
             ReturnType = Definition.IsFunction ? Ir.Vhdl.VhdlTypes.KindOf(Definition.ReturnType) : Ir.IrTypeKind.Unknown,

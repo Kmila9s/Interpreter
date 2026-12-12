@@ -382,10 +382,21 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             return ctx.Constant(new string(bit[0], width), width);
         if (node.Elements.All(e => e.Choices is null && e.Value is IrConst) && string.Concat(node.Elements.Select(e => Bits((IrConst)e.Value))) is { Length: > 0 } joined)
             return ctx.Constant(joined, joined.Length);
+        // A table of integers (`(16384, 15137, -6270)`): each element folds to a number, its bits at the element's width.
+        if (node.Elements.Count > 0 && width % node.Elements.Count == 0 && node.Elements.All(e => e.Choices is null && e.Value.Type == IrTypeKind.Integer)
+            && node.Elements.Select(e => Fold(e.Value)).ToList() is var values && values.All(v => v is not null))
+        {
+            int element = width / node.Elements.Count;
+            string table = string.Concat(values.Select(v => TwosComplement(v!.Value, element)));
+            return ctx.Constant(table, width);
+        }
         var net = ctx.NewInternal(width, SourceLine);
         ctx.AddDiagnostic("Aggregate", $"aggregate at line {Line} with values read while running is drawn as an opaque {width}-bit net", SourceLine, DiagnosticSeverity.Info);
         return net;
     }
+
+    private static string TwosComplement(long value, int width) =>
+        new([.. Enumerable.Range(0, width).Select(i => ((value >> Math.Min(i, 63)) & 1) == 1 ? '1' : '0').Reverse()]);
 
     private static string? Bits(IrConst c) => c.Value is string s && s.All(ch => ch is '0' or '1' or 'U' or 'X' or 'Z' or '-' or 'L' or 'H' or 'W') ? s : null;
 

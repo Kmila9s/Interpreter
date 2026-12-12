@@ -64,7 +64,7 @@ public sealed class ReservedNames
     internal ReservedNames() { }
 
     /// <summary>
-    /// When <paramref name="token"/> is a keyword in a declaration's name position (followed by
+    /// When the current token of <paramref name="stream"/> is a keyword in a declaration's name position (followed by
     /// <c>:</c> or <c>,</c>), reads it as a name — with a notice when VHDL reserves the word —
     /// and returns true; the notice goes to <paramref name="log"/>.
     /// </summary>
