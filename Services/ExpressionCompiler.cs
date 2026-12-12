@@ -62,6 +62,7 @@ internal sealed class ExpressionCompiler
                 $"Kmila cannot yet read the operator word '{word}' as the name declared with it inside an expression " +
                 $"(G136; GHDL rejects the declaration too: «an identifier is expected instead of '{word}'»); give it another name",
                 SourceLine, 0, word);
+        CheckComplete();
         var profile = ParseProfile.Enabled ? System.Diagnostics.Stopwatch.StartNew() : null;
         var postfix = new ShuntingYard(WithUnarySigns([.. Syntetize()], Variables.Design)).Result.ToArray();
         profile?.Stop();
@@ -71,6 +72,47 @@ internal sealed class ExpressionCompiler
         foreach (var name in _undeclared)
             Variables.Diagnostics.AddConformance("BROKEN-NAME", name, $"no declaration for \"{name}\"", "reads 'U' for it", SourceLine, broken: true);
         return new IrExpr(postfix, _text, SourceLine, Variables.Design.Packages);
+    }
+
+    /// <summary>Operators that take two operands in every position (+, - and the reductions also stand alone, VHDL-2008).</summary>
+    private static readonly HashSet<string> BinaryOnly = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "*", "/", "**", "mod", "rem", "&", "=", "/=", "<", "<=", ">", ">=", "?=", "?/=", "?<", "?<=", "?>", "?>=",
+        "sll", "srl", "sla", "sra", "rol", "ror", "+", "-",
+    };
+
+    /// <summary>
+    /// An expression that cannot be complete (M5 from the UI, v3.2.7): an operator with no operand to its right
+    /// (<c>a and ;</c>, GHDL «primary expression expected») or a parenthesis never closed (<c>(a and b;</c>, GHDL
+    /// «missing ')'»). Thrown as a <see cref="ParserException"/>: the statement reader reports it as a broken statement
+    /// at its line, an error for <c>kmila check</c> too.
+    /// </summary>
+    private void CheckComplete()
+    {
+        static bool Literal(string t) => t.Length > 1 && (t[0] == '"' || t[0] == '\'' && t[^1] == '\'');
+        int depth = 0;
+        for (int i = 0; i < _data.Length; i++)
+        {
+            string token = _data[i];
+            if (Literal(token)) continue;
+            foreach (char c in token)
+            {
+                if (c == '(') depth++;
+                else if (c == ')' && --depth < 0)
+                    throw new ParserException($"')' without a '(' that it closes in \"{_text.Trim()}\": remove it or open the parenthesis it closes",
+                        SourceLine, 0, ")");
+            }
+            bool binary = BinaryOnly.Contains(token) || token.ToLowerInvariant() is "and" or "or" or "nand" or "nor" or "xor" or "xnor";
+            string? next = i + 1 < _data.Length ? _data[i + 1] : null;
+            if (binary && (next is null || next is ")" or ","))
+                throw new ParserException(
+                    $"primary expression expected after '{token}' in \"{_text.Trim()}\": the operator has no operand to its right; write it, or remove '{token}'",
+                    SourceLine, 0, token);
+        }
+        if (depth > 0)
+            throw new ParserException(
+                $"missing ')' in \"{_text.Trim()}\": {depth} parenthes{(depth == 1 ? "is is" : "es are")} opened and never closed; close {(depth == 1 ? "it" : "them")} before the end of the expression",
+                SourceLine, 0, "(");
     }
 
     /// <summary>
