@@ -230,7 +230,34 @@ public sealed record Netlist(
     IReadOnlyList<Net> Nets,
     IReadOnlyList<Cell> Cells,
     IReadOnlyList<Diagnostic> Diagnostics
-);
+)
+{
+    /// <summary>
+    /// The cell that drives each net, by net id: the last of <see cref="Cells"/> (in order) with it as an output, among
+    /// the cells <paramref name="include"/> accepts (all when null).
+    /// </summary>
+    public Dictionary<string, Cell> DriverByNet(Func<Cell, bool>? include = null)
+    {
+        var driver = new Dictionary<string, Cell>(StringComparer.Ordinal);
+        foreach (var cell in Cells)
+            if (include is null || include(cell))
+                foreach (var o in cell.Outputs) driver[o.NetId] = cell;
+        return driver;
+    }
+
+    /// <summary>The cells that read each net, by net id, in the order of <see cref="Cells"/> (a cell once per input pin on it).</summary>
+    public Dictionary<string, List<Cell>> ReadersByNet()
+    {
+        var readers = new Dictionary<string, List<Cell>>(StringComparer.Ordinal);
+        foreach (var cell in Cells)
+            foreach (var i in cell.Inputs)
+            {
+                if (!readers.TryGetValue(i.NetId, out var list)) readers[i.NetId] = list = [];
+                list.Add(cell);
+            }
+        return readers;
+    }
+}
 
 /// <summary>
 /// Severity of a synthesis-time <see cref="Diagnostic"/>. Info surfaces

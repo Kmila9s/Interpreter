@@ -216,11 +216,10 @@ internal sealed class SynthesisContext
     public Net Integer(long value, int width)
     {
         width = Math.Max(1, width);
-        var bits = new char[width];
-        for (int i = 0; i < width; i++) bits[width - 1 - i] = i < 64 && ((value >> i) & 1) != 0 ? '1' : value < 0 && i >= 64 ? '1' : '0';
-        if (value >= 0) return Constant(new string(bits), width);
+        string bits = Interpreter.Models.LogicVector.FromInteger(value, width);
+        if (value >= 0) return Constant(bits, width);
         // Its own net: the same bits of a non-negative value widen with 0s.
-        var net = ConstantNamed($"const_{new string(bits)}_signed", new string(bits), width, null);
+        var net = ConstantNamed($"const_{bits}_signed", bits, width, null);
         _signed.Add(net);
         return net;
     }

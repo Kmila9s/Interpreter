@@ -259,10 +259,7 @@ internal sealed class LutMapper
     private HashSet<Cell> MergeIdentical(Netlist netlist)
     {
         var internalNets = netlist.Nets.Where(n => n.Origin == NetOrigin.Internal).Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
-        var driver = new Dictionary<string, Cell>(StringComparer.Ordinal);
-        foreach (var cell in netlist.Cells)
-            if (cell.Outputs.Count > 0 && Mergeable(cell.Kind) && cell.Outputs.All(o => internalNets.Contains(o.NetId)))
-                foreach (var o in cell.Outputs) driver[o.NetId] = cell;
+        var driver = netlist.DriverByNet(cell => cell.Outputs.Count > 0 && Mergeable(cell.Kind) && cell.Outputs.All(o => internalNets.Contains(o.NetId)));
         var merged = new HashSet<Cell>(ReferenceEqualityComparer.Instance);
         var seen = new Dictionary<string, Cell>(StringComparer.Ordinal);
         var done = new HashSet<Cell>(ReferenceEqualityComparer.Instance);   // keyed (or on the way: a loop keeps its nets)
@@ -575,13 +572,7 @@ internal sealed class LutMapper
     private void FindBlockRams(Netlist netlist)
     {
         if (_fabric.BramBits <= 0) return;
-        var readers = new Dictionary<string, List<Cell>>(StringComparer.Ordinal);
-        foreach (var c in netlist.Cells)
-            foreach (var p in c.Inputs)
-            {
-                if (!readers.TryGetValue(p.NetId, out var list)) readers[p.NetId] = list = [];
-                list.Add(c);
-            }
+        var readers = netlist.ReadersByNet();
         foreach (var dff in netlist.Cells.Where(c => c.Kind == CellKind.DFF && c.Attrs?.GetValueOrDefault("Memory") == "true"))
         {
             if (dff.Attrs!.GetValueOrDefault("Source") is not { } source || dff.Outputs.Count == 0) continue;

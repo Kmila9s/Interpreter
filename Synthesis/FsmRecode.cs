@@ -27,17 +27,8 @@ internal static class FsmRecode
     public static Netlist OneHot(Netlist netlist)
     {
         var nets = netlist.Nets.ToDictionary(n => n.Id, StringComparer.Ordinal);
-        var driver = new Dictionary<string, Cell>(StringComparer.Ordinal);
-        var readers = new Dictionary<string, List<Cell>>(StringComparer.Ordinal);
-        foreach (var cell in netlist.Cells)
-        {
-            foreach (var o in cell.Outputs) driver[o.NetId] = cell;
-            foreach (var i in cell.Inputs)
-            {
-                if (!readers.TryGetValue(i.NetId, out var list)) readers[i.NetId] = list = [];
-                list.Add(cell);
-            }
-        }
+        var driver = netlist.DriverByNet();
+        var readers = netlist.ReadersByNet();
         var ports = netlist.Ports.Select(p => p.NetId).ToHashSet(StringComparer.Ordinal);
 
         var machines = new List<Machine>();

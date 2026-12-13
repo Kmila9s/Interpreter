@@ -313,7 +313,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         if ((inner & (inner - 1)) != 0) return null;
         int innerBits = System.Numerics.BitOperations.Log2((uint)inner), outerBits = Math.Max(1, (int)Math.Ceiling(Math.Log2(signal.Length)));
         var high = expressions.Fold(outer.Index) is long k
-            ? Ctx.Constant(Convert.ToString(k, 2).PadLeft(outerBits, '0')[^outerBits..], outerBits)
+            ? Ctx.Constant(Interpreter.Models.LogicVector.FromInteger(k, outerBits), outerBits)
             : Low(expressions.Of(outer.Index), outerBits);
         if (innerBits == 0) return (high, signal.Length);
         var sel = Ctx.NewInternal(outerBits + innerBits, Group);

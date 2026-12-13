@@ -392,16 +392,13 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             && node.Elements.Select(e => Fold(e.Value)).ToList() is var values && values.All(v => v is not null))
         {
             int element = width / node.Elements.Count;
-            string table = string.Concat(values.Select(v => TwosComplement(v!.Value, element)));
+            string table = string.Concat(values.Select(v => Interpreter.Models.LogicVector.FromInteger(v!.Value, element)));
             return ctx.Constant(table, width);
         }
         var net = ctx.NewInternal(width, SourceLine);
         ctx.AddDiagnostic("Aggregate", $"aggregate at line {Line} with values read while running is drawn as an opaque {width}-bit net", SourceLine, DiagnosticSeverity.Info);
         return net;
     }
-
-    private static string TwosComplement(long value, int width) =>
-        new([.. Enumerable.Range(0, width).Select(i => ((value >> Math.Min(i, 63)) & 1) == 1 ? '1' : '0').Reverse()]);
 
     private static string? Bits(IrConst c) => c.Value is string s && s.All(ch => ch is '0' or '1' or 'U' or 'X' or 'Z' or '-' or 'L' or 'H' or 'W') ? s : null;
 
