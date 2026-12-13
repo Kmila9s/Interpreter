@@ -1,6 +1,5 @@
 using Interpreter.Ir;
 using Interpreter.Models;
-using Interpreter.Repositories;
 
 namespace Interpreter.Services.Execution;
 
