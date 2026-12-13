@@ -71,7 +71,7 @@ internal sealed class SignalStore
             if (part is not null) part.Target.DriveExternal(ctx, scheduler, packed);
             else scheduler.DriveExternal(Cell(signal), Services.Operator.BoxObject(packed, null));
         }
-        else if (part is not null) part.Target.Assign(ctx, null, packed, 0, immediate: true);
+        else if (part is not null) part.Target.Assign(ctx, packed, 0);
         else ctx.Write(Cell(signal), Services.Operator.BoxObject(packed, null));
     }
 }

@@ -111,7 +111,11 @@ public sealed class Activation
         foreach (var loop in body.Loops) _cells[at++] = new Variable(loop.Name, "0", loop.Type);
         _values = new Ir.StoreCell?[_cells.Length];
         for (int i = 0; i < _cells.Length; i++)
+        {
+            // A local whose range each call gives gets its cell in Enter, at this call's width (past the formals, ShapedPerCall marks only those).
+            if (i >= body.Formals.Count && body.ShapedPerCall[i]) continue;
             if (actualObjects is null || i >= actualObjects.Length || !actualObjects[i]) _values[i] = Own(_cells[i]);
+        }
         _copyOut = copyOut;
         _refreshed = refreshed;
     }
@@ -192,7 +196,7 @@ public sealed class Activation
     {
         Unbind(ctx);
         foreach (var (formal, target) in _copyOut)
-            target.Assign(ctx, null, _values[formal]!.Packed, line, immediate: true);
+            target.Assign(ctx, _values[formal]!.Packed, line);
     }
 
     /// <summary>

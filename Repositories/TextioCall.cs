@@ -167,7 +167,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
             TextioFiles.Open(ctx, _file!, _fileName ?? ctx.Read(_fileNameObject!)?.ToString()?.Trim('"') ?? string.Empty, _mode, _sourceLine);
             // OPEN_OK: a failure to open is a run-time error with its reason (TextioFiles), never a silent status.
             int ok = _status?.Base.EnumLiterals?.ToList().FindIndex(l => l.Equals("open_ok", StringComparison.OrdinalIgnoreCase)) ?? -1;
-            _status?.Assign(ctx, null, ok >= 0 ? IrValue.Integer(ok) : IrValue.Text("open_ok"), _sourceLine, immediate: true);
+            _status?.Assign(ctx, ok >= 0 ? IrValue.Integer(ok) : IrValue.Text("open_ok"), _sourceLine);
             return null;
         }
         var text = TextOf(ctx, _line);
@@ -183,7 +183,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
             object value = _procedure == "read" ? TextioFiles.Read(ref rest, shape, _sourceLine)
                 : TextioFiles.ReadRadix(ref rest, shape, _procedure == "hread" ? 4 : 3, _sourceLine);
             text.Clear().Append(rest);
-            _target.Assign(ctx, null, IrValues.Of(value, shape), _sourceLine, immediate: true);
+            _target.Assign(ctx, IrValues.Of(value, shape), _sourceLine);
             return null;
         }
         if (_procedure == "writeline")

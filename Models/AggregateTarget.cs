@@ -107,16 +107,13 @@ public sealed class AggregateTarget : Ir.IrTarget
         return (widths, total);
     }
 
-    /// <summary>
-    /// Writes <paramref name="value"/> over the elements, left to right, with the
-    /// same immediate/scheduled semantics as <see cref="AssignmentTarget.Assign"/>.
-    /// </summary>
-    public override void Assign(Ir.Values.EvalContext ctx, SignalScheduler? scheduler, Ir.IrValue value, int sourceLine, bool immediate)
+    /// <summary>Writes <paramref name="value"/> now over the elements, left to right (see <see cref="AssignmentTarget.Assign"/>).</summary>
+    public override void Assign(Ir.Values.EvalContext ctx, Ir.IrValue value, int sourceLine)
     {
         var (widths, total) = Widths(ctx);
         string bits = Bits(value, total);
         for (int i = 0, at = 0; i < widths.Length; at += widths[i], i++)
-            Elements[i].Assign(ctx, scheduler, Ir.IrValue.Text(bits.Substring(at, widths[i])), sourceLine, immediate);
+            Elements[i].Assign(ctx, Ir.IrValue.Text(bits.Substring(at, widths[i])), sourceLine);
     }
 
     /// <summary>Schedules the waveform <paramref name="elements"/> over the elements, left to right.</summary>

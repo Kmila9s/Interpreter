@@ -116,14 +116,11 @@ public static class FieldCodec
     /// (type, width, enum literals, vector shape) — the template of field views
     /// and stimulus inputs; its value is the field's default.
     /// </summary>
-    public static Variable Template(FieldSlot field, string name) => Template(field, name, numericIsBit: false);
-
-    /// <summary>
-    /// <see cref="Template(FieldSlot, string)"/> in a load: <paramref name="numericIsBit"/> is its
-    /// <see cref="Services.PackageRegistry.NumericIsBit"/> (a <c>signed</c> field of numeric_bit starts at '0').
-    /// The two-argument form reads numeric_std's (the field outside any load, as before v3.2.7 C3c2).
-    /// </summary>
-    public static Variable Template(FieldSlot field, string name, bool numericIsBit)
+    /// <param name="numericIsBit">
+    /// The load's <see cref="Services.PackageRegistry.NumericIsBit"/> (a <c>signed</c> field of numeric_bit starts at '0');
+    /// false, numeric_std's, for the field outside any load (as before v3.2.7 C3c2).
+    /// </param>
+    public static Variable Template(FieldSlot field, string name, bool numericIsBit = false)
     {
         var v = field.Kind switch
         {

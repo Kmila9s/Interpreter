@@ -11,6 +11,12 @@ public enum DelayMechanism { Inertial, Transport }
 public readonly record struct WaveformElement(IrValue Value, long AfterFs);
 
 /// <summary>
+/// One element of a waveform as a target writes it (<see cref="SignalScheduler.ScheduleWaveform"/>): the value encoded for the
+/// signal or part written, not yet packed as a driving value, and its delay in femtoseconds.
+/// </summary>
+public readonly record struct AssignedElement(object? Value, long AfterFs);
+
+/// <summary>
 /// The signal update machinery of the delta-cycle engine, with VHDL's driver
 /// model (IEEE 1076 §14.7): every process — and every concurrent statement,
 /// which is a process — that assigns a signal owns a <em>driver</em> of it. A
@@ -140,16 +146,7 @@ public class SignalScheduler
     /// <param name="sourceLine">1-based source line of the statement (0 = unknown).</param>
     /// <param name="span">The part written (start and width in the value string), or null for the whole signal.</param>
     public void Schedule(Variable target, object newValue, int sourceLine = 0, (int Start, int Width)? span = null) =>
-        ScheduleWaveform(target, [new WaveformElement(PackAssigned(target, newValue), 0)], sourceLine, span, wholeDriver: false, DelayMechanism.Inertial, -1);
-
-    /// <summary>
-    /// <paramref name="value"/>, as written to <paramref name="target"/> (the whole signal, or a part's characters),
-    /// packed as a driving value of its type: what <see cref="ScheduleWaveform"/> takes.
-    /// </summary>
-    internal IrValue PackAssigned(Variable target, object? value)
-    {
-        lock (_lock) return SignalOf(target).PackAssigned(value);
-    }
+        ScheduleWaveform(target, [new AssignedElement(newValue, 0)], sourceLine, span, wholeDriver: false, DelayMechanism.Inertial, -1);
 
     /// <summary>
     /// Schedules a waveform (<c>v1 after t1, v2 after t2, …</c>) on the
@@ -160,8 +157,8 @@ public class SignalScheduler
     /// (<paramref name="rejectFs"/>, or the first delay when negative) are
     /// deleted too unless they lead, with the new value, up to it.
     /// </summary>
-    /// <param name="elements">The driving values (<see cref="PackAssigned"/>) and their delays.</param>
-    public void ScheduleWaveform(Variable target, IReadOnlyList<WaveformElement> elements, int sourceLine,
+    /// <param name="elements">The values as written (the whole signal's, or a part's characters), packed here as driving values of its type, and their delays.</param>
+    public void ScheduleWaveform(Variable target, IReadOnlyList<AssignedElement> elements, int sourceLine,
         (int Start, int Width)? span, bool wholeDriver, DelayMechanism mechanism, long rejectFs)
     {
         if (elements.Count == 0) return;
@@ -177,7 +174,7 @@ public class SignalScheduler
                     Now = e.AfterFs <= 0,
                     AtFs = e.AfterFs <= 0 ? _nowFs : _nowFs + (ulong)e.AfterFs,
                     Span = span,
-                    Value = e.Value,
+                    Value = signal.PackAssigned(e.Value),
                     Line = CallSiteLine ?? sourceLine,
                     Seq = ++_seq,
                 };

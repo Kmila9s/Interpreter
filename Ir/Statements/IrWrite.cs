@@ -51,7 +51,7 @@ internal sealed class IrWrite
         var value = _value.EvaluateArgument(ctx, out _, _name);
         if (scheduler is null || _variable)
         {
-            _target.Assign(ctx, scheduler, value, _line, immediate: true);
+            _target.Assign(ctx, value, _line);
             return;
         }
         _target.Schedule(ctx, scheduler, Waveform(ctx, value), _line, _waveform?.Mechanism ?? DelayMechanism.Inertial,

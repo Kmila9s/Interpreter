@@ -55,24 +55,18 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
         ValuePath.Parse(lhs, scope) is { } path ? new AssignmentTarget(path) : null;
 
     /// <summary>
-    /// Writes <paramref name="value"/>: immediately for variables
-    /// (<paramref name="immediate"/>), otherwise as a zero-delay scheduled
-    /// update. A partial write whose selectors do not resolve is dropped.
+    /// Writes <paramref name="assigned"/> now. A partial write whose selectors do not resolve is dropped.
     /// </summary>
-    public override void Assign(EvalContext ctx, SignalScheduler? scheduler, Ir.IrValue assigned, int sourceLine, bool immediate)
+    public override void Assign(EvalContext ctx, Ir.IrValue assigned, int sourceLine)
     {
-        if (immediate || scheduler is null)
+        object value = Operator.BoxObject(assigned, null);
+        (int Start, int Width)? span;
+        try
         {
-            object value = Operator.BoxObject(assigned, null);
-            (int Start, int Width)? span;
-            try
-            {
-                if (!TryEncode(ctx, ref value, out span)) return;
-            }
-            catch (SimulationRuntimeException e) { throw e.At(sourceLine); }
-            Write(ctx, value, span);
+            if (!TryEncode(ctx, ref value, out span)) return;
         }
-        else Schedule(ctx, scheduler, [new WaveformElement(assigned, 0)], sourceLine, DelayMechanism.Inertial, -1);
+        catch (SimulationRuntimeException e) { throw e.At(sourceLine); }
+        Write(ctx, value, span);
     }
 
     /// <summary>
@@ -94,14 +88,14 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
         }
         var signal = ctx.ObjectOf(Base);
         (int Start, int Width)? span = null;
-        var encoded = new WaveformElement[elements.Count];
+        var encoded = new AssignedElement[elements.Count];
         try
         {
             for (int i = 0; i < elements.Count; i++)
             {
                 object value = Operator.BoxObject(elements[i].Value, null);
                 if (!TryEncode(ctx, ref value, out span)) return;
-                encoded[i] = elements[i] with { Value = scheduler.PackAssigned(signal, value) };
+                encoded[i] = new AssignedElement(value, elements[i].AfterFs);
             }
         }
         catch (SimulationRuntimeException e) { throw e.At(sourceLine); }

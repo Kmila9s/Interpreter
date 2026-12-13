@@ -177,6 +177,13 @@ public sealed class IrExpr
     internal IrValue EvaluateArgument(Values.EvalContext ctx, out Values.OperandForm form, string? target = null)
     {
         if (!ReadsAsObject) return Packed(ctx, target, out form);
+        // A lone value object (q <= d;): its packed value and form from this position's read cache, by the same
+        // rule (VhdlTypes.KindOf) as a packed operand, without a new form per execution.
+        if (Infix is null && Postfix[0] is Variable lone)
+        {
+            (var value, form) = ((_operands ??= new Values.OperandCache?[Postfix.Length])[0] ??= new Values.OperandCache(_arith![0])).Read(ctx, lone);
+            return value;
+        }
         var result = EvaluateResult(ctx, target);
         form = Values.OperandForm.Of(ctx, result);
         return IrValues.Of(ctx.Read(result), form.Kind, result.EnumLiterals);
@@ -253,7 +260,6 @@ public sealed class IrExpr
                     ctx.Top = sp;
                     var result = item switch
                     {
-                        Models.DeferredAttribute da => da.Evaluate(ctx),
                         Models.IDeferredOperand deferred => deferred.Evaluate(ctx),
                         _ => throw new InvalidOperationException(
                             $"internal: the expression \"{Text}\" (line {SourceLine}) holds an item the evaluator does not read ({item?.GetType().Name ?? "null"})"),
@@ -287,11 +293,6 @@ public sealed class IrExpr
     private Variable LoneOperand(Values.EvalContext ctx) => Postfix[0] switch
     {
         Variable v => v,
-        Models.DeferredFunction f => f.Evaluate(ctx),
-        Models.DeferredAttribute a => a.Evaluate(ctx),
-        Models.DeferredUserFunction u => u.Evaluate(ctx),
-        Models.DeferredIndex i => i.Evaluate(ctx),
-        Models.DynamicIndex d => d.Evaluate(ctx),
         Models.IDeferredOperand o => o.Evaluate(ctx),
         IrExpr nested => nested.EvaluateResult(ctx),
         Operator => throw StackEmpty(),

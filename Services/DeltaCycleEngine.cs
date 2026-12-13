@@ -264,7 +264,9 @@ public class DeltaCycleEngine : IDisposable
     {
         var keys = process.ConditionKeys;
         if (keys.Parts.Length == 0) return true;
-        bool whole = keys.Whole.Any(changedSignals.Contains);
+        bool whole = false;
+        foreach (var signal in keys.Whole)
+            if (changedSignals.Contains(signal)) { whole = true; break; }
         // The parts are read even when a whole signal changed, so their values stay current.
         return process.Executor.PartsChanged(keys.Parts, process.PartValues) | whole;
     }
