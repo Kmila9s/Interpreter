@@ -1,6 +1,5 @@
 using Interpreter.Interfaces;
 using Interpreter.Ir.Expressions;
-using Interpreter.Ir.Vhdl;
 using Interpreter.Models;
 using Interpreter.Repositories;
 using Interpreter.Services;
@@ -54,7 +53,7 @@ public sealed class IrAssign : IrStatement
         Assignment = assignment;
         _branches = assignment switch
         {
-            Operation op => [new Branch(op, null, null, true)],
+            Operation op => [new Branch(IrWrite.From(op), null, null, true, op.ReadItems)],
             ConditionalAssignment c => [.. c.Branches.Select(b => Prepare(() => c.Prepared(b), b.Condition, b.IsDefault))],
             SelectedAssignment s => [.. s.CompiledChoices().Select(ch => Prepare(() => s.Prepared(ch), null, ch.IsOthers))],
             _ => throw new InvalidOperationException($"internal: assignment {assignment.GetType().Name} has no IR execution"),
@@ -64,16 +63,23 @@ public sealed class IrAssign : IrStatement
     /// <summary>The parsed assignment (its data and description).</summary>
     internal IAssignment Assignment { get; }
 
-    /// <summary>One branch: its assignment (or why it does not compile, raised when it runs), its condition, and whether it is the default.</summary>
-    private sealed record Branch(Operation? Op, System.Runtime.ExceptionServices.ExceptionDispatchInfo? Failure, IrExpr? Condition, bool IsDefault);
+    /// <summary>
+    /// One branch: what it writes (or why it does not compile, raised when it runs), its condition, whether it is the
+    /// default, and what it reads (for the read set).
+    /// </summary>
+    private sealed record Branch(IrWrite? Write, System.Runtime.ExceptionServices.ExceptionDispatchInfo? Failure, IrExpr? Condition, bool IsDefault, IEnumerable<object> Reads);
 
     private readonly Branch[] _branches;
 
     // A branch whose assignment does not compile keeps the failure: the run stops with it when the branch runs, as before.
     private static Branch Prepare(Func<Operation> prepared, IrExpr? condition, bool isDefault)
     {
-        try { return new Branch(prepared(), null, condition, isDefault); }
-        catch (Exception e) { return new Branch(null, System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e), condition, isDefault); }
+        try
+        {
+            var op = prepared();
+            return new Branch(IrWrite.From(op), null, condition, isDefault, op.ReadItems);
+        }
+        catch (Exception e) { return new Branch(null, System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e), condition, isDefault, []); }
     }
 
     /// <summary>Plain, conditional or selected.</summary>
@@ -94,28 +100,21 @@ public sealed class IrAssign : IrStatement
     };
 
     /// <summary>What is written.</summary>
-    public IrAssignTarget Target
-    {
-        get
-        {
-            var scope = BoundScope;
-            var (destination, aggregate, text) = Assignment switch
-            {
-                Operation op => (op.Target, op.AggregateTarget, op.RawData),
-                ConditionalAssignment c => (c.Destination, c.AggregateDestination, c.TargetName),
-                SelectedAssignment s => (s.Destination, s.AggregateDestination, s.TargetName),
-                _ => throw new InvalidOperationException($"internal: assignment {Assignment.GetType().Name} has no IR target"),
-            };
-            if (destination is not null) return ObjectTarget(destination, scope);
-            if (aggregate is not null) return new IrAggregateTarget([.. aggregate.Elements.Select(e => ObjectTarget(e, scope))]);
-            // A target the parser could not resolve here (an object declared in a generate's own region):
-            // described by its text; readers that need the object say so.
-            return new IrObjectTarget(null, TargetText, new IrOpaque(TargetText, $"the target of \"{text}\" (line {SourceLine}) is not resolved to a declared object"));
-        }
-    }
+    public IrAssignTarget Target =>
+        // A target the parser could not resolve here (an object declared in a generate's own region):
+        // described by its text; readers that need the object say so.
+        Destination?.Describe(BoundScope)
+        ?? new IrObjectTarget(null, TargetText, new IrOpaque(TargetText,
+            $"the target of \"{(Assignment is Operation op ? op.RawData : TargetText)}\" (line {SourceLine}) is not resolved to a declared object"));
 
-    private static IrObjectTarget ObjectTarget(AssignmentTarget target, IrScope scope) =>
-        new(scope.Resolve(target.Base), target.Base.Name, VhdlExpressionTree.PathOf(target.Path, scope));
+    /// <summary>The resolved target every branch writes; null when the parser could not resolve it.</summary>
+    internal IrTarget? Destination => Assignment switch
+    {
+        Operation op => op.Destination,
+        ConditionalAssignment c => c.Destination,
+        SelectedAssignment s => s.Destination,
+        _ => throw new InvalidOperationException($"internal: assignment {Assignment.GetType().Name} has no IR target"),
+    };
 
     /// <summary>The target as written (<c>y</c>, <c>q(3)</c>, <c>(a, b)</c>).</summary>
     public string TargetText => Assignment switch
@@ -187,7 +186,7 @@ public sealed class IrAssign : IrStatement
 
     internal override Flow Execute(Executor x)
     {
-        Run(x.Scheduler);
+        Run(x.Context, x.Scheduler);
         return Flow.Next;
     }
 
@@ -197,11 +196,11 @@ public sealed class IrAssign : IrStatement
     /// <paramref name="scheduler"/>'s drivers, with its waveform and delay mechanism; a variable, or
     /// anything without a scheduler (a function body), at once.
     /// </summary>
-    public void Run(SignalScheduler? scheduler)
+    public void Run(Values.EvalContext ctx, SignalScheduler? scheduler)
     {
-        if (Choose() is not { } branch) return;
+        if (Choose(ctx) is not { } branch) return;
         branch.Failure?.Throw();
-        Write(branch.Op!, scheduler);
+        branch.Write!.Run(ctx, scheduler);
     }
 
     /// <summary>
@@ -217,13 +216,13 @@ public sealed class IrAssign : IrStatement
             foreach (var branch in _branches)
             {
                 if (branch.Condition is { } condition) items.Add(condition);
-                if (branch.Op is { } op) items.AddRange(op.ReadItems);
+                items.AddRange(branch.Reads);
             }
             // A branch target is the statement's own (one target for every branch).
             items.AddRange(IrReads.TargetIndexes(Assignment switch
             {
-                ConditionalAssignment c => c.Destination,
-                SelectedAssignment s => s.Destination,
+                ConditionalAssignment c => c.Destination as AssignmentTarget,
+                SelectedAssignment s => s.Destination as AssignmentTarget,
                 _ => null,
             }));
             return items;
@@ -231,7 +230,7 @@ public sealed class IrAssign : IrStatement
     }
 
     // The branch that runs now, or null when none applies.
-    private Branch? Choose()
+    private Branch? Choose(Values.EvalContext ctx)
     {
         switch (Assignment)
         {
@@ -240,47 +239,19 @@ public sealed class IrAssign : IrStatement
             case ConditionalAssignment c:
                 if (!c.TargetDeclared) return null;
                 foreach (var branch in _branches)
-                    if (branch.IsDefault || branch.Condition is { } condition && condition.Holds())
+                    if (branch.IsDefault || branch.Condition is { } condition && condition.Holds(ctx))
                         return branch;
                 return null;
             case SelectedAssignment s:
                 if (!s.TargetDeclared || string.IsNullOrEmpty(s.SelectorExpression) || _branches.Length == 0) return null;
                 var selector = s.CompiledSelector
                     ?? throw new SimulationRuntimeException($"the selector \"{s.SelectorExpression}\" of the selected assignment to \"{s.TargetName}\" did not compile", SourceLine);
-                object? result = selector.Evaluate();
-                string value = result is Parser.Models.Variable v ? v.Value?.ToString() ?? "" : result?.ToString() ?? "";
+                string value = selector.EvaluateArgument(ctx, out _).ToString();   // packed (C4b); the same text as the boxed value
                 // Numeric selectors compare by value ("0001" matches 1), else by text (CompiledChoice.Select).
-                int picked = CompiledChoice.Select(s.CompiledChoices(), c => c.IsOthers, c => c.Compiled, value, matching: false, numeric: true);
+                int picked = CompiledChoice.Select(ctx, s.CompiledChoices(), c => c.IsOthers, c => c.Compiled, value, matching: false, numeric: true);
                 return picked >= 0 ? _branches[picked] : null;
             default:
                 return null;
         }
-    }
-
-    /// <summary>
-    /// Evaluates <paramref name="op"/>'s value and writes it — the one write path of an assignment:
-    /// whole or part target, waveform with its delay mechanism through <paramref name="scheduler"/>'s
-    /// drivers, or immediate variable (<c>:=</c>) semantics; without a scheduler, immediate.
-    /// </summary>
-    private static void Write(Operation op, SignalScheduler? scheduler)
-    {
-        if (scheduler is null) { op.Execute(); return; }
-        op.EnsureWritable();
-        object computedValue = op.Evaluate();
-        if (op.IsVariableAssignment)
-        {
-            if (op.AggregateTarget is { } va) va.Assign(scheduler, computedValue, op.SourceLine, immediate: true);
-            else if (op.Target is { } vt) vt.Assign(scheduler, computedValue, op.SourceLine, immediate: true);
-            else throw new InvalidOperationException($"internal: variable assignment without a target at Line {op.SourceLine}");
-            return;
-        }
-        var waveform = op.WaveformValues(computedValue);
-        var mechanism = op.Waveform?.Mechanism ?? DelayMechanism.Inertial;
-        if (op.AggregateTarget is { } aggregate)
-            aggregate.Schedule(scheduler, waveform, op.SourceLine, mechanism, op.RejectFs);
-        else if (op.Target is { } target)
-            target.Schedule(scheduler, waveform, op.SourceLine, mechanism, op.RejectFs);
-        else
-            throw new InvalidOperationException($"signal assignment without a target at Line {op.SourceLine}");
     }
 }

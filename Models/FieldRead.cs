@@ -13,5 +13,5 @@ public sealed class FieldRead(ValuePath path) : IDeferredOperand
     public ValuePath Path { get; } = path;
 
     /// <inheritdoc/>
-    public Variable Evaluate() => Path.Read();
+    public Variable Evaluate(Ir.Values.EvalContext ctx) => Path.Read(ctx);
 }

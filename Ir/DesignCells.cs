@@ -39,7 +39,10 @@ internal sealed class DesignCells
             ? _cells[signal.Index]
             : throw new InvalidOperationException($"\"{signal.Name}\" ({signal.Kind}) is not an object of this design: its value is held by the design that declared it");
 
-    /// <summary>The signal whose value <paramref name="cell"/> holds (a subprogram slot: its actual's), or null.</summary>
+    /// <summary>
+    /// The signal of <paramref name="cell"/>, an object of the design (a subprogram's signal formal is first followed to
+    /// its actual by the run, <see cref="Values.EvalContext.ObjectOf"/>), or null.
+    /// </summary>
     public IrSignal? SignalOf(Variable cell)
     {
         if (_byCell is null)
@@ -48,6 +51,6 @@ internal sealed class DesignCells
             for (int i = 0; i < _cells.Length; i++) byCell.TryAdd(_cells[i], _signals[i]);
             _byCell = byCell;
         }
-        return _byCell.GetValueOrDefault(cell.Cell);
+        return _byCell.GetValueOrDefault(cell);
     }
 }

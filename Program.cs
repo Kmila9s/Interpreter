@@ -91,7 +91,7 @@ class Program
         };
 
         // Setup progress reporting
-        var progress = ProgressReporter.Instance;
+        var progress = new ProgressReporter();
         progress.IsEnabled = true;
         progress.ConsoleOutput = false; // We'll handle output ourselves
 
@@ -127,16 +127,6 @@ class Program
         Console.WriteLine($"Found {testFiles.Length} test file(s)");
         Console.WriteLine(new string('=', 60));
 
-        // v0.16.1: Pre-scan ALL test files for entities before processing any
-        // This allows cross-file entity references to work correctly
-        EntityRegistry.Instance.Clear();
-        PackageRegistry.Instance.Clear();
-        FunctionRegistry.Instance.Clear();
-        foreach (var file in testFiles)
-        {
-            EntityRegistry.Instance.ScanFile(file);
-        }
-
         int passedTests = 0;
         int failedTests = 0;
 
@@ -169,27 +159,21 @@ class Program
                     break;
                 }
 
-                // Note: EntityRegistry already pre-scanned, just clear PackageRegistry per file
-                PackageRegistry.Instance.Clear();
-                // Same for FunctionRegistry — function/procedure names from a
-                // previous fixture must not leak into the next one.
-                FunctionRegistry.Instance.Clear();
-                // Reset the silent-skip diagnostic log so this fixture's
-                // entries are isolated from the previous one.
-                SkipDiagnosticLog.Instance.Clear();
-
-                // v1.20.0 (P3 follow-up): after the per-file clear, re-scan THIS
-                // file's packages + declared names, mirroring the app scan path,
-                // so same-file package constants/functions resolve and the
-                // undeclared-identifier check sees every declared name.
+                // Each fixture is a load of its own (v3.2.7 C3): its packages, subprograms and log are never
+                // another fixture's. Every test file is scanned for entities first, so cross-file entity
+                // references work (v0.16.1); then THIS file's packages + declared names, mirroring the app scan
+                // path, so same-file package constants/functions resolve and the undeclared-identifier check
+                // sees every declared name (v1.20.0).
+                var load = new DesignContext { Progress = progress };
+                foreach (var file in testFiles) load.Entities.ScanFile(file);
                 // Best effort, as the app's scan: a file whose packages cannot be scanned is still parsed (and its error shown).
-                try { PackageSubtypeScanner.ScanFile(testFile); }
+                try { PackageSubtypeScanner.ScanFile(load, testFile); }
                 catch (Exception e) { Console.WriteLine($"  [scan] {Path.GetFileName(testFile)}: package subtypes not scanned: {e.Message}"); }
-                try { PackageRegistry.Instance.RegisterDeclaredNamesFromSource(File.ReadAllText(testFile)); }
+                try { load.Packages.RegisterDeclaredNamesFromSource(File.ReadAllText(testFile)); }
                 catch (Exception e) { Console.WriteLine($"  [scan] {Path.GetFileName(testFile)}: declared names not registered: {e.Message}"); }
 
                 string raw = File.ReadAllText(testFile);
-                var result = ProcessVhdlCode(raw, _cts.Token);
+                var result = ProcessVhdlCode(load, raw, _cts.Token);
                 raw = null!;  // release the source string immediately
 
                 if (!showProgressBar)
@@ -218,7 +202,7 @@ class Program
 
                 // Surface silent-skip diagnostics so the user sees what was
                 // dropped or stubbed during this fixture's parse.
-                var diags = SkipDiagnosticLog.Instance.Drain();
+                var diags = load.Diagnostics.Drain();
                 if (!showProgressBar)
                 {
                     foreach (var d in diags)
@@ -320,7 +304,7 @@ class Program
         {
             // Read and process the VHDL file
             string raw = File.ReadAllText(vhdlFile);
-            var (entities, archCount) = ProcessVhdlCode(raw);
+            var (entities, archCount) = ProcessVhdlCode(new DesignContext(), raw);
 
             if (entities.Count == 0)
             {
@@ -423,6 +407,7 @@ class Program
     /// Processes raw VHDL source code: tokenizes, parses entity declarations and architecture
     /// bodies, and synthesizes behavioral descriptions.
     /// </summary>
+    /// <param name="design">The load the code is read in: its registries and its log.</param>
     /// <param name="raw">The raw VHDL source code as a single string.</param>
     /// <param name="cancellationToken">Optional cancellation token for long-running operations.</param>
     /// <returns>
@@ -432,20 +417,20 @@ class Program
     // Internal: the engine suites (Tests/Unit/Kmila.Engine.Tests, BlockStatement and
     // CaseSelectorExpression) drive this legacy line pipeline; moving them onto the
     // front-end goes with the design-unit splitter consolidation (audit FE-3).
-    internal static (List<Entity> entities, int architectureCount) ProcessVhdlCode(string raw, CancellationToken cancellationToken = default)
+    internal static (List<Entity> entities, int architectureCount) ProcessVhdlCode(DesignContext design, string raw, CancellationToken cancellationToken = default)
     {
         // Seed the IEEE library symbol table once per process so calls into
         // the IEEE.std_logic_1164 / IEEE.numeric_std API resolve through
         // FunctionRegistry rather than falling back to the implicit-
         // placeholder path (#20). Idempotent.
         bool firstLoad = !IEEELibraryLoader.Instance.IsLoaded;
-        IEEELibraryLoader.Instance.EnsureLoaded();
+        IEEELibraryLoader.Instance.EnsureLoaded(design);
         if (firstLoad && Environment.GetEnvironmentVariable("KMILA_TRACE_IEEE") == "1")
         {
             Console.WriteLine($"[IEEE] stub root: {IEEELibraryLoader.Instance.StubRoot ?? "(not found — fallback names seeded)"}");
         }
 
-        Tokenizer tok = new();
+        Tokenizer tok = new(design.Parser);
         var lines = raw.Split("\n")
                        .Where(p => !String.IsNullOrEmpty(p.Trim()) && p != " ")
                        .ToArray();
@@ -515,7 +500,7 @@ class Program
                     // v0.15.0: Parse package constants (simple integer constants only)
                     try
                     {
-                        ParsePackageConstants(currentPackageName, packageLines.ToArray(), isPackageBody);
+                        ParsePackageConstants(design, currentPackageName, packageLines.ToArray(), isPackageBody);
                     }
                     catch (Exception e)
                     {
@@ -553,7 +538,7 @@ class Program
                 if (comparer.StartsWith("end ") && comparer.EndsWith(";"))
                 {
                     rawEntity.Add(item.Trim());
-                    Entity entity = new();
+                    Entity entity = new(design);
                     entity.Syntetize(rawEntity.ToArray(), cancellationToken);
                     Entities.Add(entity);
                     rawEntity = new();
@@ -660,7 +645,7 @@ class Program
                     Entity entity = Entities.FirstOrDefault(p => p.Name.Equals(currentEntityName, StringComparison.OrdinalIgnoreCase)) ?? default!;
                     if (entity == null) throw new Exception($"Entity '{currentEntityName}' not found");
 
-                    Architecture arch = new(entity.Ports, entity.Generics);
+                    Architecture arch = new(design, entity.Ports, entity.Generics);
                     arch.Syntetize(rawEntity.ToArray(), cancellationToken);
                     entity.SetArchitecture(arch);
                     architectureCount++;
@@ -677,15 +662,16 @@ class Program
     /// Parses package constants and registers them in the PackageRegistry.
     /// v0.15.0: Added to support package constant resolution.
     /// </summary>
+    /// <param name="design">The load whose package registry receives them.</param>
     /// <param name="packageName">The name of the package.</param>
     /// <param name="lines">The package source lines.</param>
     /// <param name="isBody">True if this is a package body, false for package declaration.</param>
-    static void ParsePackageConstants(string packageName, string[] lines, bool isBody)
+    static void ParsePackageConstants(DesignContext design, string packageName, string[] lines, bool isBody)
     {
         if (string.IsNullOrEmpty(packageName) || lines.Length == 0)
             return;
 
-        var registry = PackageRegistry.Instance;
+        var registry = design.Packages;
 
         // Check if package already exists
         var existingPackage = registry.GetPackage(packageName);
@@ -764,7 +750,7 @@ class Program
                     string hex = valueStr.Substring(2, valueStr.Length - 3);
                     value = Interpreter.Models.HdlLiteral.HexBits(hex);
                 }
-                else if (StandardFunctions.IsStandardFunction(valueStr.Split('(')[0].Trim()))
+                else if (StandardFunctions.IsStandardFunction(registry, valueStr.Split('(')[0].Trim()))
                 {
                     // Function call like clog2(16)
                     string funcName = valueStr.Split('(')[0].Trim();
@@ -794,7 +780,7 @@ class Program
                             }
                         }
 
-                        value = StandardFunctions.EvaluateFunction(funcName, args.ToArray(), new HashSet<Variable>());
+                        value = StandardFunctions.EvaluateFunction(Interpreter.Ir.Values.EvalContext.Elaboration(design), funcName, args.ToArray(), new AnalysisScope(design));
                     }
                     else
                     {

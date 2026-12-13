@@ -9,10 +9,10 @@ namespace Interpreter.Models;
 /// each written through its own <see cref="AssignmentTarget"/> in the same
 /// update — the right-hand side is evaluated once, with no temporary signal.
 /// </summary>
-public sealed class AggregateTarget
+public sealed class AggregateTarget : Ir.IrTarget
 {
     /// <summary>The element targets, leftmost first.</summary>
-    public IReadOnlyList<AssignmentTarget> Elements { get; }
+    public override IReadOnlyList<AssignmentTarget> Elements { get; }
 
     private readonly IReadOnlyList<string> _texts;
 
@@ -25,7 +25,7 @@ public sealed class AggregateTarget
     /// <c>&lt;=</c> comparison, a plain name).
     /// </summary>
     /// <exception cref="ValidationException">An element is undeclared, or a named choice is not a static index.</exception>
-    public static AggregateTarget? TryParse(string lhs, HashSet<Variable> scope, int sourceLine)
+    public static AggregateTarget? TryParse(string lhs, AnalysisScope scope, int sourceLine)
     {
         lhs = lhs.Trim();
         if (lhs.Length < 2 || lhs[0] != '(' || VhdlText.MatchingParen(lhs, 0) != lhs.Length - 1) return null;
@@ -67,7 +67,7 @@ public sealed class AggregateTarget
     /// «cannot handle IIR_KIND_CHOICE_BY_EXPRESSION»; checked against the LRM.) Positional
     /// elements, which come first, keep their places.
     /// </summary>
-    private static List<string> InPositionalOrder(IReadOnlyList<string> parts, HashSet<Variable> scope, int sourceLine)
+    private static List<string> InPositionalOrder(IReadOnlyList<string> parts, AnalysisScope scope, int sourceLine)
     {
         var positional = new List<string>();
         var named = new List<(int Choice, string Element)>();
@@ -94,42 +94,47 @@ public sealed class AggregateTarget
     /// otherwise. An aggregate target is as wide as the concatenation of its
     /// elements, so the right-hand side's width oracle answers for it too.
     /// </summary>
-    public int? StaticWidth(HashSet<Variable> scope) =>
+    public int? StaticWidth(AnalysisScope scope) =>
         ExpressionWidthInference.TryComputeWidth(string.Join(" & ", _texts), scope);
 
     /// <summary>Bit widths of the elements now (each at least 1) and their total.</summary>
-    private (int[] Widths, int Total) Widths()
+    private (int[] Widths, int Total) Widths(Ir.Values.EvalContext ctx)
     {
         var widths = new int[Elements.Count];
         int total = 0;
         for (int i = 0; i < widths.Length; i++)
-            total += widths[i] = Math.Max(Elements[i].Path.Resolve()?.Width ?? 1, 1);
+            total += widths[i] = Math.Max(Elements[i].Path.Resolve(ctx)?.Width ?? 1, 1);
         return (widths, total);
     }
 
-    /// <summary>
-    /// Writes <paramref name="value"/> over the elements, left to right, with the
-    /// same immediate/scheduled semantics as <see cref="AssignmentTarget.Assign"/>.
-    /// </summary>
-    public void Assign(SignalScheduler? scheduler, object value, int sourceLine, bool immediate)
+    /// <summary>Writes <paramref name="value"/> now over the elements, left to right (see <see cref="AssignmentTarget.Assign"/>).</summary>
+    public override void Assign(Ir.Values.EvalContext ctx, Ir.IrValue value, int sourceLine)
     {
-        var (widths, total) = Widths();
-        string bits = VectorIndexing.Fit(FieldCodec.LogicBits(value, total), total);
+        var (widths, total) = Widths(ctx);
+        string bits = Bits(value, total);
         for (int i = 0, at = 0; i < widths.Length; at += widths[i], i++)
-            Elements[i].Assign(scheduler, bits.Substring(at, widths[i]), sourceLine, immediate);
+            Elements[i].Assign(ctx, Ir.IrValue.Text(bits.Substring(at, widths[i])), sourceLine);
     }
 
     /// <summary>Schedules the waveform <paramref name="elements"/> over the elements, left to right.</summary>
-    public void Schedule(SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
+    public override void Schedule(Ir.Values.EvalContext ctx, SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
         DelayMechanism mechanism, long rejectFs)
     {
-        var (widths, total) = Widths();
-        var bits = elements.Select(e => VectorIndexing.Fit(FieldCodec.LogicBits(e.Value, total), total)).ToArray();
+        var (widths, total) = Widths(ctx);
+        var bits = elements.Select(e => Bits(e.Value, total)).ToArray();
         for (int i = 0, at = 0; i < widths.Length; at += widths[i], i++)
         {
             int from = at, width = widths[i];
-            Elements[i].Schedule(scheduler, [.. elements.Select((e, k) => e with { Value = bits[k].Substring(from, width) })],
+            Elements[i].Schedule(ctx, scheduler, [.. elements.Select((e, k) => e with { Value = Ir.IrValue.Text(bits[k].Substring(from, width)) })],
                 sourceLine, mechanism, rejectFs);
         }
     }
+
+    /// <inheritdoc/>
+    internal override Ir.IrAssignTarget Describe(Ir.IrScope scope) =>
+        new Ir.IrAggregateTarget([.. Elements.Select(e => (Ir.IrObjectTarget)e.Describe(scope))]);
+
+    // The value's bits over the whole aggregate, aligned to its total width.
+    private static string Bits(Ir.IrValue value, int total) =>
+        VectorIndexing.Fit(FieldCodec.LogicBits(Operator.BoxObject(value, null)), total);
 }

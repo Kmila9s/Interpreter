@@ -34,9 +34,9 @@ public sealed partial class SourceElaborator
     /// own file as is (no instance or generate to elaborate, the selected
     /// architecture in the entity's file, no configuration) or the unit is unknown.</returns>
     /// <exception cref="ParserException">A named architecture, configuration or binding cannot be resolved.</exception>
-    public static string? ElaborateOrNull(IReadOnlyList<string> files, string entry)
+    public static string? ElaborateOrNull(DesignContext design, IReadOnlyList<string> files, string entry)
     {
-        var lib = DesignLibrary.Scan(files);
+        var lib = DesignLibrary.Scan(design, files);
         if (lib.ResolveTop(entry) is not var (top, block)) return null;
         var arch = DesignLibrary.SelectArchitecture(top, block?.Architecture);
         if (arch == null) return null;
@@ -46,8 +46,8 @@ public sealed partial class SourceElaborator
 
         var generics = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         ExtractGenericDefaults(generics, top.EntityText);
-        PackageRegistry.Instance.RegisterUnitArithmetic(string.Empty, top.Context + "\n" + arch.Context);
-        var (decl, body, _) = Inline(arch, block, lib, generics, depth: 0, pathPrefix: string.Empty);
+        design.Packages.RegisterUnitContext(string.Empty, top.Context + "\n" + arch.Context);
+        var (decl, body, _) = Inline(design, arch, block, lib, generics, depth: 0, pathPrefix: string.Empty);
 
         var sb = new StringBuilder();
         // Library / use clauses (and packages) of the top's files; children's
@@ -72,15 +72,15 @@ public sealed partial class SourceElaborator
     /// configuration <paramref name="entry"/> configures (G20); null when the design
     /// has neither.
     /// </summary>
-    public static string? ResolveEntityName(IReadOnlyList<string> files, string entry) =>
-        DesignLibrary.Scan(files).ResolveTop(entry)?.Entity.Name;
+    public static string? ResolveEntityName(DesignContext design, IReadOnlyList<string> files, string entry) =>
+        DesignLibrary.Scan(design, files).ResolveTop(entry)?.Entity.Name;
 
     /// <summary>
     /// The notices of the design units of <paramref name="files"/> (C13: a binding indication GHDL
     /// rejects), each with its file and line. The library is read once per load: the elaboration and
     /// the top resolution reuse it (<see cref="DesignLibrary.Scan"/>).
     /// </summary>
-    public static IReadOnlyList<SkipDiagnostic> DesignUnitNotices(IReadOnlyList<string> files) => DesignLibrary.Scan(files).Notices;
+    public static IReadOnlyList<SkipDiagnostic> DesignUnitNotices(DesignContext design, IReadOnlyList<string> files) => DesignLibrary.Scan(design, files).Notices;
 
     /// <summary>
     /// Design units of other files that <paramref name="source"/> needs to parse on
@@ -89,14 +89,14 @@ public sealed partial class SourceElaborator
     /// without one.
     /// </summary>
     public static (IReadOnlyList<string> Entities, IReadOnlyList<string> Architectures) CompanionUnits(
-        IReadOnlyList<string> files, string source)
+        DesignContext design, IReadOnlyList<string> files, string source)
     {
-        var own = DesignLibrary.FromSources([("<source>", source)]);
+        var own = DesignLibrary.FromSources(design.Diagnostics, [("<source>", source)]);
         var foreignEntities = own.ForeignEntities.ToList();
         var bareEntities = own.Entities.Values.Where(e => e.Architectures.Count == 0).Select(e => e.Name).ToList();
         if (foreignEntities.Count == 0 && bareEntities.Count == 0) return ([], []);   // the common case: no scan
 
-        var lib = DesignLibrary.Scan(files);
+        var lib = DesignLibrary.Scan(design, files);
         var entities = foreignEntities.Where(lib.Entities.ContainsKey).Select(n => lib.Entities[n].EntityText).ToList();
         var architectures = new List<string>();
         foreach (var name in bareEntities)
@@ -112,7 +112,7 @@ public sealed partial class SourceElaborator
     /// Resolves names in generate ranges/conditions: <paramref name="generics"/>,
     /// then the constants <paramref name="decl"/> declares, then package constants.
     /// </summary>
-    private static Func<string, string?> Lookup(string decl, IReadOnlyDictionary<string, string> generics)
+    private static Func<string, string?> Lookup(PackageRegistry packages, string decl, IReadOnlyDictionary<string, string> generics)
     {
         var constants = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (Match m in ConstantValueRe.Matches(decl))
@@ -120,7 +120,7 @@ public sealed partial class SourceElaborator
                 constants[n.Trim()] = m.Groups["value"].Value.Trim();
         return name => generics.TryGetValue(name, out var g) ? g
             : constants.TryGetValue(name, out var c) ? c
-            : PackageRegistry.Instance.GetConstant(name)?.Value?.ToString();
+            : packages.GetConstant(name)?.Value?.ToString();
     }
 
     // ---------- Inlining ----------
@@ -191,7 +191,7 @@ public sealed partial class SourceElaborator
     /// instance path yet). Marker comments locate every copied piece in its file (G82).
     /// </summary>
     private static (string Decl, string Body, List<string> NewLocals) Inline(
-        ArchRecord arch, BlockConfig? config,
+        DesignContext design, ArchRecord arch, BlockConfig? config,
         DesignLibrary lib, IReadOnlyDictionary<string, string> generics, int depth, string pathPrefix)
     {
         string decl = arch.DeclPart, body = arch.Body;
@@ -202,7 +202,7 @@ public sealed partial class SourceElaborator
         }
 
         var specs = arch.Specs;
-        var unrolled = GenerateUnroller.Unroll(decl, body, Lookup(decl, generics));
+        var unrolled = GenerateUnroller.Unroll(decl, body, Lookup(design.Packages, decl, generics));
         // Statement lines map back to the file only while the text is the file's: an
         // unrolled generate repeats its statements, so its body gets no origin (G82).
         bool linesExact = unrolled.Body == body;
@@ -269,7 +269,7 @@ public sealed partial class SourceElaborator
                 // the alias prefix (`u1__u_scan__foo` / `u2__u_scan__foo`).
                 string aliasPrefix = $"{pathPrefix}{label}__";
                 // The numeric package the child's own context clause selects (std_logic_signed…).
-                PackageRegistry.Instance.RegisterUnitArithmetic(aliasPrefix, child.Context + "\n" + childArch.Context);
+                design.Packages.RegisterUnitContext(aliasPrefix, child.Context + "\n" + childArch.Context);
                 // A formal written with selectors (`p.lo => a`, `v(0) => b`) renames
                 // and declares its base port once; each association wires its part.
                 // An input left `open` or not associated takes its default (LRM 6.5.6.3): its
@@ -323,7 +323,7 @@ public sealed partial class SourceElaborator
 
                 // Flatten the child's own instances and generates first, so the
                 // fragments renamed here already have every descendant inlined.
-                var (grandDecl, grandBody, childLocals) = Inline(childArch, childBlock, lib, genericValues, depth + 1, aliasPrefix);
+                var (grandDecl, grandBody, childLocals) = Inline(design, childArch, childBlock, lib, genericValues, depth + 1, aliasPrefix);
                 foreach (var sig in childArch.LocalSignals.Concat(childLocals))
                     rename[sig] = aliasPrefix + sig;
 
@@ -711,13 +711,13 @@ public sealed partial class SourceElaborator
     /// <param name="genericOverrides">Generic name → value (e.g. "N" → "16").</param>
     /// <returns>Standalone specialized source, or null.</returns>
     public static string? SpecializeEntitySource(
-        string sourceText, string entityName,
+        DesignContext design, string sourceText, string entityName,
         IReadOnlyDictionary<string, string> genericOverrides)
     {
         if (string.IsNullOrEmpty(sourceText) || string.IsNullOrEmpty(entityName))
             return null;
 
-        if (!DesignLibrary.FromSources([("<source>", sourceText)]).Entities.TryGetValue(entityName, out var rec))
+        if (!DesignLibrary.FromSources(design.Diagnostics, [("<source>", sourceText)]).Entities.TryGetValue(entityName, out var rec))
             return null;
 
         // Resolve generics: the entity's declared defaults, then explicit overrides.

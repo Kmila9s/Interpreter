@@ -53,7 +53,7 @@ namespace Interpreter.Repositories;
 public class WhileLoopStructure : ISControl
 {
     /// <summary>The variables in scope during condition and loop body evaluation.</summary>
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
     /// <summary>1-based source line of the statement (errors in its condition/selector report it).</summary>
     private int _line;
 
@@ -83,7 +83,7 @@ public class WhileLoopStructure : ISControl
     /// </summary>
     /// <param name="Variables">The set of variables available in the current scope.</param>
     /// <param name="Tokenizer">The token stream to read the while loop structure from.</param>
-    public WhileLoopStructure(HashSet<Variable> Variables, TokenStream Tokenizer)
+    public WhileLoopStructure(AnalysisScope Variables, TokenStream Tokenizer)
     {
         _variables = Variables;
         _streamer = Tokenizer;
@@ -110,7 +110,7 @@ public class WhileLoopStructure : ISControl
         {
             if (_streamer.Current is null || condition.Count == 0)
                 throw new ParserException("'loop' expected after the while condition", _streamer.Current ?? _streamer.Previous);
-            StatementHeader.ReportMissing(_streamer, "loop", "'while' condition");
+            StatementHeader.ReportMissing(_streamer, "loop", "'while' condition", _variables.Diagnostics);
         }
 
         Condition = ExpressionCompiler.Compile(string.Join(' ', condition.Select(t => t.Value)), _variables, _line);

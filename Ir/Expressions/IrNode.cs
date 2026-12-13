@@ -21,6 +21,9 @@ public abstract record IrNode(IrTypeKind Type, int Width)
 /// <param name="Value">Its value (bits as text, a number, true/false).</param>
 public sealed record IrConst(string Text, object? Value, IrTypeKind Type, int Width) : IrNode(Type, Width)
 {
+    /// <summary>The literals of its type when it is an enumeration literal (<see cref="IrTypeKind.Enum"/>): its encoding; null otherwise.</summary>
+    public IReadOnlyList<string>? EnumLiterals { get; init; }
+
     /// <inheritdoc />
     public override T Accept<T>(IIrNodeVisitor<T> visitor) => visitor.Visit(this);
 }
@@ -94,6 +97,13 @@ public sealed record IrBinary(IrOp Op, string Symbol, IrNode Left, IrNode Right,
 public sealed record IrFunctionCall(string Name, bool IsStandard, IReadOnlyList<IrNode?> Arguments, IrSubprogram? Callee,
     IrTypeKind Type, int Width) : IrNode(Type, Width)
 {
+    /// <summary>
+    /// When <see cref="Callee"/> is null because a formal takes its range from an actual whose width is known only where
+    /// the call is drawn (<c>add_bv(pc, to_bv(4, W))</c>): the body for the actuals' widths in formal order (0 = unknown),
+    /// or null when it still has no shape. Null when the call has no declaration with a body.
+    /// </summary>
+    public Func<IReadOnlyList<int>, IrSubprogram?>? ShapedBy { get; init; }
+
     /// <inheritdoc />
     public override IReadOnlyList<IrNode> Children => [.. Arguments.OfType<IrNode>()];
 
@@ -122,6 +132,8 @@ public enum IrAttributeKind
     LastValue,
     /// <summary><c>s'stable</c> or <c>s'stable(t)</c>: no change in the last <c>t</c>.</summary>
     Stable,
+    /// <summary><c>s'quiet</c> or <c>s'quiet(t)</c>: no transaction in the last <c>t</c> (Kmila reads it as <see cref="Stable"/>: no transaction model yet).</summary>
+    Quiet,
 }
 
 /// <summary>A signal attribute read while simulating; <paramref name="TimeFs"/> is the time of <c>'stable(t)</c>.</summary>

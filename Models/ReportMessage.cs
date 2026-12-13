@@ -1,4 +1,5 @@
 using Interpreter.Ir;
+using Interpreter.Ir.Values;
 using Interpreter.Services;
 using Parser.Models;
 
@@ -31,22 +32,22 @@ public sealed class ReportMessage
     internal IEnumerable<object> ReadItems => _parts.SelectMany(p => p.Reads);
 
     /// <summary>Compiles <paramref name="tokens"/> against <paramref name="scope"/>.</summary>
-    public static ReportMessage Compile(IReadOnlyList<string> tokens, HashSet<Variable> scope)
+    public static ReportMessage Compile(IReadOnlyList<string> tokens, AnalysisScope scope)
     {
-        Parser.Services.ParseProfile.RecordCompile();
+        scope.Parser.Profile.RecordCompile();
         return new ReportMessage(Parts(tokens, 0, tokens.Count, scope));
     }
 
     /// <summary>The message with the current values.</summary>
-    public string Render()
+    public string Render(EvalContext ctx)
     {
         var sb = new System.Text.StringBuilder();
         bool needSpace = false;
-        Render(_parts, sb, ref needSpace);
+        Render(ctx, _parts, sb, ref needSpace);
         return sb.ToString();
     }
 
-    private static void Render(IReadOnlyList<Part> parts, System.Text.StringBuilder sb, ref bool needSpace)
+    private static void Render(EvalContext ctx, IReadOnlyList<Part> parts, System.Text.StringBuilder sb, ref bool needSpace)
     {
         foreach (var part in parts)
         {
@@ -54,18 +55,18 @@ public sealed class ReportMessage
             if (part is TypedString { } typed)
             {
                 // A slice outside the value is not rendered as one: its tokens are, one by one.
-                if (typed.TryText() is { } text) Append(sb, text, ref needSpace);
-                else Render(typed.Fallback, sb, ref needSpace);
+                if (typed.TryText(ctx) is { } text) Append(sb, text, ref needSpace);
+                else Render(ctx, typed.Fallback, sb, ref needSpace);
                 continue;
             }
             if (part is Image { } image)
             {
-                Append(sb, image.Text(out bool indexed), ref needSpace);
+                Append(sb, image.Text(ctx, out bool indexed), ref needSpace);
                 // An index outside the image is not one: its tokens are rendered one by one.
-                if (!indexed) Render(image.IndexTokens, sb, ref needSpace);
+                if (!indexed) Render(ctx, image.IndexTokens, sb, ref needSpace);
                 continue;
             }
-            Append(sb, part.Text(), ref needSpace);
+            Append(sb, part.Text(ctx), ref needSpace);
         }
     }
 
@@ -77,7 +78,7 @@ public sealed class ReportMessage
         needSpace = true;
     }
 
-    private static List<Part> Parts(IReadOnlyList<string> tokens, int from, int to, HashSet<Variable> scope)
+    private static List<Part> Parts(IReadOnlyList<string> tokens, int from, int to, AnalysisScope scope)
     {
         var parts = new List<Part>();
         for (int i = from; i < to; i++)
@@ -152,7 +153,7 @@ public sealed class ReportMessage
 
     private abstract class Part
     {
-        public abstract string Text();
+        public abstract string Text(EvalContext ctx);
 
         /// <summary>The objects and compiled expressions the part reads.</summary>
         public virtual IEnumerable<object> Reads => [];
@@ -160,18 +161,18 @@ public sealed class ReportMessage
 
     private sealed class Concat : Part
     {
-        public override string Text() => string.Empty;
+        public override string Text(EvalContext ctx) => string.Empty;
     }
 
     private sealed class Fixed(string text) : Part
     {
-        public override string Text() => text;
+        public override string Text(EvalContext ctx) => text;
     }
 
     private sealed class ObjectValue(Variable v) : Part
     {
         // Its value packed, written by its text (v3.2.6 D8: never by the CLR type of an object).
-        public override string Text() => Ir.StoreCell.PackedOf(v).ToString();
+        public override string Text(EvalContext ctx) => ctx.ReadPacked(v).ToString();
 
         public override IEnumerable<object> Reads => [v];
     }
@@ -194,7 +195,7 @@ public sealed class ReportMessage
             _object = obj; _caller = caller; _slice = slice; Consumed = consumed; Fallback = fallback;
         }
 
-        public static TypedString? TryCompile(IReadOnlyList<string> tokens, int start, int to, HashSet<Variable> scope, string caller)
+        public static TypedString? TryCompile(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope, string caller)
         {
             // Minimum: `<caller>` `(` `<name>` `)` → 4 tokens.
             if (start + 3 >= to || tokens[start + 1] != "(") return null;
@@ -213,27 +214,28 @@ public sealed class ReportMessage
         }
 
         // The tokens of a to_string call rendered one by one (no to_string match at the start).
-        private static List<Part> FallbackParts(IReadOnlyList<string> tokens, int start, HashSet<Variable> scope)
+        private static List<Part> FallbackParts(IReadOnlyList<string> tokens, int start, AnalysisScope scope)
         {
             var parts = new List<Part> { ObjectOrText(tokens[start], scope) };
             parts.AddRange(Parts(tokens, start + 1, start + 9, scope));
             return parts;
         }
 
-        private static Part ObjectOrText(string t, HashSet<Variable> scope) =>
+        private static Part ObjectOrText(string t, AnalysisScope scope) =>
             scope.Find(t) is { } v ? new ObjectValue(v) : new Fixed(t);
 
         /// <summary>The rendered value, or null when the slice falls outside it.</summary>
-        public string? TryText()
+        public string? TryText(EvalContext ctx)
         {
-            if (_slice is not var (high, low)) return ParseTrace.FormatValue(_object.Value, null, _caller);
-            var raw = _object.Value?.ToString() ?? string.Empty;
-            var (startChar, length) = _object.SliceToSpan(high, low, raw.Length);
+            var value = ctx.Read(_object);
+            if (_slice is not var (high, low)) return ParseTrace.FormatValue(value, null, _caller);
+            var raw = value?.ToString() ?? string.Empty;
+            var (startChar, length) = ctx.ShapeOf(_object).SliceToSpan(high, low, raw.Length);
             if (startChar < 0 || length <= 0 || startChar + length > raw.Length) return null;
-            return ParseTrace.FormatValue(_object.Value, raw.Substring(startChar, length), _caller);
+            return ParseTrace.FormatValue(value, raw.Substring(startChar, length), _caller);
         }
 
-        public override string Text() => TryText() ?? string.Empty;
+        public override string Text(EvalContext ctx) => TryText(ctx) ?? string.Empty;
 
         public override IEnumerable<object> Reads => [_object];
     }
@@ -259,7 +261,7 @@ public sealed class ReportMessage
 
         public override IEnumerable<object> Reads => _value is { } value ? [value] : [];
 
-        public static Image? TryCompile(IReadOnlyList<string> tokens, int start, int to, HashSet<Variable> scope)
+        public static Image? TryCompile(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope)
         {
             if (start + 1 >= to || tokens[start + 1] != "(") return null;
             int close = Close(tokens, start + 1, to);
@@ -276,14 +278,14 @@ public sealed class ReportMessage
             return new Image(type, value, error, null, consumed, []);
         }
 
-        public override string Text() => Text(out _);
+        public override string Text(EvalContext ctx) => Text(ctx, out _);
 
         /// <summary>The image now; <paramref name="indexed"/> is false when a written <c>(n)</c> falls outside it.</summary>
-        public string Text(out bool indexed)
+        public string Text(EvalContext ctx, out bool indexed)
         {
             if (_error is not null) throw _error;
             // The value packed: a boolean is written by its kind (VHDL's `true`), anything else by its text (v3.2.6 D8).
-            var value = _value!.EvaluateArgument(out _);
+            var value = _value!.EvaluateArgument(ctx, out _);
             string raw = value.Kind == Ir.IrValueKind.Boolean ? (value.Bool ? "true" : "false") : value.ToString();
             string text = _type switch
             {

@@ -1,5 +1,6 @@
 using Parser.Models;
 using static Parser.Models.Constants;
+using Interpreter.Services;
 
 namespace Interpreter.Models;
 
@@ -16,7 +17,7 @@ namespace Interpreter.Models;
 /// evaluation until Execute() time when the signal state is correct.
 /// </para>
 /// </remarks>
-public class DeferredFunction
+public class DeferredFunction : IDeferredOperand
 {
     /// <summary>
     /// Gets the name of the function to call.
@@ -36,7 +37,7 @@ public class DeferredFunction
     /// <summary>
     /// Gets the variables available for argument resolution.
     /// </summary>
-    public HashSet<Variable> Variables { get; }
+    public AnalysisScope Variables { get; }
 
     /// <summary>
     /// Creates a new deferred function call.
@@ -45,19 +46,25 @@ public class DeferredFunction
     /// <param name="arguments">The arguments (can be Variable objects or strings).</param>
     /// <param name="resultType">The expected result type.</param>
     /// <param name="variables">Available variables for argument resolution.</param>
-    public DeferredFunction(string functionName, object[] arguments, DATATYPES resultType, HashSet<Variable> variables)
+    public DeferredFunction(string functionName, object[] arguments, DATATYPES resultType, AnalysisScope variables)
     {
         FunctionName = functionName;
         Arguments = arguments;
         ResultType = resultType;
         Variables = variables;
         // A name argument is looked up once, here, not on every evaluation (v3.2.2).
-        _arguments = [.. arguments.Select(arg => arg is string s
-            ? variables.FirstOrDefault(v => v.Name.Equals(s, StringComparison.OrdinalIgnoreCase)) ?? (object)s
-            : arg)];
-        // The arithmetic of each value-object argument and of the result, fixed now (v3.2.5 C7).
-        _argReads = [.. _arguments.Select(a => a is Variable v ? new Ir.Values.OperandCache(Services.PackageRegistry.Instance.ArithmeticFor(v.Name)) : null)];
-        _resultArith = Services.PackageRegistry.Instance.ArithmeticFor("Function-" + functionName);
+        // The arithmetic of each value-object argument and of the result, fixed now (v3.2.5 C7). Loops, not
+        // capturing lambdas: a folding at run time builds one call per evaluation (v3.2.7 S5).
+        _arguments = new object[arguments.Length];
+        _argReads = new Ir.Values.OperandCache?[arguments.Length];
+        for (int i = 0; i < arguments.Length; i++)
+        {
+            object arg = arguments[i];
+            if (arg is string s && variables.Find(s) is { } named) arg = named;
+            _arguments[i] = arg;
+            if (arg is Variable v) _argReads[i] = new Ir.Values.OperandCache(variables.Design.Packages.ArithmeticFor(v.Name));
+        }
+        _resultArith = variables.Design.Packages.ArithmeticFor("Function-" + functionName);
     }
 
     private readonly Signedness _resultArith;
@@ -76,10 +83,10 @@ public class DeferredFunction
     /// object per argument or for the result (v3.2.5 C5). The edge functions and <c>endfile</c>
     /// read the signal or file object itself and keep <see cref="Evaluate"/>.
     /// </summary>
-    internal Ir.IrValue EvaluateValue(out Ir.Values.OperandForm form)
+    internal Ir.IrValue EvaluateValue(Ir.Values.EvalContext ctx, out Ir.Values.OperandForm form)
     {
         if (Services.StandardFunctions.ReadsObject(FunctionName))
-            return Packed(Evaluate(), out form);
+            return Packed(ctx, Evaluate(ctx), out form);
         // The argument array is reused unless this call is already being evaluated (a recursive
         // user function evaluating the same expression).
         var args = _args is { } free && !_argsInUse ? free : new Services.StandardFunctions.Arg[_arguments.Length];
@@ -88,8 +95,8 @@ public class DeferredFunction
         if (owned) _argsInUse = true;
         try
         {
-            for (int i = 0; i < args.Length; i++) args[i] = ArgumentAt(i);
-            return Services.StandardFunctions.Apply(FunctionName, args, _resultArith, ref _lastForm, out form);
+            for (int i = 0; i < args.Length; i++) args[i] = ArgumentAt(ctx, i);
+            return Services.StandardFunctions.Apply(ctx, FunctionName, args, _resultArith, ref _lastForm, out form);
         }
         finally
         {
@@ -101,43 +108,43 @@ public class DeferredFunction
     private bool _argsInUse;
     private Ir.Values.OperandForm? _lastForm;
 
-    private static Ir.IrValue Packed(Variable result, out Ir.Values.OperandForm form)
+    private static Ir.IrValue Packed(Ir.Values.EvalContext ctx, Variable result, out Ir.Values.OperandForm form)
     {
-        form = Ir.Values.OperandForm.Of(result);
-        return Ir.IrValues.Of(result.Value, form.Kind, result.EnumLiterals);
+        form = Ir.Values.OperandForm.Of(ctx, result);
+        return Ir.IrValues.Of(ctx.Read(result), form.Kind, result.EnumLiterals);
     }
 
     // An argument as Evaluate resolves it and EvaluateFunction reads it: value objects, nested calls
     // and expressions are values; an indexed read is evaluated (a vector of no width gets the width
     // of its text, as ToArgVariable gives it); literals stay literals; anything else is read by
     // ToArgVariable for its value and by its own text where the function reads text.
-    private Services.StandardFunctions.Arg ArgumentAt(int i)
+    private Services.StandardFunctions.Arg ArgumentAt(Ir.Values.EvalContext ctx, int i)
     {
         switch (_arguments[i])
         {
             case Variable v:
             {
-                var (value, f) = _argReads[i]!.Read(v);
+                var (value, f) = _argReads[i]!.Read(ctx, v);
                 return new(value, f, v, null, true);
             }
             case DeferredFunction nested:
             {
-                var value = nested.EvaluateValue(out var f);
+                var value = nested.EvaluateValue(ctx, out var f);
                 return new(value, f, null, null, true);
             }
             case Ir.IrExpr sub:
             {
-                var value = sub.EvaluateArgument(out var f);
+                var value = sub.EvaluateArgument(ctx, out var f);
                 return new(value, f, null, null, true);
             }
             case DeferredUserFunction call:
             {
-                var value = call.EvaluateValue(out var f);
+                var value = call.EvaluateValue(ctx, out var f);
                 return new(value, f, null, null, true);
             }
             case DeferredIndex index:
             {
-                var value = index.EvaluateValue(out var f);
+                var value = index.EvaluateValue(ctx, out var f);
                 if (f.Type == DATATYPES.STD_LOGIC_VECTOR && f.Size <= 0 && value.ToString() is { Length: > 0 } text)
                     f = f with { Size = text.Length };
                 return new(value, f, null, null, false);
@@ -149,14 +156,14 @@ public class DeferredFunction
             case string s when s.Length > 0 && char.IsLetter(s[0]) && Variables.TryGetValue(new Variable { Name = s }, out var named):
             {
                 _arguments[i] = named;
-                var (value, f) = (_argReads[i] ??= new Ir.Values.OperandCache()).Read(named);
+                var (value, f) = (_argReads[i] ??= new Ir.Values.OperandCache()).Read(ctx, named);
                 return new(value, f, named, null, false);
             }
             case string s:
                 return Services.StandardFunctions.TextLiteral(s);
             case var other:
             {
-                var value = Packed(Services.ExpressionCompiler.ToArgVariablePublic(other), out var f);
+                var value = Packed(ctx, Services.ExpressionCompiler.ToArgVariable(ctx, other), out var f);
                 return new(value, f, null, other.ToString(), false);
             }
         }
@@ -166,7 +173,7 @@ public class DeferredFunction
     /// Evaluates the function and returns the result as a Variable.
     /// </summary>
     /// <returns>A Variable containing the function result.</returns>
-    public Variable Evaluate()
+    public Variable Evaluate(Ir.Values.EvalContext ctx)
     {
         // Resolve arguments to runtime values:
         //   • Variable     → use as-is
@@ -181,16 +188,16 @@ public class DeferredFunction
             if (arg is Variable v)
                 return (object)v;
             if (arg is DeferredFunction nested)
-                return (object)nested.Evaluate();
+                return (object)nested.Evaluate(ctx);
             if (arg is Ir.IrExpr subExpr)
-                return (object)subExpr.EvaluateResult();
+                return (object)subExpr.EvaluateResult(ctx);
             if (arg is DeferredUserFunction userCall)
-                return (object)userCall.Evaluate();
+                return (object)userCall.Evaluate(ctx);
             return arg;
         }).ToArray();
 
         return Services.StandardFunctions.Result(FunctionName,
-            Services.StandardFunctions.EvaluateFunction(FunctionName, resolvedArgs, Variables), resolvedArgs);
+            Services.StandardFunctions.EvaluateFunction(ctx, FunctionName, resolvedArgs, Variables), resolvedArgs);
     }
 
     /// <summary>

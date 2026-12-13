@@ -31,10 +31,10 @@ namespace Interpreter.Services;
 public static partial class StandardFunctions
 {
     /// <summary>IEEE <c>rising_edge(s)</c> (see <see cref="SignalAttributeHandler.IsRisingEdge"/>).</summary>
-    public static bool RisingEdge(Variable signal) => SignalAttributeHandler.Instance.IsRisingEdge(signal);
+    internal static bool RisingEdge(Ir.Values.EvalContext ctx, Variable signal) => ctx.Simulation.Signals.IsRisingEdge(ctx, signal);
 
     /// <summary>IEEE <c>falling_edge(s)</c> (see <see cref="SignalAttributeHandler.IsFallingEdge"/>).</summary>
-    public static bool FallingEdge(Variable signal) => SignalAttributeHandler.Instance.IsFallingEdge(signal);
+    internal static bool FallingEdge(Ir.Values.EvalContext ctx, Variable signal) => ctx.Simulation.Signals.IsFallingEdge(ctx, signal);
 
     /// <summary>The storage type of a standard function's result (the single table for every call path).</summary>
     public static DATATYPES ResultType(string functionName, IReadOnlyList<object> args) => functionName.ToLowerInvariant() switch
@@ -173,17 +173,28 @@ public static partial class StandardFunctions
     /// <summary>
     /// Checks if a function name is a standard function.
     /// </summary>
-    public static bool IsStandardFunction(string name)
+    public static bool IsStandardFunction(PackageRegistry packages, string name)
     {
         // A function of an IEEE package Kmila reads verbatim (math_real's sqrt, exp, log…; C24b) runs its body, as in
         // GHDL — exactly GHDL's values (its sqrt(2.0) is 1.414213562373095, not the nearest double).
-        if (PackageRegistry.Instance.Overloads(name).Any(f => f is { HasBody: true, SourceFile: { } file } && file.StartsWith("ieee/", StringComparison.Ordinal)))
+        if (packages.Overloads(name).Any(f => f is { HasBody: true, SourceFile: { } file } && file.StartsWith("ieee/", StringComparison.Ordinal)))
             return false;
-        return IsNative(name);
+        return IsNative(packages, name);
+    }
+
+    /// <summary>
+    /// True when the design declares a function <paramref name="name"/> with a body (a <c>rotate_right</c> of its own,
+    /// v3.2.7 L5): it hides the predefined one of that name (LRM 12.3), so a call resolves among the declared overloads
+    /// first and takes the predefined one only when none accepts the arguments
+    /// (<c>ExpressionCompiler.ParseUserDefinedFunctionCall</c>).
+    /// </summary>
+    public static bool IsDeclaredByDesign(PackageRegistry packages, string name)
+    {
+        return packages.Overloads(name).Any(f => f is { HasBody: true } && f.SourceFile?.StartsWith("ieee/", StringComparison.Ordinal) != true);
     }
 
     /// <summary>True when Kmila implements <paramref name="name"/> itself (whatever the design or a verbatim package declares).</summary>
-    public static bool IsNative(string name)
+    public static bool IsNative(PackageRegistry packages, string name)
     {
         return name.ToLower() switch
         {
@@ -195,7 +206,7 @@ public static partial class StandardFunctions
             // IEEE aliases, unless the design declares its own function of that name (it hides them).
             // Type conversions between the numeric types (v3.2.5 E: `integer(r)`, `real(n)`).
             "integer" or "natural" or "positive" or "real" => true,
-            "to_slv" or "to_suv" or "to_bv" => PackageRegistry.Instance.GetFunction(name) is not { HasBody: true },
+            "to_slv" or "to_suv" or "to_bv" => packages.GetFunction(name) is not { HasBody: true },
             "unsigned" => true,
             "signed" => true,
             "resize" => true,
@@ -230,7 +241,7 @@ public static partial class StandardFunctions
     /// <summary>
     /// Evaluates a standard function call.
     /// </summary>
-    public static object EvaluateFunction(string functionName, object[] arguments, HashSet<Variable> variables)
+    public static object EvaluateFunction(Ir.Values.EvalContext ctx, string functionName, object[] arguments, AnalysisScope variables)
     {
         switch (Canonical(functionName))
         {
@@ -239,7 +250,7 @@ public static partial class StandardFunctions
                 {
                     var signal = GetVariableFromArg(arguments[0], variables);
                     if (!ReferenceEquals(signal, null))
-                        return RisingEdge(signal);
+                        return RisingEdge(ctx, signal);
                 }
                 return false;
 
@@ -248,21 +259,23 @@ public static partial class StandardFunctions
                 {
                     var signal = GetVariableFromArg(arguments[0], variables);
                     if (!ReferenceEquals(signal, null))
-                        return FallingEdge(signal);
+                        return FallingEdge(ctx, signal);
                 }
                 return false;
 
             case "endfile":
-                return arguments.Length >= 1 && ArgVariable(arguments[0], variables) is { } file && TextioFiles.EndOfFile(file);
+                return arguments.Length >= 1 && ArgVariable(ctx, arguments[0], variables) is { } file && TextioFiles.EndOfFile(ctx, file);
 
             // Every other function is computed over packed values, by the same path as a call at run time
             // (StandardFunctions.Apply through DeferredFunction's arguments; v3.2.6 R1): one implementation.
             // An argument that is not an object, an integer or text (a read or call evaluated now) is its value
             // as ToArgVariable gives it, as the folding before R1 read it.
             default:
-                var values = Array.ConvertAll(arguments, a => a is Variable or int or string ? a : ExpressionCompiler.ToArgVariablePublic(a));
+                var values = new object[arguments.Length];
+                for (int i = 0; i < values.Length; i++)
+                    values[i] = arguments[i] is Variable or int or string ? arguments[i] : ExpressionCompiler.ToArgVariable(ctx, arguments[i]);
                 var call = new Models.DeferredFunction(functionName, values, ResultType(functionName, values), variables);
-                var value = call.EvaluateValue(out var form);
+                var value = call.EvaluateValue(ctx, out var form);
                 return Operator.Box(value, form) ?? "0";
         }
     }
@@ -295,16 +308,19 @@ public static partial class StandardFunctions
             : throw new SimulationRuntimeException($"integer({x.ToString(System.Globalization.CultureInfo.InvariantCulture)}) is outside the integer range {int.MinValue} to {int.MaxValue} (overflow)");
     }
 
-    // A real argument (a real object, or a real literal), for minimum/maximum's result type.
+    // A real argument, for minimum/maximum's result type: an object declared real, or a value that is one (a real
+    // literal, a result just computed). An object of a run or a call is judged by its declaration, never by its value
+    // (v3.2.7 C3b: its value is the run's).
     private static bool IsRealArgument(object arg) =>
-        arg is double || arg is Variable { TypeMark: "real" } || arg is Variable { Value: double }
-        || arg is Variable { Value: string t } && Operator.IsRealText(t);
+        arg is double || arg is Variable { TypeMark: "real" }
+        || arg is Variable { SlotOwner: null } computed
+            && (computed.Value is double || computed.Value is string t && Operator.IsRealText(t));
 
     /// <summary>
     /// An argument as a value with its type: a variable, a deferred read or call
     /// (evaluated now), a name in scope, an integer literal, or other literal text.
     /// </summary>
-    private static Variable ArgVariable(object arg, HashSet<Variable> variables)
+    private static Variable ArgVariable(Ir.Values.EvalContext ctx, object arg, HashSet<Variable> variables)
     {
         switch (arg)
         {
@@ -316,7 +332,7 @@ public static partial class StandardFunctions
                     ? new Variable("__ArgInt", n, DATATYPES.INTEGER)
                     : new Variable("__ArgRaw", s.Replace("\"", ""), DATATYPES.STD_LOGIC_VECTOR);
             default:
-                return ExpressionCompiler.ToArgVariablePublic(arg);
+                return ExpressionCompiler.ToArgVariable(ctx, arg);
         }
     }
 

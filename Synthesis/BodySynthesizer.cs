@@ -38,7 +38,47 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     {
         foreach (var local in callee.Locals)
             if (local.Kind == IrObjectKind.Variable && local.InitialValue is { Length: > 0 } initial)
-                Running[DriveKey.Whole(local)] = Ctx.Constant(initial.Trim('"', '\''), SynthWidth.Of(local));
+                Running[DriveKey.Whole(local)] = Ctx.ObjectConstant(local, initial);
+    }
+
+    /// <summary>
+    /// The locals of <paramref name="callee"/> shaped or valued at each call, once its formals are bound, as an activation
+    /// starts them (L2/L3, v3.2.7): a range (<c>r : bit_vector(width - 1 downto 0)</c>) gives the local a value of the
+    /// call's width, its declared value repeated; an initial value that reads objects (<c>temp := val</c>) is written.
+    /// </summary>
+    public void StartCall(IrSubprogram callee, int line)
+    {
+        foreach (var start in callee.Starts)
+        {
+            var local = start.Local;
+            switch (start)
+            {
+                case IrLocalRange range:
+                    Running[DriveKey.Whole(local)] = CallShaped(callee, range, line);
+                    break;
+                case IrLocalInitial initial:
+                    Write(new IrObjectTarget(local, local.Name, new IrRef(local, local.Name, local.Type, SynthWidth.Of(local))),
+                        Expressions(line).Of(initial.Value), line);
+                    break;
+            }
+        }
+    }
+
+    // The value a local with a per-call range starts with: its declared value (each element's 'left) at this call's width.
+    private Net CallShaped(IrSubprogram callee, IrLocalRange range, int line)
+    {
+        var expressions = Expressions(line);
+        var local = range.Local;
+        if (expressions.Fold(range.Left) is not long left || expressions.Fold(range.Right) is not long right)
+            throw new SynthesisUnsupported(line, $"call of \"{callee.Name}\"",
+                $"the range of its local \"{local.Name}\" ({range.Left} to/downto {range.Right}) depends on a value known only while running");
+        bool downto = range.Ascending is null ? range.Downto : expressions.Fold(range.Ascending) is long ascending ? ascending == 0 : range.Downto;
+        long count = Math.Max(0, downto ? left - right + 1 : right - left + 1);
+        int unit = Math.Max(1, local.ElementWidth);
+        int width = (int)Math.Max(1, count * unit);
+        // The declared value at its declared width: one element's bits, repeated (a bit_vector's '0', a std_logic_vector's 'U').
+        string element = local.InitialValue is { Length: > 0 } declared && declared.Length >= unit ? declared[..unit] : new string('0', unit);
+        return Ctx.Constant(string.Concat(Enumerable.Repeat(element, (int)Math.Max(1, count))), width);
     }
 
     /// <summary>The objects whose own (previous) value was read before being written: a clocked variable that needs a register.</summary>
@@ -132,8 +172,21 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
 
     public virtual (IrNode Node, ExprSynthesizer Caller)? Actual(IrSignal s) => null;
 
-    public virtual Net? Call(IrFunctionCall call, ExprSynthesizer expressions) =>
-        call.Callee is { } callee ? SubprogramInliner.Function(callee, call, expressions, Ctx, Group, _inlining) : null;
+    public virtual Net? Call(IrFunctionCall call, ExprSynthesizer expressions)
+    {
+        if (call.Callee is { } callee) return SubprogramInliner.Function(callee, call, expressions, Ctx, Group, _inlining);
+        if (call.ShapedBy is not { } shapedBy) return null;
+        // A formal shaped by an actual whose width only its drawing gives (a call): the actuals once, then the body for
+        // their widths, reading those same nets (v3.2.7 L9).
+        var drawn = call.Arguments.Select(a => a is null ? null : expressions.Of(a)).ToList();
+        if (shapedBy([.. drawn.Select(n => n?.Width ?? 0)]) is not { } body)
+        {
+            Ctx.AddDiagnostic("UserFunctionBlackBox", $"function \"{call.Name}\" at line {expressions.Line} is drawn as an opaque constant: "
+                + "a formal takes its range from an actual whose width synthesis does not know", Group, DiagnosticSeverity.Info);
+            return null;
+        }
+        return SubprogramInliner.Function(body, call, expressions, Ctx, Group, _inlining, drawn);
+    }
 
     // ── writes ───────────────────────────────────────────────────────────────────────────
 
@@ -153,6 +206,9 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         {
             case IrOpaque:
             case IrRef:
+                // An integer object keeps its range's width: `cnt := 0; … cnt := cnt + 1` counts on all of it (L2, v3.2.7).
+                if (signal.Type == IrTypeKind.Integer)
+                    value = Ctx.Widen(value, SynthWidth.Of(signal), Group);
                 WrittenWhole.Add(DriveKey.Whole(signal));
                 StaticWrites.Add(DriveKey.Whole(signal));
                 Running[DriveKey.Whole(signal)] = value;
@@ -164,28 +220,15 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
             case IrIndex or IrSlice or IrField when StaticPath(target.Path, expressions) is { } selectors:
                 Insert(signal, selectors, value);
                 return;
-            case IrIndex or IrSlice or IrField when FirstRuntimeIndex(target.Path, expressions) is { } index:
-            {
-                // A word (or bit, or a field of a word) chosen while running: a memory write over the whole object.
-                var whole = DriveKey.Whole(signal);
-                var memIn = Current(whole);
-                var sel = expressions.Of(index);
-                var memOut = Ctx.NewInternal(memIn.Width, Group);
-                var attrs = new Dictionary<string, string>
-                {
-                    ["Element"] = Math.Max(1, signal.ElementWidth).ToString(CultureInfo.InvariantCulture),
-                    ["Source"] = signal.Name,
-                };
-                if (signal.Length > 0) attrs["N"] = signal.Length.ToString(CultureInfo.InvariantCulture);
-                if (signal.Kind == IrObjectKind.Variable) attrs["IsVariable"] = "true";
-                if (target.Path is not IrIndex { Source: IrRef }) attrs["Path"] = target.Name + " " + Describe(target.Path);
-                Ctx.AddCell(CellKind.RAM_WRITE, [new Pin("MemIn", memIn.Id), new Pin("Sel", sel.Id), new Pin("Din", value.Id)],
-                    [new Pin("MemOut", memOut.Id)], Group, attrs);
-                Running[whole] = memOut;
-                WrittenWhole.Add(whole);
-                if (signal.ElementWidth > 0) Memories.Add(whole);
+            case IrIndex { Source: IrIndex { Source: IrRef } outer } word when NestedWord(signal, outer, word, expressions) is { } at:
+                // A word of an array of arrays (`banks(b)(a) <= d`): one memory of every word, at {outer, inner}, as
+                // GHDL elaborates it (before, the outer element was taken as the word, v3.2.7 L6).
+                MemoryWrite(target, signal, at.Sel, value, word.Width, at.Words);
                 return;
-            }
+            case IrIndex or IrSlice or IrField when FirstRuntimeIndex(target.Path, expressions) is { } index:
+                // A word (or bit, or a field of a word) chosen while running: a memory write over the whole object.
+                MemoryWrite(target, signal, expressions.Of(index), value, Math.Max(1, signal.ElementWidth), signal.Length);
+                return;
             default:
                 throw new SynthesisUnsupported(line, $"assignment to '{target.Name}'", "a target whose selectors synthesis does not draw");
         }
@@ -201,7 +244,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         var before = Current(whole);
         var after = Ctx.NewInternal(before.Width, Group);
         Ctx.AddCell(CellKind.BUF, [new Pin("A", before.Id), new Pin("B", part.Id)], [new Pin("Y", after.Id)], Group,
-            SynthWidth.PartAttributes("insert", selectors, signal));
+            SynthWidth.PartAttributes("insert", selectors, signal, part.Width));
         Running[whole] = after;
         StaticWrites.Add(whole);
         if (!Parts.TryGetValue(whole, out var parts)) Parts[whole] = parts = [];
@@ -232,9 +275,61 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
             var q = Ctx.UniqueNetFor(name, width);
             var d = Ctx.NewInternal(width, Group);
             Ctx.AddCell(CellKind.BUF, [new Pin("A", value.Id)], [new Pin("Y", d.Id)], Group,
-                SynthWidth.PartAttributes("slice", selectors, key.Signal));
+                SynthWidth.PartAttributes("slice", selectors, key.Signal, width));
             yield return (q, d);
         }
+    }
+
+    /// <summary>A memory write of <paramref name="value"/> into the word <paramref name="sel"/> of the whole object.</summary>
+    private void MemoryWrite(IrObjectTarget target, IrSignal signal, Net sel, Net value, int element, int words)
+    {
+        var whole = DriveKey.Whole(signal);
+        var memIn = Current(whole);
+        var memOut = Ctx.NewInternal(memIn.Width, Group);
+        var attrs = new Dictionary<string, string>
+        {
+            ["Element"] = element.ToString(CultureInfo.InvariantCulture),
+            ["Source"] = signal.Name,
+        };
+        if (words > 0) attrs["N"] = words.ToString(CultureInfo.InvariantCulture);
+        if (signal.Kind == IrObjectKind.Variable) attrs["IsVariable"] = "true";
+        if (target.Path is not IrIndex { Source: IrRef }) attrs["Path"] = target.Name + " " + Describe(target.Path);
+        Ctx.AddCell(CellKind.RAM_WRITE, [new Pin("MemIn", memIn.Id), new Pin("Sel", sel.Id), new Pin("Din", value.Id)],
+            [new Pin("MemOut", memOut.Id)], Group, attrs);
+        Running[whole] = memOut;
+        WrittenWhole.Add(whole);
+        if (signal.ElementWidth > 0) Memories.Add(whole);
+    }
+
+    /// <summary>
+    /// The word <paramref name="word"/> of an array of arrays as one index into all its words: the outer index above
+    /// the inner one's bits (a power of two of words per element; null otherwise, or when the widths do not say it).
+    /// </summary>
+    private (Net Sel, int Words)? NestedWord(IrSignal signal, IrIndex outer, IrIndex word, ExprSynthesizer expressions)
+    {
+        if (signal.ElementWidth <= 0 || signal.Length <= 0 || outer.Width != signal.ElementWidth || word.Width <= 0
+            || outer.Width % word.Width != 0) return null;
+        int inner = outer.Width / word.Width;
+        if ((inner & (inner - 1)) != 0) return null;
+        int innerBits = System.Numerics.BitOperations.Log2((uint)inner), outerBits = Math.Max(1, (int)Math.Ceiling(Math.Log2(signal.Length)));
+        var high = expressions.Fold(outer.Index) is long k
+            ? Ctx.Constant(Interpreter.Models.LogicVector.FromInteger(k, outerBits), outerBits)
+            : Low(expressions.Of(outer.Index), outerBits);
+        if (innerBits == 0) return (high, signal.Length);
+        var sel = Ctx.NewInternal(outerBits + innerBits, Group);
+        Ctx.AddCell(CellKind.CONCAT, [new Pin("A", high.Id), new Pin("B", Low(expressions.Of(word.Index), innerBits).Id)], [new Pin("Y", sel.Id)], Group);
+        return (sel, signal.Length * inner);
+    }
+
+    // The low `bits` bits of an index (widened when it is narrower).
+    private Net Low(Net index, int bits)
+    {
+        if (index.Width < bits) return Ctx.Widen(index, bits, Group);
+        if (index.Width == bits) return index;
+        var y = Ctx.NewInternal(bits, Group);
+        Ctx.AddCell(CellKind.BUF, [new Pin("A", index.Id)], [new Pin("Y", y.Id)], Group,
+            new Dictionary<string, string> { ["Op"] = "slice", ["Range"] = $"{bits - 1}:0" });
+        return y;
     }
 
     /// <summary>The first index of a target path (from the object outwards) that is read while running, or null.</summary>
@@ -341,9 +436,29 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
             conditions.Add(ChoiceMatcher.Match(selector, alternative.Choices, statement.Matching, expressions));
             branches.Add(walked);
         }
-        Merge(conditions, branches, otherwise);
+        // A case that names every literal of its enumeration and has no `others`: no value is left, so what an object
+        // takes when no choice holds is a don't-care, as GHDL synthesizes it (its default is 'X'; yosys's fsm_detect
+        // then finds such a state register self-resetting, v3.2.7 L4).
+        if (otherwise is null && NamesEveryLiteral(statement))
+            otherwise = branches.SelectMany(b => b).Where(kv => !Running.TryGetValue(kv.Key, out var before) || !ReferenceEquals(before, kv.Value))
+                .Select(kv => kv.Key).Distinct().ToDictionary(k => k, k => Ctx.Constant(new string('-', CurrentWidth(k, branches)), CurrentWidth(k, branches)));
+        Merge(conditions, branches, otherwise, (statement.Selector as IrRef)?.Signal);
         return true;
     }
+
+    private static bool OfStateType(IrSignal signal, IrSignal? selector) =>
+        selector is { EnumLiterals: { } literals } && (signal == selector || signal.EnumLiterals is { } own && own.SequenceEqual(literals, StringComparer.OrdinalIgnoreCase));
+
+    private static bool NamesEveryLiteral(IrCase statement) =>
+        statement.Selector is IrRef { Signal.EnumLiterals: { Count: > 0 } literals }
+        && statement.Alternatives.SelectMany(a => a.Choices).All(c => c is IrChoiceValue)
+        && statement.Alternatives.SelectMany(a => a.Choices).Cast<IrChoiceValue>().Select(c => c.Text.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase) is var named
+        && literals.All(named.Contains);
+
+    // The width an object has in the branches of a case (the first branch that writes it).
+    private static int CurrentWidth(DriveKey key, IReadOnlyList<Dictionary<DriveKey, Net>> branches) =>
+        branches.Select(b => b.GetValueOrDefault(key)).First(n => n is not null)!.Width;
 
     /// <summary>Runs <paramref name="body"/> on a copy of the current values and returns the values after it.</summary>
     public Dictionary<DriveKey, Net> Walk(IReadOnlyList<IrStatement> body)
@@ -363,7 +478,12 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     /// <c>cond1 ? v1 : cond2 ? v2 : … : otherwise</c> (otherwise: the else branch, or the value
     /// before the statement).
     /// </summary>
-    public void Merge(IReadOnlyList<Net> conditions, IReadOnlyList<Dictionary<DriveKey, Net>> branches, Dictionary<DriveKey, Net>? otherwise)
+    /// <remarks>
+    /// <paramref name="selector"/>: the object a <c>case</c> selects on. The undefined default of an object of its enumerated
+    /// type (the state, or its next value in a two-process machine) stays drawn (see <see cref="SynthesisContext.Mux"/>).
+    /// </remarks>
+    public void Merge(IReadOnlyList<Net> conditions, IReadOnlyList<Dictionary<DriveKey, Net>> branches, Dictionary<DriveKey, Net>? otherwise,
+        IrSignal? selector = null)
     {
         var touched = new List<DriveKey>();   // in first-change order: the order the multiplexers are built
         var seen = new HashSet<DriveKey>();
@@ -380,7 +500,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
             var before = Current(key);
             var chain = otherwise?.GetValueOrDefault(key) ?? before;
             for (int i = branches.Count - 1; i >= 0; i--)
-                chain = Ctx.Mux(conditions[i], branches[i].GetValueOrDefault(key) ?? before, chain, Group);
+                chain = Ctx.Mux(conditions[i], branches[i].GetValueOrDefault(key) ?? before, chain, Group, keepUndefined: OfStateType(key.Signal, selector));
             Running[key] = chain;
         }
     }

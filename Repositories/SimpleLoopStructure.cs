@@ -51,7 +51,7 @@ namespace Interpreter.Repositories;
 public class SimpleLoopStructure : ISControl
 {
     /// <summary>The variables in scope during loop body execution.</summary>
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
     /// <summary>The token stream used for parsing the loop structure.</summary>
     private readonly TokenStream _streamer;
     /// <summary>Reader of the loop body (null until <see cref="Syntetize"/> for a stand-alone loop).</summary>
@@ -75,7 +75,7 @@ public class SimpleLoopStructure : ISControl
     /// </summary>
     /// <param name="Variables">The set of variables available in the current scope.</param>
     /// <param name="Tokenizer">The token stream to read the loop structure from.</param>
-    public SimpleLoopStructure(HashSet<Variable> Variables, TokenStream Tokenizer)
+    public SimpleLoopStructure(AnalysisScope Variables, TokenStream Tokenizer)
     {
         _variables = Variables;
         _streamer = Tokenizer;

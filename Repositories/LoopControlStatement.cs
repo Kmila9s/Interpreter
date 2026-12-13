@@ -21,7 +21,7 @@ namespace Interpreter.Repositories;
 /// </summary>
 public abstract class LoopControlStatement : ISControl
 {
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
     private readonly TokenStream _streamer;
 
     /// <summary>The label of the loop it targets, or null for the innermost loop.</summary>
@@ -45,7 +45,7 @@ public abstract class LoopControlStatement : ISControl
     /// <summary>Creates the statement over <paramref name="streamer"/>, positioned at its keyword.</summary>
     /// <param name="variables">The objects visible to the condition.</param>
     /// <param name="streamer">The token stream.</param>
-    protected LoopControlStatement(HashSet<Variable> variables, TokenStream streamer)
+    protected LoopControlStatement(AnalysisScope variables, TokenStream streamer)
     {
         _variables = variables;
         _streamer = streamer;
@@ -84,7 +84,7 @@ public abstract class LoopControlStatement : ISControl
 }
 
 /// <summary>The VHDL <c>exit</c> statement: leaves the innermost (or labelled) loop.</summary>
-public sealed class ExitStatement(HashSet<Variable> variables, TokenStream streamer) : LoopControlStatement(variables, streamer)
+public sealed class ExitStatement(AnalysisScope variables, TokenStream streamer) : LoopControlStatement(variables, streamer)
 {
     /// <inheritdoc/>
     protected override string Keyword => "exit";
@@ -93,7 +93,7 @@ public sealed class ExitStatement(HashSet<Variable> variables, TokenStream strea
 }
 
 /// <summary>The VHDL <c>next</c> statement: skips to the next iteration of the innermost (or labelled) loop.</summary>
-public sealed class NextStatement(HashSet<Variable> variables, TokenStream streamer) : LoopControlStatement(variables, streamer)
+public sealed class NextStatement(AnalysisScope variables, TokenStream streamer) : LoopControlStatement(variables, streamer)
 {
     /// <inheritdoc/>
     protected override string Keyword => "next";

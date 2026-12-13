@@ -1,4 +1,5 @@
 using Interpreter.Interfaces;
+using Interpreter.Models;
 using Interpreter.Repositories;
 using Interpreter.Services;
 using Parser.Models;
@@ -19,8 +20,10 @@ public static class VhdlDesignAdapter
     public const string LanguageId = "vhdl";
 
     // One description per design unit: every reader (the engine, the stimulus builder, synthesis,
-    // the flow diagrams) shares it, so expressions bind to one scope (v3.2.4 D).
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Entity, IrDesign> Described = new();
+    // the flow diagrams) shares it, so expressions bind to one scope (v3.2.4 D). Lowering binds each
+    // IrExpr's scope («the first wins»), so it runs once even when two threads ask at once (v3.2.7 C7b):
+    // the table may make two Lazy, but publishes one, and only the published one lowers.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Entity, Lazy<IrDesign>> Described = new();
 
     /// <summary>
     /// The IR of <paramref name="entity"/>, whose elaborated lines come from <paramref name="lineMap"/>;
@@ -29,7 +32,7 @@ public static class VhdlDesignAdapter
     /// </summary>
     public static IrDesign From(Entity entity, ElaborationLineMap? lineMap = null)
     {
-        var design = Described.GetValue(entity, e => Lower(e, lineMap));
+        var design = Described.GetValue(entity, e => new Lazy<IrDesign>(() => Lower(e, lineMap), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
         if (!ReferenceEquals(design.LineMap, lineMap))
             throw new InvalidOperationException(
                 $"internal: design '{entity.Name}' was already described with another elaboration line map (a unit belongs to one parse)");
@@ -40,7 +43,7 @@ public static class VhdlDesignAdapter
     /// The interface of a unit known only by its declaration (an entity another file declares,
     /// read by the registry's scan): its ports and generics, no body.
     /// </summary>
-    public static IrDesign Interface(string name, IEnumerable<Variable> ports, IEnumerable<Variable> generics)
+    public static IrDesign Interface(DesignContext load, string name, IEnumerable<Variable> ports, IEnumerable<Variable> generics)
     {
         var cells = new Dictionary<IrSignal, Variable>();
         var scope = new IrScope();
@@ -54,6 +57,7 @@ public static class VhdlDesignAdapter
         var portList = ports.Where(p => p is not null).Select(p => Lower(p, IrObjectKind.Port)).ToList();
         return new IrDesign
         {
+            Context = load,
             Language = LanguageId,
             Name = name,
             Ports = portList,
@@ -82,6 +86,7 @@ public static class VhdlDesignAdapter
         if (arch is null)
             return new IrDesign
             {
+                Context = entity.Design,
                 Language = LanguageId,
                 Name = entity.Name,
                 Ports = ports,
@@ -92,7 +97,16 @@ public static class VhdlDesignAdapter
                 HasBody = false,
             };
         // An alias of an object is not an object of its own (G138): its references read and write the target.
-        var signals = arch.Signals.Where(s => s.AliasOf is null).Select(s => Lower(s, s.IsConstant ? IrObjectKind.Constant : IrObjectKind.Signal)).ToList();
+        // Nor is an enumeration literal (a value: GHDL dumps none, UI queue M3).
+        var signals = arch.Signals.Where(s => s.AliasOf is null && s is not EnumLiteral).Select(s => Lower(s, s.IsConstant ? IrObjectKind.Constant : IrObjectKind.Signal)).ToList();
+        // The implicit signals the statements read (`S'delayed(T)`, LRM 16.2.3, G145) are signals of the design,
+        // each driven by its equivalent process (`R <= transport S after T`), a concurrent unit like any other.
+        // A concurrent assignment is lowered once, here: its body gives both what it reads and its unit.
+        var tasks = GenerateBlock.Flatten(arch.Tasks).Select(t => (Task: t, Body: t is IAssignment ? VhdlStatementLowering.Lower([t]) : null)).ToList();
+        var implicitSignals = tasks.SelectMany(t => IrWalk.Descendants(t.Body ?? (t.Task as Process)?.Statements ?? []))
+            .SelectMany(s => IrReads.Objects(s.ReadItems)).OfType<ImplicitSignal>().Distinct().ToList();
+        signals.AddRange(implicitSignals.Select(r => Lower(r, IrObjectKind.Signal)));
+        tasks.AddRange(implicitSignals.Select(r => (Task: (object)r.Driver, Body: (IReadOnlyList<IrStatement>?)null)));
 
         // Sensitivity lists name objects of the architecture scope (compared by name, as VHDL does).
         var byName = new Dictionary<Variable, IrSignal>();
@@ -103,14 +117,19 @@ public static class VhdlDesignAdapter
         HashSet<Variable> objectCells = [.. ports.Concat(signals).Select(s => cells[s])];
         // The names a statement reads: the objects, and the aliases that stand for them (G138).
         HashSet<Variable> readable = [.. objectCells, .. arch.Signals.Where(s => s.AliasOf is not null)];
-        var processes = GenerateBlock.Flatten(arch.Tasks)
-            .Select(task => ProcessOf(task, readable, Named, Lower))
+        var processes = tasks
+            .Select(t => ProcessOf(t.Task, t.Body, readable, Named, Lower))
             .ToList();
         foreach (var process in processes) IrBind.Body(process.Body, scope);
-        HashSet<Variable> visible = [.. objectCells, .. generics.Select(g => cells[g])];
+        // A process's `for` parameters hold their values in the run too (v3.2.7 C3b): a cell each, like its variables.
+        var loopParameters = processes.SelectMany(p => IrWalk.Descendants(p.Body)).OfType<IrLoop>()
+            .Select(l => l.Range?.LoopVar).OfType<Variable>().Distinct()
+            .Select(v => { var signal = scope.Resolve(v)!; cells[signal] = v; return signal; }).ToList();
+        var visible = new AnalysisScope(entity.Design, [.. objectCells, .. generics.Select(g => cells[g])]);
 
         return new IrDesign
         {
+            Context = entity.Design,
             Language = LanguageId,
             Name = entity.Name,
             Ports = ports,
@@ -120,6 +139,7 @@ public static class VhdlDesignAdapter
             LineMap = lineMap,
             // Built last: the process variables are lowered with the processes.
             Cells = new DesignCells(cells, ports.Concat(signals)),
+            LoopParameters = loopParameters,
             Scope = scope,
             BodyName = arch.Name,
             Instances = [.. arch.Instances.Select(i => new IrInstance(i, scope, visible))],
@@ -129,8 +149,11 @@ public static class VhdlDesignAdapter
     /// <summary>The signals read by the actuals of <paramref name="call"/>'s <c>in</c> and <c>inout</c> formals (LRM 11.4).</summary>
     private static IEnumerable<Variable> InputSignals(ProcedureCallStatement call) => IrReads.Signals(call.InputReads ?? [], call.Scope);
 
-    /// <summary>The concurrent unit <paramref name="task"/> (a process or a concurrent statement).</summary>
-    private static IrProcess ProcessOf(object task, HashSet<Variable> objects,
+    /// <summary>
+    /// The concurrent unit <paramref name="task"/> (a process or a concurrent statement); <paramref name="lowered"/>
+    /// is the body of a concurrent assignment, already lowered.
+    /// </summary>
+    private static IrProcess ProcessOf(object task, IReadOnlyList<IrStatement>? lowered, HashSet<Variable> objects,
         Func<IEnumerable<Variable>, List<IrSignal>> named, Func<Variable, IrObjectKind, IrSignal> lower)
     {
         switch (task)
@@ -144,7 +167,7 @@ public static class VhdlDesignAdapter
                     SourceLine = p.SourceLine,
                     Origin = IrProcessOrigin.Equivalent,
                     SensitivityKind = IrSensitivityKind.Wait,
-                    Body = [.. p.Statements, new IrWait(WaitForStatement.On(InputSignals(call), call.SourceLine)) { SourceLine = call.SourceLine }],
+                    Body = [.. p.Statements, IrWait.OnSignals(InputSignals(call), [], call.SourceLine)],
                 };
             case Process p:
                 bool waits = p.FirstWait is not null;
@@ -160,19 +183,19 @@ public static class VhdlDesignAdapter
                         : p.IsEquivalent ? IrSensitivityKind.Implicit
                         : IrSensitivityKind.Explicit,
                     Sensitivity = waits ? [] : named([.. p.SensitiveList, .. partSignals]),
-                    SensitivityParts = waits ? [] : p.SensitiveParts,
+                    SensitivityPartReads = waits ? [] : [.. p.SensitiveParts.Select(s => s.Value)],
                     PartSignals = waits ? [] : named(partSignals),
-                    Variables = [.. p.Variables.Where(v => v.AliasOf is null).Select(v => lower(v, v.IsConstant ? IrObjectKind.Constant : IrObjectKind.Variable))],
+                    Variables = [.. p.Variables.Where(v => v.AliasOf is null && v is not EnumLiteral).Select(v => lower(v, v.IsConstant ? IrObjectKind.Constant : IrObjectKind.Variable))],
                     // R1 under rule 26: a process with a list that also waits keeps the list as its final wait.
                     Body = waits && p.HasSensitivityList
-                        ? [.. p.Statements, new IrWait(WaitForStatement.On(p.SensitiveList, p.SensitiveParts, p.SourceLine)) { SourceLine = p.SourceLine }]
+                        ? [.. p.Statements, IrWait.OnSignals(p.SensitiveList, p.SensitiveParts, p.SourceLine)]
                         : p.Statements,
                 };
             case IAssignment assignment:
             {
                 // A concurrent assignment is sensitive to what it reads (LRM 11.6), from its compiled
                 // pieces (v3.2.5 D5); reading the time (now, 'stable…) it runs every delta.
-                var body = VhdlStatementLowering.Lower([task]);
+                var body = lowered ?? VhdlStatementLowering.Lower([task]);
                 var items = ((IrAssign)body[0]).ReadItems.ToList();
                 bool everyDelta = IrReads.ReadsTime(items);
                 return new IrProcess

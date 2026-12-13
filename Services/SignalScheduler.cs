@@ -7,8 +7,14 @@ namespace Interpreter.Services;
 /// <summary>Delay mechanism of a signal assignment (<c>transport</c> or <c>[reject t] inertial</c>, the default).</summary>
 public enum DelayMechanism { Inertial, Transport }
 
-/// <summary>One element of a waveform: <c>value after t</c>, the delay in femtoseconds (<paramref name="AfterFs"/> = 0: the next delta).</summary>
-public readonly record struct WaveformElement(object Value, long AfterFs);
+/// <summary>One element of a waveform: <c>value after t</c>, packed, the delay in femtoseconds (<paramref name="AfterFs"/> = 0: the next delta).</summary>
+public readonly record struct WaveformElement(IrValue Value, long AfterFs);
+
+/// <summary>
+/// One element of a waveform as a target writes it (<see cref="SignalScheduler.ScheduleWaveform"/>): the value encoded for the
+/// signal or part written, not yet packed as a driving value, and its delay in femtoseconds.
+/// </summary>
+public readonly record struct AssignedElement(object? Value, long AfterFs);
 
 /// <summary>
 /// The signal update machinery of the delta-cycle engine, with VHDL's driver
@@ -61,6 +67,8 @@ public class SignalScheduler
     private sealed class SignalDrivers
     {
         public required Variable Signal;
+        /// <summary>The cell that holds the signal's value in the attached run (<see cref="Attach"/>); null for an object outside a run's store.</summary>
+        public StoreCell? Cell;
         public readonly List<Driver> Drivers = [];
         /// <summary>True for a resolved type (std_logic…): looked up once, at the first driver.</summary>
         public bool? Resolved;
@@ -72,12 +80,11 @@ public class SignalScheduler
         /// <summary><paramref name="value"/> packed as a value of this signal.</summary>
         public IrValue Pack(object? value) => IrValues.Of(value, Kind, Signal.EnumLiterals);
 
-        /// <summary>
-        /// An assigned <paramref name="value"/> packed as a driving value: the whole signal's (an
-        /// <c>(others => c)</c> taking the signal's width), or a part's characters.
-        /// </summary>
-        public IrValue PackAssigned(object? value, bool part) =>
-            Pack(part || value is null ? value : HdlLiteral.ExpandOthers(value, Signal.Size));
+        /// <summary>The value the signal holds now: its run cell's, or its own.</summary>
+        public IrValue Current => Cell?.Packed ?? Pack(Signal.Value);
+
+        /// <summary>An assigned <paramref name="value"/> (the whole signal's, or a part's characters) packed as a driving value.</summary>
+        public IrValue PackAssigned(object? value) => Pack(value);
     }
 
     /// <summary>Owner of writes made outside any process (tests, legacy callers).</summary>
@@ -90,7 +97,7 @@ public class SignalScheduler
     private readonly Dictionary<Variable, SignalDrivers> _signals = new(ReferenceEqualityComparer.Instance);
     private readonly List<SignalDrivers> _active = [];
     private readonly HashSet<SignalDrivers> _activeSet = new(ReferenceEqualityComparer.Instance);
-    private readonly SortedDictionary<ulong, List<SignalDrivers>> _future = [];
+    private readonly TimeQueue<SignalDrivers> _future = new();
     private readonly object _lock = new();
     private long _seq;
     private int _pendingNow;
@@ -139,7 +146,7 @@ public class SignalScheduler
     /// <param name="sourceLine">1-based source line of the statement (0 = unknown).</param>
     /// <param name="span">The part written (start and width in the value string), or null for the whole signal.</param>
     public void Schedule(Variable target, object newValue, int sourceLine = 0, (int Start, int Width)? span = null) =>
-        ScheduleWaveform(target, [new WaveformElement(newValue, 0)], sourceLine, span, wholeDriver: false, DelayMechanism.Inertial, -1);
+        ScheduleWaveform(target, [new AssignedElement(newValue, 0)], sourceLine, span, wholeDriver: false, DelayMechanism.Inertial, -1);
 
     /// <summary>
     /// Schedules a waveform (<c>v1 after t1, v2 after t2, …</c>) on the
@@ -150,7 +157,8 @@ public class SignalScheduler
     /// (<paramref name="rejectFs"/>, or the first delay when negative) are
     /// deleted too unless they lead, with the new value, up to it.
     /// </summary>
-    public void ScheduleWaveform(Variable target, IReadOnlyList<WaveformElement> elements, int sourceLine,
+    /// <param name="elements">The values as written (the whole signal's, or a part's characters), packed here as driving values of its type, and their delays.</param>
+    public void ScheduleWaveform(Variable target, IReadOnlyList<AssignedElement> elements, int sourceLine,
         (int Start, int Width)? span, bool wholeDriver, DelayMechanism mechanism, long rejectFs)
     {
         if (elements.Count == 0) return;
@@ -166,7 +174,7 @@ public class SignalScheduler
                     Now = e.AfterFs <= 0,
                     AtFs = e.AfterFs <= 0 ? _nowFs : _nowFs + (ulong)e.AfterFs,
                     Span = span,
-                    Value = signal.PackAssigned(e.Value, span is not null),
+                    Value = signal.PackAssigned(e.Value),
                     Line = CallSiteLine ?? sourceLine,
                     Seq = ++_seq,
                 };
@@ -179,11 +187,20 @@ public class SignalScheduler
                 }
                 else
                 {
-                    if (!_future.TryGetValue(t.AtFs, out var list)) _future[t.AtFs] = list = [];
-                    list.Add(signal);
+                    _future.Add(t.AtFs, signal);
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Creates <paramref name="owner"/>'s driver of <paramref name="target"/> (its <paramref name="span"/>, or the whole
+    /// signal) before it assigns (v3.2.7 G150, LRM 14.7.2): it drives the signal's initial value until then.
+    /// </summary>
+    /// <exception cref="SimulationRuntimeException">An unresolved signal gets a second driver (several sources, at <paramref name="line"/>).</exception>
+    internal void DeclareDriver(Variable target, object owner, (int Start, int Width)? span, bool wholeDriver, int line)
+    {
+        lock (_lock) DriverOf(SignalOf(target), owner, span, wholeDriver, line);
     }
 
     /// <summary>
@@ -198,20 +215,32 @@ public class SignalScheduler
         {
             var signal = SignalOf(target);
             var driver = DriverOf(signal, ExternalOwner, span, wholeDriver: false, line: 0);
-            Drive(signal, driver, span, signal.PackAssigned(value, span is not null));
+            Drive(signal, driver, span, signal.PackAssigned(value));
             Write(signal, Resolved(signal));
         }
+    }
+
+    // The run whose cells the signals' resolved values go to (v3.2.7 C3b); null: the objects' own values (a test's scheduler).
+    private SignalStore? _store;
+
+    /// <summary>Makes this scheduler write the resolved values of the design's signals to <paramref name="store"/>'s cells (a run's).</summary>
+    internal void Attach(SignalStore store)
+    {
+        lock (_lock) _store = store;
     }
 
     private SignalDrivers SignalOf(Variable target)
     {
         if (!_signals.TryGetValue(target, out var signal))
+        {
             _signals[target] = signal = new SignalDrivers
             {
                 Signal = target,
-                Initial = StoreCell.PackedOf(target),
+                Cell = target.SlotOwner is DesignCells cells ? _store?.CellOf(cells, target.SlotIndex) : null,
                 Kind = Ir.Vhdl.VhdlTypes.KindOf(target),
             };
+            signal.Initial = signal.Current;
+        }
         return signal;
     }
 
@@ -230,14 +259,14 @@ public class SignalScheduler
     /// </summary>
     private static IrValue Write(SignalDrivers signal, IrValue packed)
     {
-        if (StoreCell.Of(signal.Signal) is { } cell)
+        if (signal.Cell is { } cell)
         {
             cell.Write(packed);
             return packed;
         }
         // An object outside a run's store (a test's own scheduler): its setter fits the value to its shape.
         signal.Signal.Value = Operator.Box(packed, null)!;
-        return StoreCell.PackedOf(signal.Signal);
+        return signal.Current;
     }
 
     /// <summary>
@@ -246,8 +275,20 @@ public class SignalScheduler
     /// to cover the part written. A second driver of an unresolved type is the
     /// «several sources for unresolved signal» error of GHDL's elaboration.
     /// </summary>
-    private static SimulationRuntimeException SeveralSources(SignalDrivers signal, int line) =>
-        new($"several sources for unresolved signal \"{signal.Signal.Name}\"", line);
+    // GHDL's «several sources» (it rejects the design when it elaborates), with the drivers: the ones the signal
+    // has and the one that is added now (owner), and what to do.
+    private static SimulationRuntimeException SeveralSources(SignalDrivers signal, int line, object owner)
+    {
+        var others = signal.Drivers.Where(d => !ReferenceEquals(d.Owner, owner)).Select(d => Who(d.Owner)).Distinct();
+        return new($"several sources for unresolved signal \"{signal.Signal.Name}\": driven by {string.Join(", ", others)} and by {Who(owner)} " +
+                   "(LRM 14.7.2: a signal of an unresolved type has one driver per element); drive it from one process, or declare it of a resolved type (std_logic, std_logic_vector)", line);
+    }
+
+    // A driver's owner as the user knows it: a process or concurrent statement (its own text), the outside stimulus, or a write outside any process.
+    private static string Who(object owner) =>
+        ReferenceEquals(owner, ExternalOwner) ? "the outside stimulus"
+        : ReferenceEquals(owner, AnonymousOwner) ? "a write outside any process"
+        : owner.ToString() ?? "a process";
 
     // True when another driver of the signal already drives an element of span.
     private static bool OverlapsAnother(SignalDrivers signal, Driver driver, (int Start, int Width) span)
@@ -274,29 +315,27 @@ public class SignalScheduler
         {
             bool partial = span is not null && !wholeDriver;
             if (!resolved && signal.Drivers.Count > 0 && (!partial || signal.Drivers.Exists(d => d.Covers is null)))
-                throw SeveralSources(signal, line);
+                throw SeveralSources(signal, line, owner);
             driver = new Driver { Owner = owner, Value = signal.Initial };
-            if (partial) driver.Covers = new bool[Width(signal.Signal)];
+            if (partial) driver.Covers = new bool[signal.Current.ToString().Length];
             signal.Drivers.Add(driver);
         }
         if (driver.Covers is { } covers)
         {
             if (span is { } s && !wholeDriver)
             {
-                if (!resolved && signal.Drivers.Count > 1 && OverlapsAnother(signal, driver, s)) throw SeveralSources(signal, line);
+                if (!resolved && signal.Drivers.Count > 1 && OverlapsAnother(signal, driver, s)) throw SeveralSources(signal, line, owner);
                 for (int i = s.Start; i < s.Start + s.Width && i < covers.Length; i++) covers[i] = true;
                 if (Array.TrueForAll(covers, c => c)) driver.Covers = null;   // every element: the fast path
             }
             else
             {
-                if (!resolved && signal.Drivers.Count > 1) throw SeveralSources(signal, line);
+                if (!resolved && signal.Drivers.Count > 1) throw SeveralSources(signal, line, owner);
                 driver.Covers = null;
             }
         }
         return driver;
     }
-
-    private static int Width(Variable v) => v.Value?.ToString()?.Length ?? 0;
 
     /// <summary>
     /// Deletes the transactions <paramref name="t"/> preempts on its driver:
@@ -392,7 +431,7 @@ public class SignalScheduler
                     }
                     if (n > 0) w.RemoveRange(0, n);
                 }
-                var before = StoreCell.PackedOf(signal.Signal);
+                var before = signal.Current;
                 var after = Resolved(signal);
                 if (before != after && before != Write(signal, after))
                 {
@@ -416,7 +455,7 @@ public class SignalScheduler
     {
         var drivers = signal.Drivers;
         if (drivers.Count == 1 && drivers[0].Covers is null) return drivers[0].Value;
-        string current = StoreCell.PackedOf(signal.Signal).ToString();
+        string current = signal.Current.ToString();
         var result = current.ToCharArray();
         var driven = new bool[result.Length];
         foreach (var d in drivers)
@@ -443,11 +482,9 @@ public class SignalScheduler
         lock (_lock)
         {
             _nowFs = nowFs;
-            while (_future.Count > 0)
+            while (_future.TryTakeDue(nowFs, out var due))
             {
-                var first = _future.First();
-                if (first.Key > nowFs) break;
-                foreach (var signal in first.Value)
+                foreach (var signal in due)
                 {
                     bool any = false;
                     foreach (var driver in signal.Drivers)
@@ -455,7 +492,6 @@ public class SignalScheduler
                             if (!t.Now && t.AtFs <= nowFs) { t.Now = true; _pendingNow++; any = true; }
                     if (any) Activate(signal);
                 }
-                _future.Remove(first.Key);
             }
         }
     }
@@ -481,33 +517,6 @@ public class SignalScheduler
     /// <summary>The next instant (fs) at which a transaction is scheduled, or null.</summary>
     public ulong? NextScheduledFs
     {
-        get { lock (_lock) return _future.Count > 0 ? _future.Keys.First() : null; }
-    }
-
-    /// <summary>Forgets every driver and pending transaction.</summary>
-    public void Clear()
-    {
-        lock (_lock)
-        {
-            _signals.Clear();
-            _active.Clear();
-            _activeSet.Clear();
-            _future.Clear();
-            _pendingNow = 0;
-        }
-    }
-
-    /// <summary>Drops the transactions due in the next delta.</summary>
-    public void ClearCurrent()
-    {
-        lock (_lock)
-        {
-            foreach (var signal in _active)
-                foreach (var driver in signal.Drivers)
-                    driver.Waveform.RemoveAll(t => t.Now);
-            _active.Clear();
-            _activeSet.Clear();
-            _pendingNow = 0;
-        }
+        get { lock (_lock) return _future.Earliest; }
     }
 }

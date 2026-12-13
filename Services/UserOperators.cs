@@ -12,9 +12,10 @@ namespace Interpreter.Services;
 internal static class UserOperators
 {
     /// <summary><paramref name="postfix"/> with each operator that has a user declaration for its operands replaced by its call.</summary>
-    public static object[] Apply(object[] postfix, HashSet<Variable> scope, int line)
+    public static object[] Apply(object[] postfix, AnalysisScope scope, int line)
     {
-        if (!postfix.Any(p => p is Operator op && PackageRegistry.Instance.Overloads(Name(op)).Count > 0)) return postfix;
+        var packages = scope.Design.Packages;
+        if (!postfix.Any(p => p is Operator op && packages.Overloads(Name(op)).Count > 0)) return postfix;
         var output = new List<object>(postfix.Length);
         var starts = new Stack<int>();   // where each operand on the evaluation stack starts in output
         foreach (var item in postfix)
@@ -34,13 +35,13 @@ internal static class UserOperators
             {
                 int end = i + 1 < arity ? bounds[i + 1] : output.Count;
                 var items = output.GetRange(bounds[i], end - bounds[i]);
-                operands[i] = new Ir.IrExpr([.. items], string.Join(" ", items), line);
+                operands[i] = new Ir.IrExpr([.. items], string.Join(" ", items), line, packages);
             }
             starts.Push(bounds[0]);
             // A sign is the binary operator over a zero (ExpressionCompiler.WithUnarySigns): `-a` is the unary "-" of a.
             if (arity == 2 && operands[0].Postfix is [SignZero])
                 operands = [operands[1]];
-            if (OverloadResolution.ResolveOperator(Name(op), operands) is { } function)
+            if (OverloadResolution.ResolveOperator(scope, Name(op), operands, line) is { } function)
             {
                 output.RemoveRange(bounds[0], output.Count - bounds[0]);
                 output.Add(new DeferredUserFunction(function, operands, scope, line));

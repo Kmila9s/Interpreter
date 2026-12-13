@@ -10,6 +10,6 @@ namespace Interpreter.Models;
 /// </summary>
 public interface IDeferredOperand
 {
-    /// <summary>The operand's value now.</summary>
-    Variable Evaluate();
+    /// <summary>The operand's value now, in <paramref name="ctx"/>.</summary>
+    Variable Evaluate(Ir.Values.EvalContext ctx);
 }

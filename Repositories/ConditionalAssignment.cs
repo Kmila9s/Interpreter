@@ -51,7 +51,7 @@ public class ConditionalBranch
 public class ConditionalAssignment : ISControl, IAssignment
 {
     /// <summary>The variables in scope during condition and value evaluation.</summary>
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
 
     /// <summary>Each branch's compiled assignment.</summary>
     internal IEnumerable<Operation> Assignments => _target.Assignments;
@@ -61,9 +61,6 @@ public class ConditionalAssignment : ISControl, IAssignment
 
     /// <summary>The compiled assignment of <paramref name="branch"/>, or null when it did not compile.</summary>
     internal Operation? AssignmentOf(ConditionalBranch branch) => _target.CompiledFor(branch);
-
-    /// <summary>An aggregate target <c>(a, b) &lt;= …</c>, or null.</summary>
-    internal AggregateTarget? AggregateDestination => _target.Aggregate;
 
     /// <summary>True for a VHDL-2008 conditional variable assignment (<c>:=</c>).</summary>
     internal bool IsVariableAssignment => _target.Operator == ":=";
@@ -76,13 +73,10 @@ public class ConditionalAssignment : ISControl, IAssignment
     /// <summary>
     /// Gets the target variable.
     /// </summary>
-    public Variable? Target => _target.Destination?.Base;
+    public Variable? Target => (_target.Destination as AssignmentTarget)?.Base;
 
-    /// <summary>The written target resolved (whole, or the bit/range written); null when undeclared.</summary>
-    public AssignmentTarget? Destination => _target.Destination;
-
-    /// <summary>True for an aggregate target <c>(a, b) &lt;= …</c> (G55).</summary>
-    public bool HasAggregateTarget => _target.IsAggregate;
+    /// <summary>The written target resolved (whole, a bit/range, or an aggregate of them); null when undeclared.</summary>
+    public Ir.IrTarget? Destination => _target.Destination;
 
     /// <summary>
     /// Gets the list of conditional branches.
@@ -95,7 +89,7 @@ public class ConditionalAssignment : ISControl, IAssignment
     /// </summary>
     /// <param name="variables">The variables in scope.</param>
     /// <param name="target">The target as written.</param>
-    public ConditionalAssignment(HashSet<Variable> variables, string target)
+    public ConditionalAssignment(AnalysisScope variables, string target)
     {
         _variables = variables;
         _target = new BranchTarget<ConditionalBranch>(variables);
@@ -103,7 +97,7 @@ public class ConditionalAssignment : ISControl, IAssignment
     }
 
     /// <summary>True when the target names a declared object (or an aggregate of them): an assignment to anything else does nothing.</summary>
-    internal bool TargetDeclared => _target.IsDeclared;
+    internal bool TargetDeclared => _target.Destination is not null;
 
     /// <summary>The assignment of <paramref name="branch"/>, compiled now if the analysis could not check it (see <see cref="BranchTarget{TBranch}.Prepared"/>).</summary>
     internal Operation Prepared(ConditionalBranch branch) => _target.Prepared(branch, branch.ValueExpression);
@@ -120,7 +114,7 @@ public class ConditionalAssignment : ISControl, IAssignment
     /// <param name="operation">The raw operation string like "target &lt;= val1 when cond1 else val2".</param>
     /// <param name="variables">The variables in scope.</param>
     /// <returns>A new ConditionalAssignment instance, or null if not a conditional assignment.</returns>
-    public static ConditionalAssignment? TryParse(string operation, HashSet<Variable> variables, int sourceLine = 0)
+    public static ConditionalAssignment? TryParse(string operation, AnalysisScope variables, int sourceLine = 0)
     {
         // Check if this contains 'when' keyword (indicating conditional assignment)
         if (!operation.Contains("when", StringComparison.OrdinalIgnoreCase))

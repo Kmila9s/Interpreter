@@ -14,10 +14,10 @@ namespace Interpreter.Repositories;
 /// </summary>
 internal sealed class BranchTarget<TBranch> where TBranch : notnull
 {
-    private readonly HashSet<Variable> _scope;
+    private readonly AnalysisScope _scope;
     private readonly Dictionary<TBranch, Operation> _assignments = new();
 
-    public BranchTarget(HashSet<Variable> scope) => _scope = scope;
+    public BranchTarget(AnalysisScope scope) => _scope = scope;
 
     /// <summary>Each branch's compiled assignment (its waveform holds the branch's delays).</summary>
     public IEnumerable<Operation> Assignments => _assignments.Values;
@@ -28,17 +28,8 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
     /// <summary>The target as written, with any index or range (<c>y</c>, <c>y(0)</c>, <c>v(3 downto 2)</c>).</summary>
     public string Text { get; private set; } = string.Empty;
 
-    /// <summary>The target resolved; null when undeclared.</summary>
-    public AssignmentTarget? Destination { get; private set; }
-
-    /// <summary>The aggregate target <c>(a, b)</c> of declared objects (G55); null for a name target.</summary>
-    public AggregateTarget? Aggregate { get; private set; }
-
-    /// <summary>True for an aggregate target.</summary>
-    public bool IsAggregate => Aggregate is not null;
-
-    /// <summary>True when the target is a declared object or an aggregate of them.</summary>
-    public bool IsDeclared => Destination is not null || IsAggregate;
+    /// <summary>The target resolved — a declared object or part, or an aggregate of them (G55); null when undeclared.</summary>
+    public Ir.IrTarget? Destination { get; private set; }
 
     /// <summary>The delay mechanism written after <c>&lt;=</c> (with the first branch), applied to every branch.</summary>
     private string _mechanism = string.Empty;
@@ -64,8 +55,7 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
     public void Set(string text)
     {
         Text = text.Trim();
-        Destination = AssignmentTarget.Resolve(Text, _scope);
-        Aggregate = Destination is null ? AggregateTarget.TryParse(Text, _scope, 0) : null;
+        Destination = Ir.IrTarget.Resolve(Text, _scope, 0);
     }
 
     /// <summary>
@@ -107,7 +97,7 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
             // Best effort (a valid design must not be rejected by Kmila's own failure here): the
             // assignment is built again when the IR is built (Prepared); if it still fails, the
             // branch stops the run with that reason when it runs. The log says why it was not checked now.
-            SkipDiagnosticLog.Instance.AddWarning("VHD-BRANCH-UNCHECKED", Text,
+            _scope.Diagnostics.AddWarning("VHD-BRANCH-UNCHECKED", Text,
                 $"the assignment '{AssignmentText(value)}' could not be checked when analysed ({e.GetType().Name}: {e.Message}); it is built again with the design's IR, and if it still fails the branch stops the run with that reason", sourceLine);
         }
     }

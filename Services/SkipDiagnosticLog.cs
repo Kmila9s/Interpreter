@@ -53,54 +53,45 @@ public sealed record SkipDiagnostic(SkipSeverity Severity, string Code, string S
 }
 
 /// <summary>
-/// Process-wide collector of "we silently skipped this VHDL construct"
+/// A load's collector (<see cref="DesignContext.Diagnostics"/>) of "we silently skipped this VHDL construct"
 /// notices. The parser/synthesizer used to drop function bodies, alias
 /// declarations, attribute specs, and so on without telling anyone — leaving
 /// users wondering why their netlist was wrong. This log gives them an
 /// auditable trail.
 /// </summary>
 /// <remarks>
-/// Cleared between fixtures by the same code that clears
-/// <see cref="EntityRegistry"/> / <see cref="PackageRegistry"/> /
-/// <see cref="FunctionRegistry"/>. Test runners drain and print after each
-/// file; the eventual editor integration consumes the same channel and
-/// converts each entry into a Monaco marker.
+/// One per load, reached through the analysis that writes to it (<see cref="AnalysisScope.Diagnostics"/>) or the load
+/// that reads it. Test runners drain and print after each file; the editor converts each entry into a marker.
 /// </remarks>
 public sealed class SkipDiagnosticLog
 {
-    private static readonly SkipDiagnosticLog _instance = new();
-    /// <summary>Process-wide singleton.</summary>
-    public static SkipDiagnosticLog Instance => _instance;
+    private readonly List<SkipDiagnostic> _entries;
 
-    private readonly List<SkipDiagnostic> _entries = new();
+    // The file a notice without one is placed in (InFile); null: the analysed text itself.
+    private readonly string? _file;
 
-    // The parser raises the forms GHDL rejects that it reads anyway; they join this log.
-    private SkipDiagnosticLog() =>
-        Parser.Models.ParserNotices.NonConforming += (code, subject, ghdl, executedAs, line) =>
-            AddConformance(code, subject, ghdl, executedAs, line);
+    internal SkipDiagnosticLog() : this([], null) { }
+
+    private SkipDiagnosticLog(List<SkipDiagnostic> entries, string? file)
+    {
+        _entries = entries;
+        _file = file;
+    }
+
+    /// <summary>The forms GHDL rejects that the parser reads anyway join this log (<see cref="DesignContext"/> hands it to the parser).</summary>
+    internal void OnParserNotice(string code, string subject, string ghdl, string executedAs, int line) =>
+        AddConformance(code, subject, ghdl, executedAs, line);
 
     /// <summary>Records a single diagnostic.</summary>
     public void Add(SkipSeverity severity, string code, string subject, string message, int line = 0, string? file = null)
-        => _entries.Add(new SkipDiagnostic(severity, code, subject, message, line, file ?? t_file));
-
-    // The file of the text being read when it is not the design's (a subprogram body of a package in another file).
-    [ThreadStatic] private static string? t_file;
+        => _entries.Add(new SkipDiagnostic(severity, code, subject, message, line, file ?? _file));
 
     /// <summary>
-    /// While the returned scope lasts, a notice without a file is placed in <paramref name="file"/>: the body of a
-    /// subprogram of another file (an IEEE package read verbatim, C24b) reports its own lines in its own file.
+    /// This log, placing a notice without a file in <paramref name="file"/> (null: this log itself): the body of a
+    /// subprogram of another file (an IEEE package read verbatim, C24b) reports its own lines in its own file. The
+    /// view shares this log's entries (v3.2.7 C3c2: passed by the analysis, <see cref="AnalysisScope.Diagnostics"/>).
     /// </summary>
-    public static IDisposable InFile(string? file)
-    {
-        string? previous = t_file;
-        t_file = file ?? previous;
-        return new FileScope(previous);
-    }
-
-    private sealed class FileScope(string? previous) : IDisposable
-    {
-        public void Dispose() => t_file = previous;
-    }
+    public SkipDiagnosticLog InFile(string? file) => file is null || file == _file ? this : new(_entries, file);
 
     /// <summary>Convenience for the very common Info severity.</summary>
     public void AddInfo(string code, string subject, string message, int line = 0, string? file = null)
@@ -130,9 +121,6 @@ public sealed class SkipDiagnosticLog
 
     /// <summary>Read-only view of accumulated entries.</summary>
     public IReadOnlyList<SkipDiagnostic> Entries => _entries;
-
-    /// <summary>Drops every entry. Called between fixtures.</summary>
-    public void Clear() => _entries.Clear();
 
     /// <summary>
     /// Snapshots the current entries and clears the internal store. Useful

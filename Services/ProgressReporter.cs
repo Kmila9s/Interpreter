@@ -141,25 +141,20 @@ public class ProgressEventArgs : EventArgs
 /// <remarks>
 /// <para>Usage example:</para>
 /// <code>
-/// // Subscribe to progress updates
-/// ProgressReporter.Instance.ProgressChanged += (sender, e) =>
+/// // Subscribe to the progress of one load (DesignContext.Progress)
+/// var progress = new ProgressReporter();
+/// progress.ProgressChanged += (sender, e) =>
 /// {
 ///     var (progress, message) = e.Update.ToTuple();
 ///     Console.WriteLine($"{progress:P0} - {message}");
 /// };
 ///
-/// // Report progress from anywhere
-/// ProgressReporter.Instance.Report(0.5f, "Parsing architecture", ProcessingPhase.ParsingArchitecture);
+/// // Report progress from the analysis of that load
+/// design.Progress.Report(0.5f, "Parsing architecture", ProcessingPhase.ParsingArchitecture);
 /// </code>
 /// </remarks>
 public class ProgressReporter
 {
-    private static readonly Lazy<ProgressReporter> _instance = new(() => new ProgressReporter());
-
-    /// <summary>
-    /// Gets the singleton instance of the ProgressReporter.
-    /// </summary>
-    public static ProgressReporter Instance => _instance.Value;
 
     /// <summary>
     /// Event raised when progress is updated.
@@ -237,7 +232,8 @@ public class ProgressReporter
         { ProcessingPhase.Completed,            (0.95f, 1.00f) },
     };
 
-    private ProgressReporter() { }
+    /// <summary>A reporter of one compilation (its host subscribes to its events).</summary>
+    public ProgressReporter() { }
 
     /// <summary>
     /// Reports a progress update.

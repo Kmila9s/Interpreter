@@ -12,11 +12,12 @@ namespace Interpreter.Models;
 /// </summary>
 public abstract class CompiledChoice
 {
-    /// <summary>True when the selector's current value <paramref name="selector"/> is this choice.</summary>
+    /// <summary>True when the selector's current value <paramref name="selector"/> is this choice in the run of <paramref name="ctx"/>.</summary>
+    /// <param name="ctx">The run's evaluation (a choice naming an object reads it there).</param>
     /// <param name="selector">The selector's value, without quotes.</param>
     /// <param name="matching">VHDL-2008 matching case (<c>case?</c>): <c>-</c> is a don't-care.</param>
     /// <param name="numeric">Compare as integers when both sides are numbers (expression selector).</param>
-    public abstract bool Matches(string selector, bool matching, bool numeric);
+    internal abstract bool Matches(Ir.Values.EvalContext ctx, string selector, bool matching, bool numeric);
 
     /// <summary>True when whether it matches depends only on the selector's value (not on an object that changes).</summary>
     internal virtual bool IsStatic => true;
@@ -24,11 +25,15 @@ public abstract class CompiledChoice
     /// <summary>This choice in the IR (v3.2.4 D): a value, an object read while simulating, or a range.</summary>
     internal abstract Ir.Expressions.IrChoice View(Ir.IrScope scope);
 
+    /// <summary>The choices of one alternative (of a <c>case</c> or a <c>with … select</c>), each resolved once.</summary>
+    public static IReadOnlyList<CompiledChoice> ResolveAll(IEnumerable<string> choices, AnalysisScope scope) =>
+        [.. choices.Select(c => Resolve(c, scope))];
+
     /// <summary>
     /// Resolves <paramref name="text"/>, one choice as written, against <paramref name="scope"/>:
     /// literal bits first, then an object in scope, then a package constant, else the text.
     /// </summary>
-    public static CompiledChoice Resolve(string text, HashSet<Variable> scope)
+    public static CompiledChoice Resolve(string text, AnalysisScope scope)
     {
         string clean = text.Trim();
         if (RangeParts(clean) is var (left, right) && Bound(left, scope) is long l && Bound(right, scope) is long r)
@@ -37,7 +42,7 @@ public abstract class CompiledChoice
         var obj = scope.Find(clean);
         if (obj is { IsConstant: false }) return new LiveChoice(obj);
         if (obj is not null) return new FixedChoice(ValueText(obj));
-        if (PackageRegistry.Instance.GetConstant(clean) is { Value: not null } pkg) return new FixedChoice(ValueText(pkg));
+        if (scope.Design.Packages.GetConstant(clean) is { Value: not null } pkg) return new FixedChoice(ValueText(pkg));
         return new FixedChoice(clean);
     }
 
@@ -49,7 +54,7 @@ public abstract class CompiledChoice
     /// first whose choices match, else the <c>others</c> one; -1 when none. The single selection
     /// rule of <c>case</c> and <c>with … select</c>.
     /// </summary>
-    public static int Select<T>(IReadOnlyList<T> alternatives, Func<T, bool> isOthers, Func<T, IReadOnlyList<CompiledChoice>> choices,
+    internal static int Select<T>(Ir.Values.EvalContext ctx, IReadOnlyList<T> alternatives, Func<T, bool> isOthers, Func<T, IReadOnlyList<CompiledChoice>> choices,
         string selector, bool matching, bool numeric)
     {
         int others = -1;
@@ -57,7 +62,7 @@ public abstract class CompiledChoice
         {
             if (isOthers(alternatives[i])) { if (others < 0) others = i; continue; }
             foreach (var choice in choices(alternatives[i]))
-                if (choice.Matches(selector, matching, numeric)) return i;
+                if (choice.Matches(ctx, selector, matching, numeric)) return i;
         }
         return others;
     }
@@ -74,17 +79,17 @@ public abstract class CompiledChoice
     }
 
     /// <summary>A range bound: an integer, a constant, or an expression over constants.</summary>
-    private static long? Bound(string text, HashSet<Variable> scope)
+    private static long? Bound(string text, AnalysisScope scope)
     {
         if (HdlLiteral.TryParseInt(text, out long n)) return n;
-        return StaticExpression.TryEvaluate(text, StaticExpression.ConstantsIn(scope), out long folded) ? folded : null;
+        return StaticExpression.TryEvaluate(text, StaticExpression.ConstantsIn(scope.Design.Packages, scope), out long folded) ? folded : null;
     }
 
     private static string ValueText(Variable v) => CaseChoice.Clean(v.Value?.ToString() ?? string.Empty);
 
     private sealed class FixedChoice(string value) : CompiledChoice
     {
-        public override bool Matches(string selector, bool matching, bool numeric) =>
+        internal override bool Matches(Ir.Values.EvalContext ctx, string selector, bool matching, bool numeric) =>
             CaseChoice.Matches(value, selector, matching, numeric);
 
         internal override Ir.Expressions.IrChoice View(Ir.IrScope scope) => new Ir.Expressions.IrChoiceValue(value);
@@ -94,15 +99,15 @@ public abstract class CompiledChoice
     {
         internal override bool IsStatic => false;
 
-        public override bool Matches(string selector, bool matching, bool numeric) =>
-            CaseChoice.Matches(ValueText(obj), selector, matching, numeric);
+        internal override bool Matches(Ir.Values.EvalContext ctx, string selector, bool matching, bool numeric) =>
+            CaseChoice.Matches(CaseChoice.Clean(ctx.Read(obj)?.ToString() ?? string.Empty), selector, matching, numeric);
 
         internal override Ir.Expressions.IrChoice View(Ir.IrScope scope) => new Ir.Expressions.IrChoiceObject(scope.Resolve(obj), obj.Name);
     }
 
     private sealed class RangeChoice(long low, long high) : CompiledChoice
     {
-        public override bool Matches(string selector, bool matching, bool numeric) =>
+        internal override bool Matches(Ir.Values.EvalContext ctx, string selector, bool matching, bool numeric) =>
             HdlLiteral.TryParseInt(CaseChoice.Clean(selector), out long v) && v >= low && v <= high;
 
         internal override Ir.Expressions.IrChoice View(Ir.IrScope scope) => new Ir.Expressions.IrChoiceRange(low, high);

@@ -71,11 +71,12 @@ public sealed class ElaborationLineMap
     public T Relocate<T>(T error) where T : IRelocatable<T> =>
         error.File is null && Origin(error.Line) is var (file, line) ? error.Relocated(file, line) : error;
 
-    /// <summary>Any failure moved to its source position when it carries one (parse and run-time errors); others unchanged.</summary>
+    /// <summary>Any failure moved to its source position when it carries one (parse and run-time errors, Kmila's located failures); others unchanged.</summary>
     public Exception Locate(Exception error) => error switch
     {
         SimulationRuntimeException runtime => Relocate(runtime),
         ParserException parse => Relocate(parse),
+        InternalRunException kmila => Relocate(kmila),
         _ => error,
     };
 

@@ -11,14 +11,23 @@ namespace Interpreter.Services.Execution;
 /// </summary>
 internal sealed class ProcessState
 {
-    public ProcessState(IrProcess unit, SignalScheduler scheduler, Action<int> conditionTaken)
+    public ProcessState(IrProcess unit, Ir.Values.EvalContext context, SignalScheduler scheduler, Action<int> conditionTaken)
     {
         Unit = unit;
-        Executor = new Executor(scheduler, conditionTaken);
+        Executor = new Executor(context, scheduler, conditionTaken, Describe(unit));
     }
 
     /// <summary>The unit it runs.</summary>
     public IrProcess Unit { get; }
+
+    /// <summary>The unit as the user knows it, for Kmila's own failures (G145): <c>process "stim"</c>, <c>the concurrent statement at line 13</c>.</summary>
+    private static string Describe(IrProcess unit) =>
+        unit.Label is { Length: > 0 } label ? $"process \"{label}\""
+        : unit.Origin == IrProcessOrigin.Equivalent ? $"the concurrent statement at line {unit.SourceLine}"
+        : $"the process at line {unit.SourceLine}";
+
+    /// <summary>The unit as the user knows it (<c>process "stim"</c>): how a message names it, as the owner of a driver.</summary>
+    public override string ToString() => Describe(Unit);
 
     /// <summary>Runs it: its frames are where it is, kept while it waits.</summary>
     public Executor Executor { get; }
@@ -33,17 +42,17 @@ internal sealed class ProcessState
     public bool Triggered { get; set; }
 
     /// <summary>The <c>wait on/until</c> it is blocked on (cancelled when its timeout fires first).</summary>
-    public WaitForStatement? ConditionWait { get; set; }
+    public Ir.IrWait? ConditionWait { get; set; }
 
     /// <summary>
-    /// The values of the signal parts it is sensitive to — the <see cref="WaitForStatement.Parts"/> of
-    /// <see cref="ConditionWait"/>, or its list's <see cref="IrProcess.SensitivityParts"/> — when it
+    /// The values of the signal parts it is sensitive to — the <see cref="Ir.WaitKeys.Parts"/> of
+    /// <see cref="ConditionWait"/>, or its list's <see cref="IrProcess.SensitivityPartReads"/> — when it
     /// suspended (or last saw them change).
     /// </summary>
     public Ir.IrValue[] PartValues { get; set; } = [];
 
-    /// <summary>The signals <see cref="ConditionWait"/> is registered under (a signal formal is its actual signal).</summary>
-    public List<IrSignal> ConditionKeys { get; } = [];
+    /// <summary>The signals <see cref="ConditionWait"/> is registered under, resolved where it suspended (a signal formal is its actual's signal).</summary>
+    internal Ir.WaitKeys ConditionKeys { get; set; }
 
     /// <summary>The instant (fs) of the pending timeout of <c>wait … for</c>.</summary>
     public ulong? TimeoutFs { get; set; }

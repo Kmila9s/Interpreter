@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using Interpreter.Interfaces;
+using Interpreter.Ir;
 using Interpreter.Models;
 using Interpreter.Services;
 using Parser.Models;
@@ -18,8 +19,13 @@ namespace Interpreter.Repositories;
 /// </summary>
 public sealed class TextioCall : ISControl, ISimpleStatement
 {
-    /// <summary>Text accumulated in each <c>line</c> variable.</summary>
-    private static readonly ConditionalWeakTable<Variable, StringBuilder> Lines = new();
+    /// <summary>
+    /// The text accumulated in <paramref name="line"/> in this run (<see cref="Services.SimulationContext.LineTexts"/>),
+    /// kept by what holds its value now (v3.2.7 G148): for a local of a subprogram, the cell of the current call (each
+    /// call starts with an empty line, as GHDL's null access); for an object of the design, its run cell.
+    /// </summary>
+    private static StringBuilder TextOf(Ir.Values.EvalContext ctx, Variable line) =>
+        ctx.Simulation.LineTexts.GetOrCreateValue((object?)ctx.StoreCellOf(line) ?? ctx.ObjectOf(line));
 
     private readonly string _procedure;
 
@@ -71,7 +77,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
 
     /// <summary>Builds the call from its arguments.</summary>
     /// <exception cref="ParserException">Unsupported file, missing or undeclared arguments.</exception>
-    public static TextioCall Create(string name, SimpleStatement call, HashSet<Variable> scope)
+    public static TextioCall Create(string name, SimpleStatement call, AnalysisScope scope)
     {
         var args = call.CallArguments();
         int line = call.First.SourceLine;
@@ -105,7 +111,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
             // string'("…") or "…" [& …]: rendered once by the shared report renderer.
             var literal = value.SkipWhile(t => !t.IsStringLiteral).Select(t => t.Value).ToList();
             if (literal.Count > 0 && literal[^1] == ")") literal.RemoveAt(literal.Count - 1);
-            return new TextioCall(name, LineVariable(args[0][0], scope), ReportMessage.Compile(literal, scope).Render(), null, sourceLine: line);
+            return new TextioCall(name, LineVariable(args[0][0], scope), ReportMessage.Compile(literal, scope).Render(Ir.Values.EvalContext.Elaboration(scope.Design)), null, sourceLine: line);
         }
         if (value.Count == 1 && value[0].Value is { Length: 3 } c && c[0] == '\'' && c[2] == '\'')
             return new TextioCall(name, LineVariable(args[0][0], scope), c[1].ToString(), null, sourceLine: line);
@@ -117,7 +123,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     /// <c>file_open([status,] f, name [, mode])</c>: the status form when the first argument is not a
     /// file. The mode is <c>read_mode</c> when left out (LRM 5.5.2).
     /// </summary>
-    private static TextioCall FileOpen(IReadOnlyList<IReadOnlyList<Token>> args, SimpleStatement call, HashSet<Variable> scope, int line)
+    private static TextioCall FileOpen(IReadOnlyList<IReadOnlyList<Token>> args, SimpleStatement call, AnalysisScope scope, int line)
     {
         if (args.Count is < 2 or > 4 || args.Any(a => a.Count == 0))
             throw new ParserException("'file_open' expects ([status,] file, name [, mode])", call.First);
@@ -141,7 +147,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
             fileName: literal, fileNameObject: nameObject, mode: mode, status: status);
     }
 
-    private static Variable LineVariable(Token name, HashSet<Variable> scope) =>
+    private static Variable LineVariable(Token name, AnalysisScope scope) =>
         scope.FirstOrDefault(v => v.Name.Equals(name.Value, StringComparison.OrdinalIgnoreCase))
         ?? throw ParserException.UndeclaredVariable(name.Value, name);
 
@@ -149,45 +155,46 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     public void Syntetize() { }
 
     /// <inheritdoc/>
-    public SimulationEnd? Run()
+    public SimulationEnd? Run(Ir.Values.EvalContext ctx)
     {
         if (_procedure == "file_close")
         {
-            TextioFiles.Close(_file!);
+            TextioFiles.Close(ctx, _file!);
             return null;
         }
         if (_procedure == "file_open")
         {
-            TextioFiles.Open(_file!, _fileName ?? _fileNameObject!.Value?.ToString()?.Trim('"') ?? string.Empty, _mode, _sourceLine);
+            TextioFiles.Open(ctx, _file!, _fileName ?? ctx.Read(_fileNameObject!)?.ToString()?.Trim('"') ?? string.Empty, _mode, _sourceLine);
             // OPEN_OK: a failure to open is a run-time error with its reason (TextioFiles), never a silent status.
             int ok = _status?.Base.EnumLiterals?.ToList().FindIndex(l => l.Equals("open_ok", StringComparison.OrdinalIgnoreCase)) ?? -1;
-            _status?.Assign(null, ok >= 0 ? ok : "open_ok", _sourceLine, immediate: true);
+            _status?.Assign(ctx, ok >= 0 ? IrValue.Integer(ok) : IrValue.Text("open_ok"), _sourceLine);
             return null;
         }
-        var text = Lines.GetOrCreateValue(_line);
+        var text = TextOf(ctx, _line);
         if (_procedure == "readline")
         {
-            text.Clear().Append(TextioFiles.ReadLine(_file!, _sourceLine));
+            text.Clear().Append(TextioFiles.ReadLine(ctx, _file!, _sourceLine));
             return null;
         }
         if (_procedure is "read" or "hread" or "oread")
         {
             string rest = text.ToString();
-            object value = _procedure == "read" ? TextioFiles.Read(ref rest, _target!.Base, _sourceLine)
-                : TextioFiles.ReadRadix(ref rest, _target!.Base, _procedure == "hread" ? 4 : 3, _sourceLine);
+            var shape = ctx.ShapeOf(_target!.Base);
+            object value = _procedure == "read" ? TextioFiles.Read(ref rest, shape, _sourceLine)
+                : TextioFiles.ReadRadix(ref rest, shape, _procedure == "hread" ? 4 : 3, _sourceLine);
             text.Clear().Append(rest);
-            _target.Assign(null, value, _sourceLine, immediate: true);
+            _target.Assign(ctx, IrValues.Of(value, shape), _sourceLine);
             return null;
         }
         if (_procedure == "writeline")
         {
-            if (_file is null) ReportBus.Instance.Emit(text.ToString(), severity: null);
-            else TextioFiles.WriteLine(_file, text.ToString(), _sourceLine);
+            if (_file is null) ctx.Simulation.Reports.Emit(text.ToString(), severity: null);
+            else TextioFiles.WriteLine(ctx, _file, text.ToString(), _sourceLine);
             text.Clear();
         }
         else
         {
-            text.Append(_literal ?? ParseTrace.FormatValue(_value!.Evaluate(), null, _procedure switch
+            text.Append(_literal ?? ParseTrace.FormatValue(_value!.Evaluate(ctx), null, _procedure switch
             {
                 "hwrite" => "to_hstring",
                 "owrite" => "to_ostring",

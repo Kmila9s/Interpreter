@@ -69,7 +69,7 @@ public class IfBranch
 public class IfStructure : ISControl
 {
     /// <summary>The variables in scope during condition and body evaluation.</summary>
-    private readonly HashSet<Variable> _variables = new();
+    private readonly AnalysisScope _variables;
     /// <summary>The token stream used for parsing the if structure.</summary>
     private readonly TokenStream _streamer;
     /// <summary>Reader of the branch bodies (null until <see cref="Syntetize"/> for a stand-alone if).</summary>
@@ -85,7 +85,7 @@ public class IfStructure : ISControl
     /// </summary>
     /// <param name="Variables">The set of variables available in the current scope.</param>
     /// <param name="Tokenizer">The token stream to read the if structure from.</param>
-    public IfStructure(HashSet<Variable> Variables, TokenStream Tokenizer)
+    public IfStructure(AnalysisScope Variables, TokenStream Tokenizer)
     {
         _variables = Variables;
         _streamer = Tokenizer;
@@ -146,7 +146,7 @@ public class IfStructure : ISControl
         if (closed) _streamer.MoveNext(); // consume 'then'
         else if (_streamer.Current is null || condition.Count == 0)
             throw new ParserException($"'then' expected after the '{keyword.Value}' condition", _streamer.Current ?? _streamer.Previous);
-        else StatementHeader.ReportMissing(_streamer, "then", $"'{keyword.Value.ToLowerInvariant()}' condition");
+        else StatementHeader.ReportMissing(_streamer, "then", $"'{keyword.Value.ToLowerInvariant()}' condition", _variables.Diagnostics);
 
         branch.Condition = ExpressionCompiler.Compile(string.Join(' ', condition.Select(t => t.Value)), _variables, branch.ConditionLine);
         SyntetizeBranchBody(branch);

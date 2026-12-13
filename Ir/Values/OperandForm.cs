@@ -21,11 +21,11 @@ public sealed record OperandForm(DATATYPES Type, string? TypeMark, int Size, boo
     public Signedness Arith { get; init; } = Signedness.Unsigned;
 
     /// <summary>The form of <paramref name="v"/> (its value aside), its arithmetic looked up now.</summary>
-    public static OperandForm Of(Variable v) => Of(v, Services.PackageRegistry.Instance.ArithmeticFor(v.Name));
+    public static OperandForm Of(EvalContext ctx, Variable v) => Of(ctx, v, ctx.Design.Packages.ArithmeticFor(v.Name));
 
     /// <summary>The form of <paramref name="v"/> with the arithmetic <paramref name="arith"/> fixed at compile time.</summary>
-    public static OperandForm Of(Variable v, Signedness arith) =>
-        new(v.Type, v.TypeMark, v.Size, v.IsStub, v.Name, v.EnumLiterals, BoxedShapes.Of(v.Value)) { Arith = arith };
+    public static OperandForm Of(EvalContext ctx, Variable v, Signedness arith) =>
+        new(v.Type, v.TypeMark, ctx.ShapeOf(v).Size, v.IsStub, v.Name, v.EnumLiterals, BoxedShapes.Of(ctx.Read(v))) { Arith = arith };
 
     /// <summary>The language-neutral kind of a value of this form (how its boxed value converts to an <see cref="IrValue"/>).</summary>
     public IrTypeKind Kind => EnumLiterals is not null ? IrTypeKind.Enum

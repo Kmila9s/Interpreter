@@ -18,16 +18,16 @@ public static partial class StaticExpression
     /// <summary>
     /// The lookup most callers pass: the value text of the first constant (or
     /// generic) of that name in <paramref name="scopes"/>, in order, then of a
-    /// package constant. Signals and variables are never static.
+    /// package constant of <paramref name="packages"/>. Signals and variables are never static.
     /// </summary>
-    public static Func<string, string?> ConstantsIn(params IEnumerable<Parser.Models.Variable>[] scopes) => name =>
+    public static Func<string, string?> ConstantsIn(Services.PackageRegistry packages, params IEnumerable<Parser.Models.Variable>[] scopes) => name =>
     {
         // The first object of that name decides (a parameter or a local hides a package constant). A subprogram's
         // constant computed at each call (`constant right_index : integer := mine(arg'low, arg'low)`, C24b) is not static.
         var declared = scopes.SelectMany(s => s).FirstOrDefault(v => v is not null && v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (declared is not null)
             return declared is { IsConstant: true, CallInitial: null, RangePerCall: false } ? declared.Value?.ToString() : null;
-        return Services.PackageRegistry.Instance.GetConstant(name)?.Value?.ToString();
+        return packages.GetConstant(name)?.Value?.ToString();
     };
 
     /// <summary>

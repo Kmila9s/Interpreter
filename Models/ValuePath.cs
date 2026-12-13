@@ -1,4 +1,5 @@
 using Parser.Models;
+using Interpreter.Services;
 
 namespace Interpreter.Models;
 
@@ -51,11 +52,14 @@ public sealed class ValuePath
     /// <summary>True when some selector is a record field.</summary>
     public bool HasField => Steps.Any(s => s is FieldStep);
 
+    /// <summary>The whole of <paramref name="baseVar"/> (no selector).</summary>
+    public static ValuePath Whole(Variable baseVar) => new(baseVar, []);
+
     /// <summary>
     /// Parses <paramref name="text"/> against <paramref name="scope"/>; null when
     /// it is not a declared name followed only by index/slice/field selectors.
     /// </summary>
-    public static ValuePath? Parse(string text, HashSet<Variable> scope)
+    public static ValuePath? Parse(string text, AnalysisScope scope)
     {
         text = ObjectAliases.Rewrite(text, scope); // an alias of an object is its target (G138)
         text = MultiIndex.Rewrite(text, scope);   // m(i, j) of a matrix → m(i)(j) (G127)
@@ -100,12 +104,15 @@ public sealed class ValuePath
     /// returns the span they denote, or null when an index is unresolved or
     /// out of range, or a field does not exist.
     /// </summary>
-    public Span? Resolve()
+    internal Span? Resolve(Ir.Values.EvalContext ctx)
     {
         if (_staticSpan is { } cached) return cached;
         int start = 0;
-        int width = Math.Max(Base.Value?.ToString()?.Length ?? 0, Base.Size);
-        Variable? shape = Base;
+        // The object's shape in this run (a formal or local ranged at each call has its call's).
+        Variable? shape = ctx.ShapeOf(Base);
+        // A static path over an object of fixed shape denotes the same span every time; over a call's shape, per call.
+        bool fixedShape = ReferenceEquals(shape, Base);
+        int width = Math.Max(ctx.Read(Base)?.ToString()?.Length ?? 0, shape.Size);
         FieldSlot? field = null;
         foreach (var step in Steps)
         {
@@ -113,7 +120,7 @@ public sealed class ValuePath
             switch (step)
             {
                 case IndexStep ix:
-                    if (ix.Left.Evaluate() is not int l || (ix.Right is null ? l : ix.Right.Evaluate()) is not int r) return null;
+                    if (ix.Left.Evaluate(ctx) is not int l || (ix.Right is null ? l : ix.Right.Evaluate(ctx)) is not int r) return null;
                     var part = ix.Right is null
                         ? (_isStatic ? VectorIndexing.Element(shape, l, width) : VectorIndexing.ElementAtRunTime(shape, l, width))
                         : VectorIndexing.Range(shape, l, r, width);
@@ -136,7 +143,7 @@ public sealed class ValuePath
             }
         }
         var span = new Span(start, width, field, shape);
-        if (_isStatic) _staticSpan = span;
+        if (_isStatic && fixedShape) _staticSpan = span;
         return span;
     }
 
@@ -144,21 +151,18 @@ public sealed class ValuePath
     /// The span when every index is a constant (else null), as written indices
     /// of <see cref="Base"/>: for a plain <c>v(i)</c>/<c>v(l downto r)</c> the
     /// indices themselves; for field paths of an object without a declared range
-    /// (records), the bit positions of the conventional <c>Size-1 downto 0</c>.
+    /// (records), the bit positions of the conventional <c>Size-1 downto 0</c>, read in <paramref name="ctx"/>.
     /// </summary>
-    public (int Left, int Right)? StaticIndices
+    public (int Left, int Right)? StaticIndices(Ir.Values.EvalContext ctx)
     {
-        get
-        {
-            if (Steps is [IndexStep { Left.StaticValue: int l } only])
-                return only.Right is null ? (l, l) : only.Right.StaticValue is int r ? (l, r) : null;
-            if (!HasField || Base.HasDeclaredRange
-                || Steps.Any(s => s is IndexStep { Left.StaticValue: null } or IndexStep { Right.StaticValue: null, Right: not null }))
-                return null;
-            if (Resolve() is not { } span) return null;
-            int size = Math.Max(Base.Size, span.Start + span.Width);
-            return (size - 1 - span.Start, size - span.Start - span.Width);
-        }
+        if (Steps is [IndexStep { Left.StaticValue: int l } only])
+            return only.Right is null ? (l, l) : only.Right.StaticValue is int r ? (l, r) : null;
+        if (!HasField || Base.HasDeclaredRange
+            || Steps.Any(s => s is IndexStep { Left.StaticValue: null } or IndexStep { Right.StaticValue: null, Right: not null }))
+            return null;
+        if (Resolve(ctx) is not { } span) return null;
+        int size = Math.Max(Base.Size, span.Start + span.Width);
+        return (size - 1 - span.Start, size - span.Start - span.Width);
     }
 
     /// <summary>
@@ -167,15 +171,16 @@ public sealed class ValuePath
     /// is <c>STD_LOGIC</c>, anything wider a vector carrying its shape. An
     /// unresolved path reads <c>'U'</c>.
     /// </summary>
-    public Variable Read()
+    internal Variable Read(Ir.Values.EvalContext ctx)
     {
         string name = _readName;
-        string vec = Base.Value?.ToString() ?? string.Empty;
+        string vec = ctx.Read(Base)?.ToString() ?? string.Empty;
+        int size = ctx.ShapeOf(Base).Size;
         // A not-yet-driven object may hold the one-character shorthand ("U")
         // for its whole value: widen it so every field reads with its type.
-        if (vec.Length < Base.Size)
-            vec = vec.Length == 1 ? new string(vec[0], Base.Size) : vec.PadLeft(Base.Size, 'U');
-        if (Resolve() is not { } at || at.Start + at.Width > vec.Length)
+        if (vec.Length < size)
+            vec = vec.Length == 1 ? new string(vec[0], size) : vec.PadLeft(size, 'U');
+        if (Resolve(ctx) is not { } at || at.Start + at.Width > vec.Length)
             return new Variable(name, "U", Constants.DATATYPES.STD_LOGIC);
         string bits = vec.Substring(at.Start, at.Width);
         if (at.Field is { } field)

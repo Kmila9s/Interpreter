@@ -90,26 +90,10 @@ public class ComponentInstance
 /// </summary>
 public class EntityRegistry
 {
-    private static EntityRegistry? _instance;
-    private static readonly object _lock = new();
+    /// <summary>The entity registry of the load <paramref name="design"/>: it reads files as that load does.</summary>
+    internal EntityRegistry(DesignContext design) => _design = design;
 
-    /// <summary>
-    /// Gets the singleton instance of the EntityRegistry.
-    /// </summary>
-    public static EntityRegistry Instance
-    {
-        get
-        {
-            if (_instance == null)
-            {
-                lock (_lock)
-                {
-                    _instance ??= new EntityRegistry();
-                }
-            }
-            return _instance;
-        }
-    }
+    private readonly DesignContext _design;
 
     private readonly Dictionary<string, EntityInfo> _entities = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _scannedFiles = new(StringComparer.OrdinalIgnoreCase);
@@ -137,8 +121,8 @@ public class EntityRegistry
         // Only the file's entity declarations are tokenized (v3.2.5 D10: the whole file was, and the
         // parse tokenizes it again; the extraction is DesignLibrary's).
         int entitiesFound = 0;
-        foreach (string entityText in DesignLibrary.EntityTexts(GenericPackages.Read(filePath)))
-            entitiesFound += ScanEntities(TokenStream.FromLines(entityText.Split('\n')), filePath);
+        foreach (string entityText in DesignLibrary.EntityTexts(GenericPackages.Read(_design, filePath)))
+            entitiesFound += ScanEntities(TokenStream.FromLines(_design.Parser, entityText.Split('\n')), filePath);
         return entitiesFound;
     }
 
@@ -385,25 +369,4 @@ public class EntityRegistry
     /// Checks if an entity exists.
     /// </summary>
     public bool ContainsEntity(string entityName) => _entities.ContainsKey(entityName);
-
-    /// <summary>
-    /// Clears all registered entities and scanned files.
-    /// </summary>
-    public void Clear()
-    {
-        _entities.Clear();
-        _scannedFiles.Clear();
-    }
-
-    /// <summary>
-    /// Resets the singleton instance (for testing).
-    /// </summary>
-    public static void Reset()
-    {
-        lock (_lock)
-        {
-            _instance?.Clear();
-            _instance = null;
-        }
-    }
 }

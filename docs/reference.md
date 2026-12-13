@@ -68,7 +68,7 @@ This specific module, the **VHDL Interpreter**, is the execution engine of the s
 *   **Run-loop façade (`SimulationRunner` + `SimulationConfig`):** Single entry point used by the Editor page to run a `SimulationConfig` (design in IR form + total ticks + auto-toggling `ClockConfig` list + `StimulusEvent` list), with `Pause` / `Resume` / `Stop`, `OnProgressChanged`, `OnSimulationEnded`, and `OnError` events.
 *   **Custom types:** `TypeDefinition` + `TypeRegistry` cover enumerations, arrays, records, and subtypes. `TypeRegistry` is consulted by `VariableSyntetizer`, `ExpressionCompiler`, `SubprogramBody`, and `Resources`.
 *   **FPGA resource estimation:** `Resources` produces flip-flop, LUT, DSP, BRAM, I/O, and clock-domain estimates per entity; consumed by the FPGA fit chip in the Editor's status bar.
-*   **Progress / cancellation:** `ProgressReporter` (singleton, event-based) drives Editor build-status UI; `CancellationToken` is threaded through the synthesis and run pipeline.
+*   **Progress / cancellation:** `ProgressReporter` (per compilation, event-based) drives Editor build-status UI; `CancellationToken` is threaded through the synthesis and run pipeline.
 *   **Test status:** Two independent test surfaces exist today (see §7):
     1.  The historic console corpus driven by `Program.cs` — now **54 `test*.vhdl` fixtures** (numbered through `test41`, plus named variants) — of which the old *80 % (16/20)* figure quoted in the changelog is a **v0.15.0 snapshot over the first 20 fixtures only** and has **not** been re-measured since; re-run `Program.cs` against the corpus to obtain a current number.
     2.  The engine suites (`DeltaCycleEngineTests`, `SynthesisTests`, `NestedIEEECallTests`, `IEEEPrimitivesTests`, `IEEELibraryLoaderTests`, `IEEELoweringEndToEndTests`, `LibraryCompilerTests`, `PortStrictnessTests`, `SyntaxStrictnessTests`, `CaseSelectorExpressionTests`, `BlockStatementTests`) in `kmila-9s/Tests` (`Unit/Kmila.Engine.Tests/Interpreter/`, since v3.0.10) run via `dotnet test`. This is the authoritative regression surface; the console corpus is a smoke/exploration harness.
@@ -151,21 +151,27 @@ Utility / Singleton Services
 ├── ShuntingYard            - Infix to postfix conversion (ISYard)
 ├── OperationDetector       - Operation type classification
 ├── StandardFunctions       - IEEE standard library functions (static)
-├── SignalAttributeHandler  - Signal attribute tracking (singleton)
+├── SignalAttributeHandler  - Signal attribute tracking (per run: SimulationContext.Attributes, v3.2.7)
 ├── SignalScheduler         - Delta cycle signal update scheduling (drivers and transactions hold packed IrValues only, v3.2.6 R2)
 ├── DeltaCycleEngine        - Delta cycle simulation coordinator (IDisposable)
 ├── SignalHistory           - Signal value recording for waveforms
-├── PackageRegistry         - Package constants/functions/procedures (singleton)
-├── EntityRegistry          - Multi-file entity discovery (singleton)
-├── FunctionRegistry        - FunctionDefinition stubs for skipped funcs/procs (singleton)
+├── PackageRegistry         - Package constants/functions/procedures (per load: DesignContext.Packages, v3.2.7)
+├── EntityRegistry          - Multi-file entity discovery (per load: DesignContext.Entities, v3.2.7)
+├── FunctionRegistry        - FunctionDefinition stubs for skipped funcs/procs (per load: DesignContext.Functions, v3.2.7)
 ├── PackageSubtypeScanner   - Cross-file `subtype` scanner → PackageRegistry
 ├── TypeRegistry            - Custom VHDL type definitions
 ├── SourceElaborator        - Component-instance elaboration + string-safe source splitting
-├── ReportBus               - Singleton event sink for `report` / `assert` output
+├── ReportBus               - Event sink for `report` / `assert` output (per run: SimulationContext.Reports, v3.2.7)
 ├── ParseTrace              - Shared static skip helpers + skip-iteration cap; FormatValue (to_string)
 ├── SkipDiagnosticLog       - Records silent-skip events with stable codes
-├── IEEELibraryLoader       - Thin façade delegating to the LibraryCompiler module
-├── ProgressReporter        - Event-based progress tracking (singleton)
+├── IEEELibraryLoader       - Thin façade delegating to the LibraryCompiler module; the one process-wide instance
+│                             (an immutable library compiled once; EnsureLoaded(design) seeds each load, v3.2.7)
+├── ProgressReporter        - Event-based progress tracking (per compilation: DesignContext.Progress, v3.2.7)
+├── DesignContext           - One load (v3.2.7): registries, packages, entities, diagnostics, scan notices,
+│                             literal names; every analysis object reads it through AnalysisScope.Design
+├── SimulationContext       - One run (v3.2.7): `now`, events and history of attributes, report bus, std.textio
+├── Visibility              - What a unit sees: its regions and `use` clauses (LRM 12.3–12.4, v3.2.7 C8)
+├── TimeQueue               - Lists due at each future instant, earliest without walking (v3.2.7 S8)
 └── Resources               - FPGA resource estimation
 
 Models
@@ -210,8 +216,8 @@ IR Namespace (Interpreter.Ir) - the language-neutral design the engine runs (Fas
 │                             DeltaCycleEngine.Initialize(design, RunSeed); Read/Write as IrValue;
 │                             a StoreCell holds the value as last written (packed by the scheduler,
 │                             StoreCell.Write; boxed only when a parsed reader asks, v3.2.6 R2)
-├── EvalContext             - Per run: store + strict rule, ambient only inside the engine's
-│                             synchronous segments (replaced RunRules in v3.2.5)
+├── EvalContext             - Per run: store, strict rule, design and simulation contexts, activation
+│                             chain and call depth; always a parameter (v3.2.7; replaced RunRules in v3.2.5)
 ├── Statements/             - IrStatement and its kinds, each runs itself on the executor (v3.2.3):
 │                             IrAssign, IrIf/IrBranch, IrCase, IrLoop, IrLoopControl, IrWait,
 │                             IrReturn, IrCall, IrAction (report/assert/null/textio/end)
@@ -1221,8 +1227,9 @@ LOGIC_OPERATORS = @"^(and|or|xor|nand|nor|not|xnor|abs)$"
 
 **Step 1:** Add to function registry
 ```csharp
-public static bool IsStandardFunction(string name)
+public static bool IsStandardFunction(PackageRegistry packages, string name)
 {
+    // (abridged: an IEEE function read verbatim, such as math_real's sqrt, runs its body instead)
     return name.ToLower() switch
     {
         "my_new_function" => true,
@@ -1383,6 +1390,36 @@ while (_streamer.Current != null)
 
 ## 10. Changelog
 
+### Version 3.2.7 (2026-12-11) — explicit contexts, names by scope, LUT estimate within yosys
+
+Bench VCDs unchanged (hashes identical to `2026-11-24-v320`).
+
+*   **No ambient state.**
+    *   `DesignContext` (one load), `SimulationContext` (one run) and `EvalContext` (one run's evaluation) are always passed as parameters.
+    *   `AnalysisScope` (the visible objects plus `Design`, `LocalTypes`, `File`, `Diagnostics` and `Visibility`) is what the readers receive.
+    *   The registries' `.Instance`, `DesignContext.Current`, `ParserContext.Current`, the `AsyncLocal`s, the evaluation `[ThreadStatic]`s, `Variable.SlotResolver`/`ValueCell` and `Ir/Slots.cs` are gone; `IrDesign.Context` is required.
+*   **Writes and waits:**
+    *   `IrTarget`/`IrWrite` write `IrValue` by one path, with the same range check and width rule in a function as in a process.
+    *   `IrWait` resolves its signals with the call present (G147).
+    *   `ProcessDrivers.Declare` declares every process's drivers at elaboration (G150).
+    *   `(others => c)` takes the target's shape (no text marker).
+*   **Names by scope (C8):**
+    *   declarations carry their region, and `Visibility` builds each unit's from its context clause;
+    *   a name that is not visible still runs, with `GHDL-NOT-VISIBLE` (rule 26), and `kmila check` rejects it.
+*   **Architectures:** `Entity.ArchitectureNames` and `Entity.WithArchitecture(name)`; an instance `entity work.e(arch)` binds its own, in simulation and synthesis.
+*   **Synthesis:**
+    *   `IrFunctionCall.ShapedBy` gives the body for the widths synthesis draws for the actuals;
+    *   `NetlistFlattener`;
+    *   `InstantiationReader`;
+    *   the LUT rules of v3.2.7 L (integer widths, per-call locals, one-hot FSM, memories in registers, a full `case` with an `'X'` default).
+*   **API:**
+    *   `StandardFunctions.IsStandardFunction(packages, name)`;
+    *   `SignalHistory.ExportToVcd(module, signalNames?)` (M4) with `VcdFormat` (one timescale and id rule);
+    *   `TimeQueue<T>`;
+    *   `StatementWords`;
+    *   `CompiledChoice.ResolveAll`;
+    *   `ForLoopStructure.ReadBound`.
+
 ### Version 3.2.5 (2026-12-05) — packed values, per-run store, permissive execution, IEEE 2008 verbatim
 
 Bench VCDs unchanged (hashes identical to `2026-11-24-v320`, per-delta history identical).
@@ -1482,7 +1519,7 @@ Bench VCDs unchanged (hashes identical to `2026-11-24-v320`, per-delta history i
     synthesis inlines through `Synthesis.ProcedureInliner`. `FunctionExecutor`,
     `ProcedureDefinition`, the empty package-procedure catalogue and the
     text-substitution paths were removed.
-*   Guard: `NoCompileDuringSimulationTests` (via `ParseProfile.CompileCount`).
+*   Guard: `NoCompileDuringSimulationTests` (via the load's `ParserContext.Profile.CompileCount`).
 
 ### Version 3.1.6 (2026-11-20) — drivers, numbers and time
 
@@ -2131,13 +2168,13 @@ classDiagram
     class SignalHistory {
         +RegisterSignal(signal, time, record) void
         +RecordChanges(signals, time) void
-        +ExportToVcd(module, ns) string
-        +SaveToVcd(path, module, ns) void
+        +ExportToVcd(module, signalNames?) string
+        +SaveToVcd(path, module) void
         +ExportToCsv() string
     }
 
     class SignalAttributeHandler {
-        <<singleton>>
+        <<per run>>
         +RegisterSignal(signal) void
         +UpdateAllPreviousValues() void
         +HasEvent(signal) bool

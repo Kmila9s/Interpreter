@@ -52,6 +52,12 @@ public class ParameterDefinition
     public string? TypeMark { get; set; }
 
     /// <summary>
+    /// Where its type mark is read (v3.2.7 C8): its subprogram's <see cref="FunctionDefinition.Visibility"/>, so a formal
+    /// of <c>c8.next_value</c> of type <c>word</c> is c8's <c>word</c>, not c4's; null: the reading without visibility.
+    /// </summary>
+    public Services.Visibility? Visibility { get; set; }
+
+    /// <summary>
     /// F-G-14 (Session 23, 2026-07-18): true when the formal is declared
     /// with the <c>signal</c> object class. Signals passed as procedure
     /// arguments must be aliased to the caller's Variable object at call
@@ -91,9 +97,13 @@ public class ParameterDefinition
     /// The type an untyped aggregate actual takes (<c>p((others => '0'))</c>): the formal's
     /// constrained shape; null for an unconstrained formal, which gives an aggregate no width (v3.2.5 C6).
     /// </summary>
-    public Variable? AggregateShape => IsUnconstrained ? null : CreateVariable();
+    public Variable? AggregateShapeIn(Services.PackageRegistry packages) => IsUnconstrained ? null : CreateVariable(packages);
 
-    public Variable CreateVariable(object? value = null, Variable? actual = null)
+    /// <summary>
+    /// The formal as an object: its type and shape from its declaration (types looked up in <paramref name="packages"/>), holding
+    /// <paramref name="value"/>; an unconstrained formal takes the shape of <paramref name="actual"/> (the shape it has now).
+    /// </summary>
+    public Variable CreateVariable(Services.PackageRegistry packages, object? value = null, Variable? actual = null)
     {
         var variable = new Variable(Name, value?.ToString() ?? "", Type)
         {
@@ -109,13 +119,13 @@ public class ParameterDefinition
         }
         // Without an actual (the body read once at analysis), a record formal takes its type's
         // layout, so `a.re` in the body names its field (G135).
-        else if (CustomTypeName is { } named && Services.PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Record, Layout: { } layout })
+        else if (CustomTypeName is { } named && packages.LookupType(named, Visibility) is { Kind: TypeKind.Record, Layout: { } layout })
         {
             variable.Layout = layout;
             variable.Size = layout.Width;
         }
         // An enumeration of the design (`cordic_mode : cordic_mode_type`, C24b): its literals, as an object of it has.
-        else if (CustomTypeName is { } enumName && Services.PackageRegistry.Instance.LookupType(enumName) is { Kind: TypeKind.Enumeration } enumType)
+        else if (CustomTypeName is { } enumName && packages.LookupType(enumName, Visibility) is { Kind: TypeKind.Enumeration } enumType)
         {
             variable.Type = Constants.DATATYPES.INTEGER;
             variable.EnumTypeName = enumType.Name;
@@ -123,7 +133,7 @@ public class ParameterDefinition
         }
         // An array of integers, reals… (`d : natural_vector`, C24b): its type's element slots, and — when the
         // type is unconstrained — the range of the actual, or as many elements as the value holds.
-        else if (CustomTypeName is { } array && Services.PackageRegistry.Instance.LookupType(array) is { Kind: TypeKind.Array, ElementSize: > 1 } arrayType)
+        else if (CustomTypeName is { } array && packages.LookupType(array, Visibility) is { Kind: TypeKind.Array, ElementSize: > 1 } arrayType)
         {
             arrayType.ShapeArray(variable);
             string bits = value?.ToString() ?? string.Empty;
@@ -173,8 +183,8 @@ public class ParameterDefinition
     /// True when each call gives the formal its range (an unconstrained array: its actual's), so the
     /// body is compiled once with the formal as declared and the range applied per call (v3.2.5 D7).
     /// </summary>
-    public bool RangePerCall => IsUnconstrained
-        || CustomTypeName is { } named && Services.PackageRegistry.Instance.LookupType(named) is { Kind: TypeKind.Array, ElementSize: > 1, IsUnconstrained: true };
+    public bool RangePerCallIn(Services.PackageRegistry packages) => IsUnconstrained
+        || CustomTypeName is { } named && packages.LookupType(named, Visibility) is { Kind: TypeKind.Array, ElementSize: > 1, IsUnconstrained: true };
 
     /// <summary>
     /// Returns a string representation of the parameter.

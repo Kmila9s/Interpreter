@@ -31,19 +31,9 @@ public class ShuntingYard {
     /// </summary>
     private void OrderPrecedenceList(){
         foreach (var item in _items){
-            // Operands (variables, deferred functions, and deferred indexed
-            // reads) go directly to output. v0.17.0 added DeferredFunction
-            // (for rising_edge / falling_edge); bench Phase F bug #5 sub-cause D
-            // added DeferredIndex (for `signal(N)` RHS reads that must be
-            // re-evaluated each delta against live signal values).
-            // 2026-07-20 added DeferredUserFunction (user-declared VHDL
-            // functions whose body is registered — need re-evaluation on
-            // every Operation.Execute so calls inside clocked processes
-            // don't freeze at first-fire values).
-            // Tier 4.1 (2026-07-28): DeferredAttribute for signal'event /
-            // 'last_value / 'stable[(T)] — same lifecycle as DeferredFunction:
-            // pass through as an operand, re-evaluated at Execute time.
-            if(item is Variable || item is Models.DeferredFunction || item is Models.DeferredIndex || item is Models.DynamicIndex || item is Models.DeferredUserFunction || item is Models.DeferredAttribute || item is Models.IDeferredOperand || item is Ir.IrExpr) Result.Add(item);
+            // Operands (objects, run-time reads and calls — every IDeferredOperand —
+            // and nested expressions) go directly to output.
+            if(item is Variable || item is Models.IDeferredOperand || item is Ir.IrExpr) Result.Add(item);
             else if(item is Operator operation ){
                 // Left parenthesis: push onto operator stack
                 if(operation.OperatorName == "(")

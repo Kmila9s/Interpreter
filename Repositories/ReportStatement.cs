@@ -32,7 +32,7 @@ namespace Interpreter.Repositories;
 /// </summary>
 public sealed class ReportStatement : ISControl, ISimpleStatement
 {
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
     private readonly TokenStream? _streamer;
 
     /// <summary>Raw expression text captured between <c>report</c> and the terminating <c>;</c> (severity clause included when present).</summary>
@@ -49,7 +49,7 @@ public sealed class ReportStatement : ISControl, ISimpleStatement
     /// </summary>
     /// <param name="variables">The variables in scope for the report expression.</param>
     /// <param name="streamer">The token stream positioned at the report statement.</param>
-    public ReportStatement(HashSet<Variable> variables, TokenStream streamer)
+    public ReportStatement(AnalysisScope variables, TokenStream streamer)
     {
         _variables = variables;
         _streamer = streamer;
@@ -112,16 +112,16 @@ public sealed class ReportStatement : ISControl, ISimpleStatement
     public int SourceLine => _line;
 
     /// <summary>
-    /// Fires the report to <see cref="ReportBus"/>. Best-effort renders the
+    /// Fires the report to the run's <see cref="ReportBus"/>. Best-effort renders the
     /// captured tokens: string literals lose their quotes, bare identifiers
     /// that resolve to a variable with a printable value get substituted,
     /// everything else round-trips as source text.
     /// </summary>
-    public SimulationEnd? Run()
+    public SimulationEnd? Run(Ir.Values.EvalContext ctx)
     {
-        var rendered = _message?.Render() ?? string.Empty;
+        var rendered = _message?.Render(ctx) ?? string.Empty;
         if (string.IsNullOrEmpty(rendered)) rendered = RawExpression;
-        ReportBus.Instance.Emit(rendered, $"report {Severity}", _line);
+        ctx.Simulation.Reports.Emit(rendered, $"report {Severity}", _line);
         // `severity failure` ends the simulation with an error, as in GHDL.
         return Severity == "failure" ? SimulationEnd.Failure(rendered, _line, "report failure") : null;
     }

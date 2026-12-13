@@ -66,5 +66,5 @@ public sealed class IrAction(ISimpleStatement statement) : IrStatement
     };
 
     internal override Flow Execute(Executor x) =>
-        Statement.Run() is { } end ? Flow.End(end.Line > 0 ? end : end with { Line = SourceLine }) : Flow.Next;
+        Statement.Run(x.Context) is { } end ? Flow.End(end.Line > 0 ? end : end with { Line = SourceLine }) : Flow.Next;
 }

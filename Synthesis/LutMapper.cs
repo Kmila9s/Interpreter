@@ -97,6 +97,7 @@ internal sealed class LutMapper
     private readonly List<string> _name = [];
     private readonly List<sbyte[]?> _constant = [];   // per bit: 0, 1, or -1 (not a 0/1 constant); null: not constant
     private readonly List<Cell?> _driver = [];
+    private readonly HashSet<int> _undefined = [];   // constants wholly undefined (SynthesisContext.IsUndefined)
     private readonly Dictionary<string, List<int>> _parts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(int Whole, int Index), Bit> _partOf = [];   // bit i of a signal driven on its own net
     private readonly HashSet<string> _bram = new(StringComparer.OrdinalIgnoreCase);
@@ -134,6 +135,7 @@ internal sealed class LutMapper
             int id = Number(n.Id, n.Width, n.Name);
             if (n.Origin != NetOrigin.Constant) continue;
             _constant[id] = ConstantBits(n.ConstValue, _width[id]);
+            if (SynthesisContext.IsUndefined(n)) _undefined.Add(id);
             if (IsSymbol(n.ConstValue))
             {
                 var key = (_width[id], n.ConstValue!.Trim().ToLowerInvariant());
@@ -141,8 +143,10 @@ internal sealed class LutMapper
                 _constant[id] = ConstantBits(code.ToString(CultureInfo.InvariantCulture), _width[id]);
             }
         }
+        var merged = MergeIdentical(netlist);
         foreach (var cell in netlist.Cells)
-            foreach (var o in cell.Outputs) _driver[N(o.NetId)] = cell;
+            if (!merged.Contains(cell))
+                foreach (var o in cell.Outputs) _driver[N(o.NetId)] = cell;
         // An internal net nothing drives (a selected assignment with no choice left: no `others`) has no value: a don't-care.
         foreach (var n in netlist.Nets)
             if (n.Origin == NetOrigin.Internal && N(n.Id) is int id && _driver[id] is null && _constant[id] is null)
@@ -190,13 +194,16 @@ internal sealed class LutMapper
             if (known.TryGetValue(fabric, out var estimate)) return estimate;
         LutEstimate result = default!;
         // Long chains of logic (a case of hundreds of choices) recurse deep: map on a thread with room for it.
-        var thread = new Thread(() => result = new LutMapper(netlist, fabric).Map(netlist), 256 * 1024 * 1024);
+        // State registers one-hot, as synth_ice40 recodes them (the netlist itself keeps its encoding: FsmRecode).
+        var thread = new Thread(() => { var mapped = FsmRecode.OneHot(netlist); result = new LutMapper(mapped, fabric).Map(mapped); }, 256 * 1024 * 1024);
         thread.Start();
         thread.Join();
         lock (known) known[fabric] = result;
         return result;
     }
 
+    // One estimate per netlist and fabric. Safe across threads (v3.2.7 C7b): the dictionary is read and written under
+    // its own lock, and the mapping is deterministic, so two threads that both map a netlist store the same estimate.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Netlist, Dictionary<FabricProfile, LutEstimate>> Counted = new();
 
     private LutEstimate Map(Netlist netlist)
@@ -239,7 +246,54 @@ internal sealed class LutMapper
     }
 
     // A pin may name a net the netlist does not list: it counts as a one-bit net with no driver.
-    private int N(string id) => _number.TryGetValue(id, out int n) ? n : Number(id, 1, id);
+    private int N(string id) => _number.TryGetValue(_same.GetValueOrDefault(id, id), out int n) ? n : Number(id, 1, id);
+
+    // A net whose driver repeats another cell (same kind, attributes and inputs) → that cell's output net.
+    private readonly Dictionary<string, string> _same = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// yosys's <c>opt_merge</c>: a combinational cell with the kind, attributes and inputs of one before it gives the same
+    /// value, so its outputs are that cell's (three calls of a function with the same argument are one circuit). Only
+    /// cells whose outputs are internal nets; registers, memories and black boxes keep their own. The cells merged away.
+    /// </summary>
+    private HashSet<Cell> MergeIdentical(Netlist netlist)
+    {
+        var internalNets = netlist.Nets.Where(n => n.Origin == NetOrigin.Internal).Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
+        var driver = netlist.DriverByNet(cell => cell.Outputs.Count > 0 && Mergeable(cell.Kind) && cell.Outputs.All(o => internalNets.Contains(o.NetId)));
+        var merged = new HashSet<Cell>(ReferenceEqualityComparer.Instance);
+        var seen = new Dictionary<string, Cell>(StringComparer.Ordinal);
+        var done = new HashSet<Cell>(ReferenceEqualityComparer.Instance);   // keyed (or on the way: a loop keeps its nets)
+
+        // The net that stands for id once its driver's inputs are merged (inputs first: one pass, whatever the cell order).
+        string Canonical(string id)
+        {
+            if (_same.TryGetValue(id, out var to)) return to;
+            if (driver.TryGetValue(id, out var cell) && done.Add(cell))
+            {
+                string key = KeyOf(cell, cell.Inputs.Select(p => Canonical(p.NetId)));
+                if (seen.TryGetValue(key, out var first))
+                {
+                    for (int i = 0; i < cell.Outputs.Count; i++) _same[cell.Outputs[i].NetId] = first.Outputs[i].NetId;
+                    merged.Add(cell);
+                }
+                else seen[key] = cell;
+            }
+            return _same.GetValueOrDefault(id, id);
+        }
+
+        foreach (var cell in netlist.Cells)
+            foreach (var o in cell.Outputs) Canonical(o.NetId);
+        return merged;
+    }
+
+    private string KeyOf(Cell cell, IEnumerable<string> inputs) =>
+        $"{cell.Kind}|{(cell.Attrs is { } a ? string.Join(';', a.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value}")) : "")}|"
+        + string.Join(',', cell.Inputs.Zip(inputs, (p, id) => $"{p.Name}={id}"))
+        + "|" + string.Join(',', cell.Outputs.Select(o => W(_number[o.NetId])));
+
+    private static bool Mergeable(CellKind kind) =>
+        kind is not (CellKind.DFF or CellKind.RAM_READ or CellKind.RAM_WRITE or CellKind.BLACKBOX_PROCESS or CellKind.BLACKBOX_COMPONENT
+            or CellKind.EDGE_DETECT or CellKind.LAST_VALUE or CellKind.STABLE or CellKind.CONST);
 
     private int W(int net) => _width[net];
 
@@ -296,7 +350,39 @@ internal sealed class LutMapper
 
     private bool IsWiring(Cell cell) =>
         cell.Kind is CellKind.BUF or CellKind.CONCAT or CellKind.CONST or CellKind.TO_INTEGER or CellKind.TO_VECTOR or CellKind.RESIZE
-        || ShiftAmount(cell) is not null;
+        || ShiftAmount(cell) is not null || DivisorShift(cell) is not null || DefinedInput(cell) is not null;
+
+    /// <summary>
+    /// The input a multiplexer passes when its other one is wholly undefined (yosys's <c>opt_expr -mux_undef</c>, v3.2.7 L4: the
+    /// default the case on a state register keeps drawn, <see cref="SynthesisContext.Mux"/>), or null for any other cell.
+    /// </summary>
+    private Pin? DefinedInput(Cell cell)
+    {
+        if (cell.Kind != CellKind.MUX) return null;
+        Pin? d0 = cell.Inputs.FirstOrDefault(p => p.Name == "D0"), d1 = cell.Inputs.FirstOrDefault(p => p.Name == "D1");
+        return d0 is null || d1 is null ? null : _undefined.Contains(N(d0.NetId)) ? d1 : _undefined.Contains(N(d1.NetId)) ? d0 : null;
+    }
+
+    /// <summary>
+    /// k when <paramref name="cell"/> divides by the constant 2^k and is wiring (L2/L3, v3.2.7), as <c>ghdl synth</c>
+    /// hands it to yosys: <c>x mod 2^k</c> is always x's low k bits (VHDL's <c>mod</c> takes the divisor's sign, so in
+    /// two's complement it is the low bits whatever x's sign: GHDL emits an extract). <c>x / 2^k</c> is x's bits from k
+    /// up, and <c>x rem 2^k</c> its low k bits, when x is unsigned or its sign bit is a constant 0 — through wiring
+    /// (GHDL's <c>uext</c>) or above the carry out of a sum of zero-extended operands (yosys's <c>wreduce</c> gives an
+    /// <c>$add</c> max(a, b) + 1 bits). Otherwise GHDL emits a signed divider (<c>sdiv</c>, rounding toward zero) and yosys keeps it.
+    /// </summary>
+    private static bool IsZero(Lit l) => l.Bit == Zero && !l.Inverted || l.Bit == One && l.Inverted;
+
+    private int? DivisorShift(Cell cell)
+    {
+        if (cell.Kind is not (CellKind.DIV or CellKind.MOD)) return null;
+        if (cell.Inputs.FirstOrDefault(p => p.Name == "A") is not { } a || cell.Inputs.FirstOrDefault(p => p.Name == "B") is not { } b) return null;
+        if (ConstantValue(N(b.NetId)) is not { } d || d <= 0 || !d.IsPowerOfTwo) return null;
+        int an = N(a.NetId);
+        bool floorMod = cell.Kind == CellKind.MOD && cell.Attrs?.GetValueOrDefault("Op") == "mod";
+        if (!floorMod && cell.Attrs?.GetValueOrDefault("Signed") == "true" && !IsZero(Literal(new Bit(an, W(an) - 1)))) return null;
+        return (int)(d.GetBitLength() - 1);
+    }
 
     private long? ShiftAmount(Cell cell)
     {
@@ -387,6 +473,12 @@ internal sealed class LutMapper
         {
             case CellKind.CONST:
                 return Unknown;
+            case CellKind.MUX when DefinedInput(cell) is { } defined:
+                return bit.Index < W(N(defined.NetId)) ? new Bit(N(defined.NetId), bit.Index) : Zero;
+            case CellKind.MOD when an >= 0 && DivisorShift(cell) is int k:
+                return bit.Index < k && bit.Index < W(an) ? new Bit(an, bit.Index) : Zero;
+            case CellKind.DIV when an >= 0 && DivisorShift(cell) is int k:
+                return bit.Index + k < W(an) ? new Bit(an, bit.Index + k) : Zero;
             case CellKind.CONCAT when an >= 0 && bn >= 0:
                 int wb = W(bn);
                 return bit.Index < wb ? new Bit(bn, bit.Index) : bit.Index - wb < W(an) ? new Bit(an, bit.Index - wb) : Zero;
@@ -431,7 +523,7 @@ internal sealed class LutMapper
     /// </summary>
     private static (int High, int Low)? Range(Cell cell, int whole)
     {
-        string? r = cell.Attrs?.GetValueOrDefault("Range");
+        string? r = cell.Attrs?.GetValueOrDefault("Bits") ?? cell.Attrs?.GetValueOrDefault("Range");   // Bits: a nested word, flat
         if (r is null) return null;
         var parts = r.Split(':');
         if (!int.TryParse(parts[0], out int h) || !int.TryParse(parts[^1], out int l) || parts.Length > 2) return null;
@@ -480,13 +572,7 @@ internal sealed class LutMapper
     private void FindBlockRams(Netlist netlist)
     {
         if (_fabric.BramBits <= 0) return;
-        var readers = new Dictionary<string, List<Cell>>(StringComparer.Ordinal);
-        foreach (var c in netlist.Cells)
-            foreach (var p in c.Inputs)
-            {
-                if (!readers.TryGetValue(p.NetId, out var list)) readers[p.NetId] = list = [];
-                list.Add(c);
-            }
+        var readers = netlist.ReadersByNet();
         foreach (var dff in netlist.Cells.Where(c => c.Kind == CellKind.DFF && c.Attrs?.GetValueOrDefault("Memory") == "true"))
         {
             if (dff.Attrs!.GetValueOrDefault("Source") is not { } source || dff.Outputs.Count == 0) continue;
@@ -587,6 +673,14 @@ internal sealed class LutMapper
             _building.Remove(b);
             _lit[b] = bit;
             return bit;
+        }
+        // A signed divider by 2^k (not wiring) gives a value no wider than its dividend: the bits above copy its sign (wreduce).
+        if (_driver[b.Net] is { Kind: CellKind.DIV or CellKind.MOD } divider && b.Index > 0 && DividendWidth(divider) is int dw && b.Index >= dw)
+        {
+            if (!_building.Add(b)) return new Lit(b, false);
+            var sign = Literal(new Bit(b.Net, dw - 1));
+            _building.Remove(b);
+            return _lit[b] = sign;
         }
         if (_driver[b.Net] is not { } cell || !IsLogic(cell) || W(b.Net) > WideNet) return new Lit(b, false);
         if (!_building.Add(b)) return new Lit(b, false);   // a combinational loop is cut where it closes
@@ -880,39 +974,61 @@ internal sealed class LutMapper
         return new Lit(key, false);
     }
 
-    // A shift by an amount known only while running: each bit selects among the bits it can come from.
+    // A shift by an amount known only while running, as yosys's techmap draws $shl/$shr/$sshr and rotations: a
+    // logarithmic shifter, one stage of 2:1 multiplexers per amount bit (stage s moves by 2^s), shared by every bit of
+    // the result. A position a stage fills with a constant 0 is an AND with the inverted amount bit; amount bits above
+    // ⌈log2 width⌉ clear (or, for a signed shift right, fill with the sign) every bit at once.
     private Lit Shift(Cell cell, int i)
     {
         var a = cell.Inputs.FirstOrDefault(p => p.Name == "A");
         var n = cell.Inputs.FirstOrDefault(p => p.Name == "N");
         if (a is null || n is null) return Gate(cell.Inputs.SelectMany(p => AllBits(N(p.NetId))).Select(Literal), cell.Kind.ToString());
         int an = N(a.NetId), width = W(an);
-        // The amount bits that choose among the reachable bits: a rotation of 2^m bits reads the low m (the rest wrap
-        // around); a shift reads the low ⌈log2 width⌉ and, from the higher ones, only whether any is set (all
-        // out: one OR, shared by every bit).
-        var amountBits = AllBits(N(n.NetId)).Select(Literal).ToList();
-        int low = Math.Min(amountBits.Count, (int)Math.Ceiling(Math.Log2(Math.Max(2, width))));
         bool rotate = cell.Kind is CellKind.ROL or CellKind.ROR;
-        var high = amountBits.Skip(low).Where(x => !x.IsConstant).ToList();
-        var selectors = amountBits.Take(low).ToList();
-        if (high.Count > 0 && !(rotate && (width & (width - 1)) == 0))
-            selectors.Add(rotate ? Gate(high, "high", commutative: true) : Fold(high, absorbing: One, invert: false));
-        var amount = selectors.Where(x => !x.IsConstant).Select(x => x.Bit).Distinct().ToList();
-        long reach = amount.Count >= 30 ? width : Math.Min(width, 1L << amount.Count);
-        var data = new List<Bit>();
-        for (long d = 0; d < reach; d++)
+        var amountBits = AllBits(N(n.NetId)).Select(Literal).ToList();
+        int stages = Math.Min(amountBits.Count, (int)Math.Ceiling(Math.Log2(Math.Max(2, width))));
+        // A rotation of 2^m bits reads only its low m amount bits (the rest wrap around to the same place).
+        var high = rotate && (width & (width - 1)) == 0 ? [] : amountBits.Skip(stages).Where(x => !x.IsConstant || x.Bit == One).ToList();
+        var fill = cell.Kind == CellKind.SHR && cell.Attrs?.GetValueOrDefault("Signed") == "true" ? Literal(new Bit(an, width - 1)) : new Lit(Zero, false);
+        var shifted = Stage(cell, an, width, amountBits, stages - 1, i, fill);
+        if (high.Count == 0) return shifted;
+        var any = Fold(high, absorbing: One, invert: false);   // shifted out entirely: the fill
+        return Choose(any, fill, shifted);
+    }
+
+    private readonly Dictionary<(Cell, int, int), Lit> _stages = [];
+
+    // Bit i after stages 0..s of a logarithmic shifter.
+    private Lit Stage(Cell cell, int an, int width, List<Lit> amount, int s, int i, Lit fill)
+    {
+        if (s < 0) return i >= 0 && i < width ? Literal(new Bit(an, i)) : fill;
+        if (_stages.TryGetValue((cell, s, i), out var known)) return known;
+        long step = 1L << s;
+        long from = cell.Kind switch
         {
-            long from = cell.Kind switch
-            {
-                CellKind.SHL => i - d,
-                CellKind.SHR => i + d,
-                CellKind.ROL => ((i - d) % width + width) % width,
-                _ => (i + d) % width,
-            };
-            if (from >= 0 && from < width && Literal(new Bit(an, (int)from)) is { IsConstant: false } x) data.Add(x.Bit);
-        }
-        data = data.Distinct().ToList();
-        return NodeOf(amount.Concat(data), NodeKind.Mux, data.Count);
+            CellKind.SHL => i - step,
+            CellKind.SHR => i + step,
+            CellKind.ROL => ((i - step) % width + width) % width,
+            _ => (i + step) % width,
+        };
+        var stay = Stage(cell, an, width, amount, s - 1, i, fill);
+        var moved = from >= 0 && from < width ? Stage(cell, an, width, amount, s - 1, (int)from, fill) : fill;
+        return _stages[(cell, s, i)] = Choose(amount[s], moved, stay);
+    }
+
+    // sel ? one : zero, simplified as yosys's opt does: a constant select, equal inputs, a constant input (an AND or OR).
+    private Lit Choose(Lit sel, Lit one, Lit zero)
+    {
+        if (sel.Bit == One) return sel.Inverted ? zero : one;
+        if (sel.Bit == Zero) return sel.Inverted ? one : zero;
+        if (sel.IsConstant || one == zero) return zero;
+        if (one.Bit == Zero) return Gate([sel.Not(), zero], "and", commutative: true);
+        if (zero.Bit == Zero) return Gate([sel, one], "and", commutative: true);
+        if (one.Bit == One) return Gate([sel, zero], "or", commutative: true);
+        if (zero.Bit == One) return Gate([sel.Not(), one], "or", commutative: true);
+        if (one.IsConstant || zero.IsConstant) return one.IsConstant ? zero : one;
+        return NodeOf([sel.Bit, one.Bit, zero.Bit], NodeKind.Mux, 2,
+            $"mux|{sel.Bit.Net}:{sel.Bit.Index}{(sel.Inverted ? "~" : "")}|{one.Bit.Net}:{one.Bit.Index}{(one.Inverted ? "~" : "")}|{zero.Bit.Net}:{zero.Bit.Index}{(zero.Inverted ? "~" : "")}");
     }
 
     // A read of an element chosen while running (a memory kept in registers, a bit of a vector): a multiplexer.
@@ -927,11 +1043,31 @@ internal sealed class LutMapper
         if (ConstantValue(N(sel.NetId)) is { } at)
             return at >= 0 && at < words ? Literal(new Bit(sn, (int)at * element + i)) : new Lit(Unknown, false);
         var data = new List<Lit>();
-        for (int j = 0; j < words; j++) data.Add(Literal(new Bit(sn, j * element + i)));
+        foreach (int j in Reachable(N(sel.NetId), words)) data.Add(Literal(new Bit(sn, j * element + i)));
+        if (data.Count == 0) return new Lit(Unknown, false);
         if (data.All(d => d == data[0])) return data[0];
         var select = SelectorLeaves(N(sel.NetId), words);
         var bits = data.Where(d => !d.IsConstant).Select(d => d.Bit).Distinct().ToList();
         return bits.Count == 0 ? NodeOf(select, NodeKind.Rom, select.Count) : NodeOf(select.Concat(bits), NodeKind.Mux, bits.Count);
+    }
+
+    /// <summary>
+    /// The words of <paramref name="words"/> an index can reach: those whose bits agree with the index bits constants
+    /// decide (<c>v(k * 32 + i)</c> with <c>i</c> from an unrolled loop reaches one word in 32: yosys's <c>opt_expr</c> and
+    /// <c>peepopt shiftmul</c> leave a multiplexer of those, v3.2.7 L8).
+    /// </summary>
+    private IEnumerable<int> Reachable(int sel, int words)
+    {
+        int used = words <= 1 ? 0 : (int)Math.Ceiling(Math.Log2(words));
+        int mask = 0, value = 0;
+        for (int k = 0; k < Math.Min(used, W(sel)); k++)
+            if (Literal(new Bit(sel, k)) is { IsConstant: true } c && c.Bit != Unknown)
+            {
+                mask |= 1 << k;
+                if (c.Bit == One) value |= 1 << k;
+            }
+        for (int j = 0; j < words; j++)
+            if ((j & mask) == value) yield return j;
     }
 
     // Bit i of a ROM in logic: a function of its selector (its data are constants).
@@ -1089,6 +1225,15 @@ internal sealed class LutMapper
                 return;
             }
         }
+        if (cell.Kind == CellKind.DFF && cell.Attrs?.GetValueOrDefault("Memory") != "true"
+            && cell.Outputs.Count > 0 && W(N(cell.Outputs[0].NetId)) <= WideNet)
+        {
+            // yosys's opt_clean: a flip-flop no observed logic reads is gone, so each bit read brings its own input
+            // alone (one word of a register file read, not the whole file; v3.2.7 L6).
+            if (_active.Add(cell)) RequireBits(cell, "CLK");
+            if (_registerBits.Add((cell, index))) RegisterBit(cell, index);
+            return;
+        }
         if (!_active.Add(cell)) return;
         switch (cell.Kind)
         {
@@ -1135,26 +1280,33 @@ internal sealed class LutMapper
         var d = dff.Inputs.FirstOrDefault(p => p.Name == "D");
         if (d is null || dff.Outputs.Count == 0) return;
         int qNet = N(dff.Outputs[0].NetId);
-        int dn = N(d.NetId), width = W(qNet);
-        if (width > WideNet)
+        if (W(qNet) > WideNet)
         {
             // Too wide to trace bit by bit (a delay line of thousands of words): its input as it is.
-            RequireNet(dn);
+            RequireNet(N(d.NetId));
             return;
         }
-        for (int i = 0; i < width; i++)
-        {
-            var raw = Unreset(new Bit(dn, Math.Min(i, W(dn) - 1)));
-            if (!_fabric.FfClockEnable) { Require(raw); continue; }
-            var selects = new List<Lit>();
-            var loaded = Loaded(raw, Resolve(new Bit(qNet, i)), selects, 0);
-            if (loaded is null) continue;   // the register only keeps its value: no input to compute
-            RequireLit(loaded.Value);
-            // The clock enable: when the register loads, a function of the selects that lead away from Q
-            // (one LUT shared by the bits with the same selects; a single select is the pin itself).
-            if (selects.Count == 1) RequireLit(selects[0] with { Inverted = false });
-            else if (selects.Count > 1) RequireLit(Gate(selects.Select(x => x with { Inverted = false }).Distinct(), "ce", commutative: true));
-        }
+        for (int i = 0; i < W(qNet); i++) RegisterBit(dff, i);
+    }
+
+    private readonly HashSet<(Cell, int)> _registerBits = [];
+
+    /// <summary>The input of bit <paramref name="i"/> of a register (see <see cref="RegisterInputs"/>).</summary>
+    private void RegisterBit(Cell dff, int i)
+    {
+        if (dff.Inputs.FirstOrDefault(p => p.Name == "D") is not { } d || dff.Outputs.Count == 0) return;
+        int qNet = N(dff.Outputs[0].NetId), dn = N(d.NetId);
+        if (i >= W(qNet)) return;
+        var raw = Unreset(new Bit(dn, Math.Min(i, W(dn) - 1)));
+        if (!_fabric.FfClockEnable) { Require(raw); return; }
+        var selects = new List<Lit>();
+        var loaded = Loaded(raw, Resolve(new Bit(qNet, i)), selects, 0);
+        if (loaded is null) return;   // the register only keeps its value: no input to compute
+        RequireLit(loaded.Value);
+        // The clock enable: when the register loads, a function of the selects that lead away from Q
+        // (one LUT shared by the bits with the same selects; a single select is the pin itself).
+        if (selects.Count == 1) RequireLit(selects[0] with { Inverted = false });
+        else if (selects.Count > 1) RequireLit(Gate(selects.Select(x => x with { Inverted = false }).Distinct(), "ce", commutative: true));
     }
 
     /// <summary>
@@ -1184,12 +1336,8 @@ internal sealed class LutMapper
 
     private Lit? LoadedOnce(Bit b, Bit q, List<Lit> selects, int depth)
     {
-        if (depth < 16 && !b.IsConstant && _driver[b.Net] is { Kind: CellKind.MUX } mux && WidthOf(mux, "S") == 1)
+        if (depth < 16 && Choice(b) is var (s, b1, b0))
         {
-            var s = Literal(In(mux, "S", 0));
-            int w1 = WidthOf(mux, "D1"), w0 = WidthOf(mux, "D0");
-            var b1 = In(mux, "D1", w1 == 1 ? 0 : Math.Min(b.Index, w1 - 1));
-            var b0 = In(mux, "D0", w0 == 1 ? 0 : Math.Min(b.Index, w0 - 1));
             if (s.Bit == One) return Loaded(s.Inverted ? b0 : b1, q, selects, depth + 1);
             if (s.Bit == Zero) return Loaded(s.Inverted ? b1 : b0, q, selects, depth + 1);
             bool keeps1 = Keeps(b1, q, depth + 1), keeps0 = Keeps(b0, q, depth + 1);
@@ -1215,13 +1363,43 @@ internal sealed class LutMapper
     {
         var b = Resolve(raw);
         if (b == q) return true;
-        if (depth >= 16 || b.IsConstant || _driver[b.Net] is not { Kind: CellKind.MUX } mux || WidthOf(mux, "S") != 1) return false;
+        if (depth >= 16 || b.IsConstant || _driver[b.Net] is not { Kind: CellKind.MUX or CellKind.RAM_WRITE }) return false;
         if (_keeps.TryGetValue((b, q), out bool known)) return known;
         _keeps[(b, q)] = false;   // a loop back here keeps nothing new
-        int w1 = WidthOf(mux, "D1"), w0 = WidthOf(mux, "D0");
-        bool keeps = Keeps(In(mux, "D1", w1 == 1 ? 0 : Math.Min(b.Index, w1 - 1)), q, depth + 1)
-            || Keeps(In(mux, "D0", w0 == 1 ? 0 : Math.Min(b.Index, w0 - 1)), q, depth + 1);
+        if (Choice(b) is not var (_, b1, b0)) return false;
+        bool keeps = Keeps(b1, q, depth + 1) || Keeps(b0, q, depth + 1);
         return _keeps[(b, q)] = keeps;
+    }
+
+    /// <summary>
+    /// The bit <paramref name="b"/> as a choice <c>select ? one : zero</c>: a multiplexer's bit, or a bit of a memory write
+    /// into registers (its word's decoder of the address chooses the data over the word kept, v3.2.7 L6: the register
+    /// loads it through its clock enable, as yosys's <c>memory_dff</c> and DFFE give); null for anything else.
+    /// </summary>
+    private (Lit Select, Bit One, Bit Zero)? Choice(Bit b)
+    {
+        if (b.IsConstant) return null;
+        switch (_driver[b.Net])
+        {
+            case { Kind: CellKind.MUX } mux when WidthOf(mux, "S") == 1:
+            {
+                int w1 = WidthOf(mux, "D1"), w0 = WidthOf(mux, "D0");
+                return (Literal(In(mux, "S", 0)), In(mux, "D1", w1 == 1 ? 0 : Math.Min(b.Index, w1 - 1)),
+                    In(mux, "D0", w0 == 1 ? 0 : Math.Min(b.Index, w0 - 1)));
+            }
+            case { Kind: CellKind.RAM_WRITE } write when !IsBram(write)
+                && int.TryParse(write.Attrs?.GetValueOrDefault("Element"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int element)
+                && element > 0 && WidthOf(write, "Din") > 0 && WidthOf(write, "Sel") is > 0 and <= 30:
+            {
+                int word = b.Index / element, bits = WidthOf(write, "Sel");
+                var decoder = word >= 1 << bits ? new Lit(Zero, false)
+                    : Fold(Enumerable.Range(0, bits).Select(k => Literal(In(write, "Sel", k)) is var l && (word >> k & 1) != 0 ? l : l.Not()),
+                        absorbing: Zero, invert: false);
+                return (decoder, In(write, "Din", Math.Min(b.Index % element, WidthOf(write, "Din") - 1)), In(write, "MemIn", b.Index));
+            }
+            default:
+                return null;
+        }
     }
 
     private readonly Dictionary<(Bit, Bit), bool> _keeps = [];
@@ -1466,9 +1644,12 @@ internal sealed class LutMapper
     private int MuxLuts(int data, int select)
     {
         if (data + select <= _k) return 1;
-        int luts = _k >= 6 ? (data - 1 + 2) / 3 : (int)Math.Ceiling((data - 1) * 5 / 7.0);
+        // A LUT4 takes a 2:1; a 4:1 fits in two (A = s1 ? s0 : (s0 ? d1 : d0), B = s1 ? (A ? d3 : d2) : A, as abc maps it;
+        // v3.2.7 L8); wider trees as yosys maps them (8:1 in 5).
+        int luts = _k >= 6 ? (data - 1 + 2) / 3 : data <= 4 ? Math.Min(2, data - 1) : (int)Math.Ceiling((data - 1) * 5 / 7.0);
         return Math.Max(luts, Tree(data + select));
     }
+
 
     /// <summary>A function of <paramref name="inputs"/> bits with no structure (a ROM bit): Shannon expansion into k-input LUTs.</summary>
     private int RomLuts(int inputs)
@@ -1505,7 +1686,10 @@ internal sealed class LutMapper
                 return (int)Math.Max(products, 2 * products - 5);
             }
             case CellKind.DIV or CellKind.MOD:
-                if (ConstantValue(bn) is { } d && d > 0 && (d & (d - 1)) == 0) return 0;   // a power of two: wiring
+                if (ConstantValue(bn) is { } d && d > 0 && (d & (d - 1)) == 0)
+                    // A power of two: wiring (DivisorShift), or a signed divider rounding toward zero, which yosys reduces
+                    // to x plus its sign, shifted: one LUT beside an SB_CARRY per result bit read.
+                    return DivisorShift(cell) is not null ? 0 : Math.Min(SignificantSigned(an), need);
                 return n * m;
             default:   // POW
                 return n * m;
@@ -1532,6 +1716,31 @@ internal sealed class LutMapper
             if (r != Zero) count = i + 1;
         }
         return count;
+    }
+
+    // The signed width of the result of a signed divider by 2^k that is not wiring (its dividend's, k bits fewer for a
+    // quotient); null for any other cell.
+    // Once per cell: a chain of halvings (`temp := temp / 2` in a loop) reads each dividend's width again at every step.
+    private int? DividendWidth(Cell cell)
+    {
+        if (_dividendWidth.TryGetValue(cell, out var known)) return known;
+        _dividendWidth[cell] = null;   // a loop back through this cell sees no width
+        int? width = cell.Attrs?.GetValueOrDefault("Signed") == "true" && cell.Inputs.FirstOrDefault(p => p.Name == "A") is { } a
+            && cell.Inputs.FirstOrDefault(p => p.Name == "B") is { } d && ConstantValue(N(d.NetId)) is { } v && v > 0 && v.IsPowerOfTwo
+            && DivisorShift(cell) is null ? Math.Max(1, SignificantSigned(N(a.NetId)) - (cell.Kind == CellKind.DIV ? (int)(v.GetBitLength() - 1) : 0)) : null;
+        return _dividendWidth[cell] = width;
+    }
+
+    private readonly Dictionary<Cell, int?> _dividendWidth = new(ReferenceEqualityComparer.Instance);
+
+    // The bits of a two's complement value below the copies of its sign bit (wreduce's width of a signed operand).
+    private int SignificantSigned(int net)
+    {
+        int w = W(net);
+        var sign = Literal(new Bit(net, w - 1));
+        int top = w - 1;
+        while (top > 0 && Literal(new Bit(net, top - 1)) == sign) top--;
+        return top + 1;
     }
 
     private BigInteger? ConstantValue(int net)

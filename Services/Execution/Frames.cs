@@ -16,7 +16,7 @@ internal abstract class Frame
     public int Pc;
 
     /// <summary>At the end of <see cref="Body"/>: true when the frame starts over (a loop's next iteration), false when it is done.</summary>
-    public virtual bool Again() => false;
+    public virtual bool Again(Ir.Values.EvalContext ctx) => false;
 }
 
 /// <summary>A process body or the chosen branch of an <c>if</c>/<c>case</c>.</summary>
@@ -40,10 +40,10 @@ internal sealed class LoopFrame : Frame
     public int Spins;
 
     /// <inheritdoc/>
-    public override bool Again()
+    public override bool Again(Ir.Values.EvalContext ctx)
     {
         Pc = 0;
-        return Loop.Continue(this);
+        return Loop.Continue(ctx, this);
     }
 }
 

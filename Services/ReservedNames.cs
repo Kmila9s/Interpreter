@@ -58,27 +58,21 @@ public sealed class ReservedNames
     /// <summary>Tokens after which a word is a name in a statement (it is assigned, ends, or is listed).</summary>
     private static readonly HashSet<string> NameFollowers = new() { "<=", ":=", ";", ",", ")" };
 
-    private static readonly ReservedNames _instance = new();
-    /// <summary>Process-wide instance, cleared with the other per-design registries.</summary>
-    public static ReservedNames Instance => _instance;
 
     private readonly HashSet<string> _names = new(StringComparer.OrdinalIgnoreCase);
 
-    private ReservedNames() { }
-
-    /// <summary>Forgets every name (a new design).</summary>
-    public void Clear() => _names.Clear();
+    internal ReservedNames() { }
 
     /// <summary>
-    /// When <paramref name="token"/> is a keyword in a declaration's name position (followed by
+    /// When the current token of <paramref name="stream"/> is a keyword in a declaration's name position (followed by
     /// <c>:</c> or <c>,</c>), reads it as a name — with a notice when VHDL reserves the word —
-    /// and returns true.
+    /// and returns true; the notice goes to <paramref name="log"/>.
     /// </summary>
-    public bool TryDeclare(TokenStream stream)
+    public bool TryDeclare(TokenStream stream, SkipDiagnosticLog log)
     {
         if (stream.Current is not { Type: KEYWORDS } token || stream.Peek()?.Value is not (":" or ",")) return false;
         if (Reserved.Contains(token.Value))
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-RESERVED-NAME", token,
+            log.AddConformance("GHDL-RESERVED-NAME", token,
                 $"an identifier is expected instead of '{token.Value.ToLowerInvariant()}'",
                 $"reads the reserved word '{token.Value}' as the name it declares");
         token.Type = IDENTIFIERS;

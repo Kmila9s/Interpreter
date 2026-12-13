@@ -5,39 +5,32 @@ using LibraryCompiler.Services;
 namespace Interpreter.Services;
 
 /// <summary>
-/// Backwards-compatible facade that delegates to the new
-/// <see cref="LibraryCompiler.Services.LibraryCompiler"/> module while
-/// keeping the legacy <c>IEEELibraryLoader.Instance.EnsureLoaded()</c>
-/// call shape intact for existing callers (Interpreter test runner,
-/// Debugger Parser, in-process probes).
+/// The IEEE symbol cache each load is seeded from (v3.2.7 C3): the subprograms the
+/// <see cref="LibraryCompiler.Services.LibraryCompiler"/> discovers, compiled once per process into an immutable
+/// list and then only read; <see cref="EnsureLoaded"/> seeds a load's <see cref="FunctionRegistry"/> from it
+/// explicitly. Its only production caller is the Interpreter's standalone runner (<c>Interpreter/Program.cs</c>).
 /// </summary>
 /// <remarks>
 /// <para>
-/// History: v1 of #20 shipped this class as the only IEEE entry point —
-/// it walked candidate paths, regex-scanned the .vhd stubs, and seeded
-/// <see cref="FunctionRegistry"/>. v2 (#22) lifted that work into the
-/// <c>LibraryCompiler</c> sibling module behind a host-driven option
-/// surface. To avoid breaking every existing call site, this class
-/// remains as a thin process-singleton that synthesises a default
-/// <c>LibraryCompilerOptions</c> appropriate for the standalone
-/// Interpreter / Debugger test runners and forwards the work.
+/// It synthesises the default <c>LibraryCompilerOptions</c> for the no-host case. Hosts that want full control
+/// (custom blob store, plugin sources, non-default policy) construct
+/// <see cref="LibraryCompiler.Services.LibraryCompiler"/> directly via DI.
 /// </para>
 /// <para>
-/// Hosts that want full control (custom blob store, plugin sources,
-/// non-default policy) should construct <see cref="LibraryCompiler.Services.LibraryCompiler"/>
-/// directly via DI; this class is for the no-host case (CLI runners,
-/// unit tests).
+/// History: v1 of #20 shipped this class as the only IEEE entry point (it walked candidate paths and
+/// regex-scanned the .vhd stubs); v2 (#22) lifted that work into the <c>LibraryCompiler</c> sibling module.
 /// </para>
 /// </remarks>
 public sealed class IEEELibraryLoader
 {
     private static readonly IEEELibraryLoader _instance = new();
-    /// <summary>Process-wide singleton (legacy entry point).</summary>
+    /// <summary>The process-wide library (immutable once compiled; not ambient state: each load is seeded from it explicitly).</summary>
     public static IEEELibraryLoader Instance => _instance;
 
     private readonly object _lock = new();
-    private bool _loaded = false;
-    private LibraryCompiler.Services.LibraryCompiler? _compiler;
+    // The IEEE subprograms, compiled once per process and never changed afterwards (v3.2.7 C1): every
+    // load's registry is seeded from this list, read-only.
+    private IReadOnlyList<FunctionDefinition>? _symbols;
 
     private IEEELibraryLoader() { }
 
@@ -45,8 +38,8 @@ public sealed class IEEELibraryLoader
     public static readonly string[] SupportedPackages =
         { "std_logic_1164", "numeric_std" };
 
-    /// <summary>True once the IEEE seeds have landed in <see cref="FunctionRegistry"/>.</summary>
-    public bool IsLoaded => _loaded;
+    /// <summary>True once the IEEE symbols are compiled (each load is seeded by <see cref="EnsureLoaded"/>).</summary>
+    public bool IsLoaded => _symbols is not null;
 
     /// <summary>
     /// For diagnostics — the source-key prefix the underlying compiler
@@ -56,70 +49,52 @@ public sealed class IEEELibraryLoader
     public string? StubRoot { get; private set; }
 
     /// <summary>
-    /// Seeds <see cref="FunctionRegistry"/> with every IEEE symbol the
-    /// library compiler discovers. Idempotent and thread-safe.
+    /// Seeds the <see cref="FunctionRegistry"/> of the load <paramref name="design"/> with every IEEE symbol the
+    /// library compiler discovers; the compilation runs once per process (thread-safe), the seeding in each load
+    /// that asks (a name already there is replaced by the same signature).
     /// </summary>
-    public void EnsureLoaded()
+    public void EnsureLoaded(DesignContext design)
     {
-        if (_loaded) return;
+        var registry = design.Functions;
+        foreach (var symbol in Symbols())
+            registry.Register(new FunctionDefinition { Name = symbol.Name, PackageName = symbol.PackageName, IsFunction = symbol.IsFunction });
+    }
+
+    private IReadOnlyList<FunctionDefinition> Symbols()
+    {
+        if (_symbols is { } known) return known;
         lock (_lock)
         {
-            if (_loaded) return;
-
+            if (_symbols is { } loaded) return loaded;
             // Build a default compiler. The standalone Interpreter / Debugger
             // runners have no host-supplied OpenLibrarySource — we hand the
             // compiler a callback that returns null for every key, which
             // makes it fall back to its embedded-resource builtins.
-            _compiler = new LibraryCompiler.Services.LibraryCompiler(
+            var compiler = new LibraryCompiler.Services.LibraryCompiler(
                 new LibraryCompilerOptions(
                     OpenLibrarySource: (_, _) => Task.FromResult<Stream?>(null),
                     CacheStore:        NullBlobStore.Instance,
                     AdditionalSources: null,
                     Policy:            LibraryBuildPolicy.AlwaysProcessCached));
-
+            List<FunctionDefinition> symbols;
             try
             {
-                var libs = _compiler.CompileAsync(SupportedPackages).GetAwaiter().GetResult();
-                foreach (var lib in libs)
-                {
-                    foreach (var sym in lib.Functions)
-                    {
-                        if (sym.Kind != LibrarySymbolKind.Function && sym.Kind != LibrarySymbolKind.Procedure)
-                            continue;
-                        FunctionRegistry.Instance.Register(new FunctionDefinition
-                        {
-                            Name        = sym.Name,
-                            PackageName = lib.LibraryName,
-                            IsFunction      = sym.Kind == LibrarySymbolKind.Function
-                        });
-                    }
-                }
+                symbols = [.. compiler.CompileAsync(SupportedPackages).GetAwaiter().GetResult()
+                    .SelectMany(lib => lib.Functions
+                        .Where(sym => sym.Kind is LibrarySymbolKind.Function or LibrarySymbolKind.Procedure)
+                        .Select(sym => new FunctionDefinition { Name = sym.Name, PackageName = lib.LibraryName, IsFunction = sym.Kind == LibrarySymbolKind.Function }))];
                 StubRoot = "(LibraryCompiler / embedded IEEE builtins)";
             }
-            catch
+            catch (Exception e)
             {
-                // Degraded path — even the embedded fallback failed.
-                // Seed the canonical name list directly so user code
-                // that references IEEE functions still parses.
-                SeedHardCodedFallback();
+                // Degraded path — even the embedded fallback failed: the canonical name list, so user code that
+                // references IEEE functions still parses; why goes to the diagnostic trace.
+                System.Diagnostics.Trace.TraceWarning($"[IEEE] the library compiler failed ({e.GetType().Name}: {e.Message}); the hard-coded IEEE names are seeded");
+                symbols = HardCodedFallback();
                 StubRoot = "(hard-coded fallback — compiler unavailable)";
             }
-
-            _loaded = true;
-        }
-    }
-
-    /// <summary>
-    /// Drops the loaded flag. Used by tests that want to re-exercise the
-    /// load path; does NOT clear <see cref="FunctionRegistry"/> (caller's job).
-    /// </summary>
-    public void Reset()
-    {
-        lock (_lock)
-        {
-            _loaded   = false;
-            _compiler = null;
-            StubRoot  = null;
+            _symbols = symbols;
+            return symbols;
         }
     }
 
@@ -128,7 +103,7 @@ public sealed class IEEELibraryLoader
     /// fails. Mirrors <c>LibraryBuilder.BuildFallback</c> verbatim so the
     /// degraded behaviour is consistent across both code paths.
     /// </summary>
-    private static void SeedHardCodedFallback()
+    private static List<FunctionDefinition> HardCodedFallback()
     {
         string[] names =
         {
@@ -139,14 +114,6 @@ public sealed class IEEELibraryLoader
             "to_x01", "to_x01z", "to_ux01", "is_x",
             "conv_integer", "conv_std_logic_vector"
         };
-        foreach (var name in names)
-        {
-            FunctionRegistry.Instance.Register(new FunctionDefinition
-            {
-                Name        = name,
-                PackageName = "std_logic_1164/numeric_std (fallback)",
-                IsFunction      = true
-            });
-        }
+        return [.. names.Select(name => new FunctionDefinition { Name = name, PackageName = "std_logic_1164/numeric_std (fallback)", IsFunction = true })];
     }
 }

@@ -34,7 +34,7 @@ namespace Interpreter.Repositories;
 /// </summary>
 public sealed class AssertStatement : ISControl, ISimpleStatement
 {
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
     /// <summary>1-based source line of the statement (errors in its condition report it).</summary>
     private int _line;
 
@@ -67,7 +67,7 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
     /// <summary>Creates an assert statement bound to the given variable scope and token stream.</summary>
     /// <param name="variables">The variable scope used to evaluate the condition.</param>
     /// <param name="streamer">The token stream positioned at the assert statement.</param>
-    public AssertStatement(HashSet<Variable> variables, TokenStream streamer)
+    public AssertStatement(AnalysisScope variables, TokenStream streamer)
     {
         _variables = variables;
         _streamer  = streamer;
@@ -125,7 +125,7 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
     }
 
     /// <summary>Evaluates the condition and emits an assertion violation report when it does not hold.</summary>
-    public SimulationEnd? Run()
+    public SimulationEnd? Run(Ir.Values.EvalContext ctx)
     {
         bool conditionHolds;
         string? unevaluated = null;
@@ -134,7 +134,7 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
             // Empty condition (`assert;`) treated as false so it fires — an
             // unconditional testbench signal. Uncommon but defined by LRM. A
             // condition that did not compile fires too.
-            conditionHolds = _condition is { } condition && condition.Holds();
+            conditionHolds = _condition is { } condition && condition.Holds(ctx);
         }
         catch (Exception e) when (e is not (SimulationRuntimeException or Services.Execution.FunctionEndedRun))
         {
@@ -147,10 +147,10 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
 
         if (conditionHolds) return null;
 
-        var msg = _message?.Render() ?? "Assertion violation";
+        var msg = _message?.Render(ctx) ?? "Assertion violation";
         if (unevaluated is not null)
             msg += $" (Kmila could not evaluate the condition{(_line > 0 ? $" at line {_line}" : "")}: {unevaluated})";
-        ReportBus.Instance.Emit(msg, $"assertion {Severity}", _line);
+        ctx.Simulation.Reports.Emit(msg, $"assertion {Severity}", _line);
         // `severity failure` ends the simulation with an error (GHDL: "simulation failed").
         return Severity == "failure" ? SimulationEnd.Failure(msg, _line, "assertion failure") : null;
     }

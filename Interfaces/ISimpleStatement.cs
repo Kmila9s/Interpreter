@@ -10,7 +10,7 @@ namespace Interpreter.Interfaces;
 public interface ISimpleStatement
 {
     /// <summary>Runs the statement; returns the end of the simulation it asks for (<c>std.env.stop</c>, <c>severity failure</c>), else null.</summary>
-    SimulationEnd? Run();
+    SimulationEnd? Run(Ir.Values.EvalContext ctx);
 
     /// <summary>1-based source line of the statement (0 when unknown).</summary>
     int SourceLine { get; }

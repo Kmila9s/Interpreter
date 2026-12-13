@@ -16,7 +16,7 @@ public static class ConcurrentStatements
     /// Reads <c>[postponed] assert cond [report …] [severity …];</c> (stream on
     /// <c>assert</c>) as its equivalent process.
     /// </summary>
-    public static Process Assert(TokenStream stream, HashSet<Variable> scope, string? label)
+    public static Process Assert(TokenStream stream, AnalysisScope scope, string? label)
     {
         var assert = new AssertStatement(scope, stream);
         assert.Syntetize();
@@ -27,7 +27,7 @@ public static class ConcurrentStatements
     /// Reads a concurrent procedure call (stream on its name) as its equivalent
     /// process; an unknown name is an error (<c>no declaration for "foo"</c>).
     /// </summary>
-    public static Process ProcedureCall(TokenStream stream, HashSet<Variable> scope, string? label)
+    public static Process ProcedureCall(TokenStream stream, AnalysisScope scope, string? label)
     {
         if (ProcedureCallStatement.IsProcedureCall(stream, scope))
         {
@@ -35,7 +35,7 @@ public static class ConcurrentStatements
             call.Syntetize();
             return Process.Implicit(scope, call, call.InputReads ?? [], label);
         }
-        var st = SimpleStatement.Read(stream, StatementRegion.Concurrent);
+        var st = SimpleStatement.Read(stream, StatementRegion.Concurrent, scope.Diagnostics);
         if (!st.IsCall)
             throw new ParserException($"procedure call expected after label '{label}'", st.First);
         var standard = StandardProcedures.Resolve(st, scope);
@@ -67,7 +67,7 @@ public static class ConcurrentStatements
     /// <c>[postponed] process …</c> or a concurrent <c>[postponed] assert …;</c>
     /// (stream on <c>process</c>, <c>postponed</c> or <c>assert</c>).
     /// </summary>
-    public static Process ProcessOrAssert(TokenStream stream, HashSet<Variable> scope, string? label,
+    public static Process ProcessOrAssert(TokenStream stream, AnalysisScope scope, string? label,
         TypeRegistry? types = null, CancellationToken cancellationToken = default)
     {
         if (EndClause.Is(stream.Current, "postponed")) stream.MoveNext();
@@ -87,7 +87,7 @@ public static class ConcurrentStatements
     /// <param name="operation">The assignment text.</param>
     /// <param name="scope">Objects visible to it.</param>
     /// <param name="line">1-based source line.</param>
-    public static object AssignmentTask(string operation, HashSet<Variable> scope, int line)
+    public static object AssignmentTask(string operation, AnalysisScope scope, int line)
     {
         if (operation.Contains("when", StringComparison.OrdinalIgnoreCase)
             && ConditionalAssignment.TryParse(operation, scope, line) is { } conditional)

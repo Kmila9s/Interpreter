@@ -31,7 +31,7 @@ internal static class IrReads
                     foreach (var o in Objects(call.Actuals.OfType<IrExpr>())) yield return o;
                     break;
                 case DeferredAttribute attribute:
-                    yield return attribute.Signal;
+                    yield return attribute.Implicit ?? attribute.Signal; // `S'delayed(T)` reads its implicit signal (G145)
                     if (attribute.Part is { } part) yield return part.Source;
                     break;
                 case TypeAttribute { Argument: { } argument }:
@@ -70,8 +70,9 @@ internal static class IrReads
 
     /// <summary>
     /// True when <paramref name="items"/> read the time: <c>now</c>, or a signal's <c>'stable</c>,
-    /// <c>'quiet</c>, <c>'delayed</c> or <c>'transaction</c> (a concurrent statement with them runs
-    /// every delta: its value can change without an event on what it names).
+    /// <c>'quiet</c> or <c>'transaction</c> (a concurrent statement with them runs every delta: its value
+    /// can change without an event on what it names). <c>'delayed</c> is not: it reads its implicit
+    /// signal, whose events wake its readers (v3.2.7 G145).
     /// </summary>
     public static bool ReadsTime(IEnumerable<object> items)
     {
@@ -81,7 +82,7 @@ internal static class IrReads
             {
                 case NowOperand:
                     return true;
-                case DeferredAttribute { AttributeName: "stable" or "quiet" or "delayed" or "transaction" }:
+                case DeferredAttribute { AttributeName: "stable" or "quiet" or "transaction" }:
                     return true;
                 case IrExpr nested when ReadsTime(nested.Postfix):
                     return true;

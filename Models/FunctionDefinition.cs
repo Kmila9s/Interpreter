@@ -103,9 +103,23 @@ public class FunctionDefinition
     internal Dictionary<string, SubprogramBody> ShapedBodies { get; } = new();
 
     /// <summary>
-    /// Gets or sets the package this function belongs to.
+    /// Gets or sets the package this function belongs to (<see cref="Services.Visibility.Global"/> outside packages).
     /// </summary>
     public string? PackageName { get; set; }
+
+    /// <summary>
+    /// The declarative region it is declared in (v3.2.7 C8): its package, <see cref="Services.Visibility.Global"/> for a
+    /// subprogram of a design unit, or the region of the subprogram it is nested in (<see cref="Services.Visibility.Nested"/>:
+    /// visible only there, G142). Set by the reader; <see cref="Services.PackageRegistry.RegisterFunction"/> keys its
+    /// overloads by it.
+    /// </summary>
+    public string? Region { get; set; }
+
+    /// <summary>
+    /// What its signature and body see (v3.2.7 C8): the region of its own nested subprograms, then the regions around it
+    /// and the <c>use</c> clauses of its unit; null when the reader did not know it (the reading without visibility).
+    /// </summary>
+    public Services.Visibility? Visibility { get; set; }
 
     /// <summary>True for a function, false for a procedure (v3.2.4: was <c>IsPure</c>, which meant the same).</summary>
     public bool IsFunction { get; set; } = true;

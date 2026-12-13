@@ -30,13 +30,13 @@ namespace Interpreter.Repositories;
 /// listed signals as <see cref="Sensitivity"/> and no condition: any event wakes it.</description></item>
 /// </list>
 ///
-/// In the IR it is an <see cref="Ir.IrWait"/>: the executor suspends the process on it
-/// and the engine decides when it resumes.
+/// It is what the front-end read: the IR's <see cref="Ir.IrWait"/> takes its clauses (v3.2.7 C5), and the
+/// executor suspends the process on that.
 /// </summary>
 public sealed class WaitForStatement : ISControl
 {
     private readonly TokenStream? _streamer;
-    private readonly HashSet<Variable>? _variables;
+    private readonly AnalysisScope _variables;
     /// <summary>1-based source line of the statement (errors in its condition/selector report it).</summary>
     private int _line;
 
@@ -50,18 +50,8 @@ public sealed class WaitForStatement : ISControl
     /// </summary>
     public long DelayFs { get; private set; } = 0;
 
-    // The compiled delay of `wait for`, read each time the wait runs when it reads a
-    // signal or a variable (G112); null otherwise.
-    private Interpreter.Models.TimeExpr? _delay;
-
-    /// <summary>The timeout in fs when it is fixed when parsed; null when it reads objects (evaluated when the wait starts) or there is none.</summary>
-    internal long? StaticTimeoutFs => !IsTimed ? null : _delay is null || _delay.IsStatic ? CurrentDelayFs() : null;
-
-    /// <summary>The delay of this execution, in femtoseconds.</summary>
-    public long CurrentDelayFs() =>
-        _delay is null ? DelayFs
-        : _delay.TryEvaluateFs(out long fs) ? fs
-        : throw new SimulationRuntimeException($"the delay of this 'wait for' is not a time now (its expression read a value without a time unit)", _line);
+    /// <summary>The compiled delay of <c>wait for</c> when it reads a signal or a variable (read each time the wait runs, G112); null otherwise.</summary>
+    internal Interpreter.Models.TimeExpr? Delay { get; private set; }
 
     /// <summary>True when this is <c>wait for X unit;</c> — schedule a resume.</summary>
     public bool IsTimed { get; private set; } = false;
@@ -105,35 +95,13 @@ public sealed class WaitForStatement : ISControl
     /// <summary>The signals the <c>on</c> list names whole: with <see cref="Parts"/>, an event on one of them resumes the wait.</summary>
     public HashSet<Variable> WholeSignals { get; } = new();
 
-    /// <summary>Creates a wait statement bound to the given token stream and optional variable scope.</summary>
+    /// <summary>Creates a wait statement bound to the given token stream and its analysis.</summary>
     /// <param name="streamer">The token stream positioned at the wait statement.</param>
-    /// <param name="variables">The variable scope used to evaluate any wait condition.</param>
-    public WaitForStatement(TokenStream streamer, HashSet<Variable>? variables = null)
+    /// <param name="variables">The analysis the statement is read in: the objects its condition and delay see.</param>
+    public WaitForStatement(TokenStream streamer, AnalysisScope variables)
     {
         _streamer = streamer;
         _variables = variables;
-    }
-
-    /// <summary>
-    /// <c>wait on <paramref name="signals"/>;</c> at <paramref name="line"/> (a bare <c>wait;</c> when
-    /// there are none): the wait that ends the equivalent process of a concurrent procedure call (LRM 11.4).
-    /// </summary>
-    internal static WaitForStatement On(IEnumerable<Variable> signals, int line) => On(signals, [], line);
-
-    /// <summary>
-    /// <c>wait on</c> the whole <paramref name="signals"/> and the signal <paramref name="parts"/> at
-    /// <paramref name="line"/>: the final wait of a process whose sensitivity list names parts (C6).
-    /// </summary>
-    internal static WaitForStatement On(IEnumerable<Variable> signals, IReadOnlyList<SensitivityPart> parts, int line)
-    {
-        var wait = new WaitForStatement(null!) { _line = line };
-        wait.Sensitivity.UnionWith(signals);
-        wait.WholeSignals.UnionWith(signals);
-        wait.Parts.AddRange(parts);
-        wait.Sensitivity.UnionWith(parts.Select(p => p.Signal));
-        if (wait.Sensitivity.Count == 0) wait.IsTerminal = true;
-        else wait.IsCondition = true;
-        return wait;
     }
 
     /// <summary>
@@ -179,7 +147,7 @@ public sealed class WaitForStatement : ISControl
                     // `wait 10 ns;`: GHDL rejects the missing clause word; Kmila reads `for` when the
                     // rest is a time (it has a unit), else `until` (rule 26).
                     clause = RestHasTimeUnit() ? "for" : "until";
-                    SkipDiagnosticLog.Instance.AddConformance("GHDL-WAIT-CLAUSE", cur,
+                    _variables.Diagnostics.AddConformance("GHDL-WAIT-CLAUSE", cur,
                         "'on', 'until', 'for' or ';' expected", $"reads it as 'wait {clause} …'");
                     continue;
             }
@@ -222,12 +190,12 @@ public sealed class WaitForStatement : ISControl
         if (delay is { IsStatic: false })
         {
             // Over a signal or a variable: read each time the wait runs (G112).
-            _delay = delay;
+            Delay = delay;
             IsTimed = true;
             IsTerminal = false;
             return;
         }
-        if (delay is null || !delay.TryEvaluateFs(out long fs))
+        if (delay is null || !delay.TryEvaluateFs(Ir.Values.EvalContext.Elaboration(_variables.Design), out long fs))
             throw new ParserException($"the delay of 'wait for {text}' is not a time: it needs a time unit or a time object (e.g. 'wait for 10 ns;')", tokens[0]);
         DelayFs = fs;
         // `wait for 0 ns` resumes in the next delta cycle (G116): timed, never terminal.
@@ -238,7 +206,6 @@ public sealed class WaitForStatement : ISControl
     /// <summary><c>wait on … [until …];</c> / <c>wait until …;</c>.</summary>
     private void SetCondition(List<List<Token>> on, List<string> until)
     {
-        if (_variables == null) { IsTerminal = true; return; }
         if (until.Count > 0) Condition = ExpressionCompiler.Compile(string.Join(" ", until), _variables, _line);
 
         if (on.Count > 0)
@@ -263,17 +230,6 @@ public sealed class WaitForStatement : ISControl
         if (Sensitivity.Count == 0) { IsTerminal = true; return; }
         IsCondition = true;
     }
-
-    /// <summary>
-    /// True when the process may resume: the <c>until</c> condition holds, or —
-    /// for <c>wait on</c> without a condition — any event on the sensitivity set.
-    /// </summary>
-    public bool EvaluateCondition()
-    {
-        if (Condition == null) return IsCondition;
-        return Condition.Holds();
-    }
-
 }
 
 /// <summary>
@@ -289,7 +245,7 @@ public sealed record SensitivityPart(Variable Signal, Ir.IrExpr Value, string Te
     internal static string BaseName(string first) => first.Split('.')[0];
 
     /// <summary>Compiles the name <paramref name="name"/> (its first token is <paramref name="signal"/>) in <paramref name="scope"/>.</summary>
-    internal static SensitivityPart Compile(Variable signal, IReadOnlyList<Token> name, HashSet<Variable> scope)
+    internal static SensitivityPart Compile(Variable signal, IReadOnlyList<Token> name, AnalysisScope scope)
     {
         string text = string.Join(' ', name.Select(t => t.Value));
         return new SensitivityPart(signal, ExpressionCompiler.Compile(text, scope, name[0].SourceLine), text);

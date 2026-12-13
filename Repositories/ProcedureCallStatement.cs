@@ -26,7 +26,7 @@ namespace Interpreter.Repositories;
 /// </summary>
 public class ProcedureCallStatement : ISControl
 {
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
     private readonly TokenStream _streamer;
     private int _line;
 
@@ -69,7 +69,7 @@ public class ProcedureCallStatement : ISControl
             : null;
 
     /// <summary>The objects visible to the call.</summary>
-    internal HashSet<Variable> Scope => _variables;
+    internal AnalysisScope Scope => _variables;
 
     /// <summary>The called procedure, when it has a body.</summary>
     internal FunctionDefinition? Definition => _definition;
@@ -80,7 +80,7 @@ public class ProcedureCallStatement : ISControl
     /// when an actual's shape is known only while running.
     /// </summary>
     internal SubprogramBody? DescribedBody =>
-        _definition is null || NeedsRuntimeShape() ? null : _described ??= SubprogramBody.Shaped(_definition, i => FormalFor(i, null), _variables);
+        _definition is null || NeedsRuntimeShape() ? null : _described ??= SubprogramBody.Shaped(_definition, i => FormalFor(Ir.Values.EvalContext.Elaboration(_variables.Design), i, null), _variables);
 
     private SubprogramBody? _described;
 
@@ -97,6 +97,9 @@ public class ProcedureCallStatement : ISControl
         return false;
     }
 
+    /// <summary>The part of a signal (<c>q(3)</c>, <c>r.f</c>) that <c>out</c>/<c>inout</c> signal formal <paramref name="i"/> drives, or null.</summary>
+    internal AssignmentTarget? PartTarget(int i) => i < _partTargets.Length ? _partTargets[i] : null;
+
     /// <summary>The actual object of formal <paramref name="i"/> (a whole signal for a signal formal, else an object actual), or null.</summary>
     internal Variable? ActualObject(int i) => i < _signalActuals.Length ? _signalActuals[i] ?? _actualObjects[i] : null;
 
@@ -106,7 +109,7 @@ public class ProcedureCallStatement : ISControl
     /// <summary>Creates a procedure call read from <paramref name="streamer"/> (positioned on its name).</summary>
     /// <param name="variables">The objects visible to the call.</param>
     /// <param name="streamer">The token stream.</param>
-    public ProcedureCallStatement(HashSet<Variable> variables, TokenStream streamer)
+    public ProcedureCallStatement(AnalysisScope variables, TokenStream streamer)
     {
         _variables = variables;
         _streamer = streamer;
@@ -119,29 +122,30 @@ public class ProcedureCallStatement : ISControl
     /// A new call of the procedure, its actuals evaluated now (copy-in), not yet entered;
     /// null when the procedure has no body.
     /// </summary>
-    public Activation? Activate()
+    public Activation? Activate(Ir.Values.EvalContext ctx)
     {
         if (_definition is null) return null;
         var values = new object?[_valueActuals.Length];
-        for (int i = 0; i < values.Length; i++) values[i] = _valueActuals[i]?.Evaluate();
+        for (int i = 0; i < values.Length; i++) values[i] = _valueActuals[i]?.Evaluate(ctx);
         var body = _body!;
         var cells = new Variable[values.Length];
+        var actualObjects = new bool[values.Length];
         for (int i = 0; i < cells.Length; i++)
         {
+            actualObjects[i] = _signalActuals[i] is not null;
             // A formal whose range each call gives takes this actual's (v3.2.5 D7).
-            cells[i] = _signalActuals[i] is { } signal ? signal.Cell
-                : Activation.CopyIn(body, i, values[i], body.Formals[i].FormalRangePerCall ? FormalFor(i, values[i]) : null);
-            if (_partTargets[i] is { } part) AssignmentTarget.DrivesPart(cells[i], part);
+            cells[i] = _signalActuals[i] is { } signal ? ctx.ObjectOf(signal)
+                : Activation.CopyIn(body, i, values[i], body.Formals[i].FormalRangePerCall ? FormalFor(ctx, i, values[i]) : null);
         }
-        return new Activation(body, cells, _copyOut, _refreshed);
+        return new Activation(body, cells, _copyOut, _refreshed, actualObjects, _partTargets);
     }
 
     /// <summary>The formal <paramref name="index"/> shaped for this call (an unconstrained formal takes its actual's shape).</summary>
-    private Variable FormalFor(int index, object? value)
+    private Variable FormalFor(Ir.Values.EvalContext ctx, int index, object? value)
     {
         var parameter = _definition!.Parameters[index];
         var actual = _signalActuals[index] ?? _actualObjects[index];
-        return parameter.CreateVariable(actual?.Value ?? value, actual);
+        return parameter.CreateVariable(ctx.Design.Packages, actual is null ? value : ctx.Read(actual), actual is null ? null : ctx.ShapeOf(actual));
     }
 
     /// <summary>Reads <c>name [( association_list )] ;</c> and binds it to the procedure.</summary>
@@ -211,7 +215,7 @@ public class ProcedureCallStatement : ISControl
     {
         _definition = definition;
         var formals = definition.Parameters;
-        BoundActuals = ParameterAssociation.Bind(formals, _associations, ProcedureName, _line);
+        BoundActuals = ParameterAssociation.Bind(formals, _associations, ProcedureName, _line, _variables);
         _signalActuals = new Variable?[formals.Count];
         _valueActuals = new IrExpr?[formals.Count];
         _partTargets = new AssignmentTarget?[formals.Count];
@@ -236,12 +240,12 @@ public class ProcedureCallStatement : ISControl
                     _partTargets[i] = AssignmentTarget.Resolve(actual, _variables)
                         ?? throw new ParserException(
                             $"the actual of {formals[i].Mode.ToString().ToLowerInvariant()} signal formal \"{formals[i].Name}\" of \"{ProcedureName}\" must be a signal or a part of one (\"{actual}\" is neither)", _line, 0, actual);
-                _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShape);
+                _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShapeIn(_variables.Design.Packages));
                 refreshed.Add((i, _valueActuals[i]!));
                 continue;
             }
             _actualObjects[i] = obj;
-            _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShape);
+            _valueActuals[i] = ExpressionCompiler.Compile(actual, _variables, _line, formals[i].AggregateShapeIn(_variables.Design.Packages));
             if (formals[i].Mode is ParameterMode.Out or ParameterMode.InOut && AssignmentTarget.Resolve(actual, _variables) is { } target)
                 copyOut.Add((i, target));
         }
@@ -254,10 +258,10 @@ public class ProcedureCallStatement : ISControl
     /// <summary>True when the statement at <paramref name="streamer"/> calls a declared procedure.</summary>
     /// <param name="streamer">The token stream, on the statement's first token.</param>
     /// <param name="variables">The objects in scope.</param>
-    public static bool IsProcedureCall(TokenStream streamer, HashSet<Variable> variables)
+    public static bool IsProcedureCall(TokenStream streamer, AnalysisScope variables)
     {
         if (streamer.Current?.Type != IDENTIFIERS) return false;
         string name = streamer.Current.Value;
-        return FunctionRegistry.Instance.Get(name) is { IsFunction: false };
+        return variables.Design.Functions.Get(name) is { IsFunction: false };
     }
 }

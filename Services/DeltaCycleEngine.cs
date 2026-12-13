@@ -43,17 +43,21 @@ public class DeltaCycleEngine : IDisposable
 
     /// <summary>The objects that hold the design's values (its ports and body objects are the run's signals).</summary>
     private SignalStore _store = null!;
-    // The run's evaluation context (store, scheduler, rules): ambient while a synchronous segment runs (D4).
-    private Ir.Values.EvalContext? _context;
+    // The run's evaluation context (its store, rules, simulation state), passed to everything the run evaluates (v3.2.7 C3a).
+    private Ir.Values.EvalContext _context = null!;
+
+    /// <summary>
+    /// What this run owns (v3.2.7 C3a): <c>now</c> and the signal attributes, the messages the design prints
+    /// (<see cref="SimulationContext.Reports"/>) and its <c>std.textio</c> state; given to <see cref="Initialize"/> by
+    /// the runner that listens to its messages, or the engine's own.
+    /// </summary>
+    public SimulationContext Simulation { get; private set; } = new();
 
     /// <summary>
     /// True for a strict run (rule 26): the run stops where GHDL stops (a width mismatch is GHDL's
     /// «bound check failure»); false runs permissively. Set before <see cref="Initialize"/>.
     /// </summary>
     public bool Strict { get; set; }
-
-    // The run's context while the engine executes or writes (a segment without awaits; no-op before Initialize).
-    private Ir.Values.EvalContext.Scope EnterRun() => _context?.Enter() ?? default;
 
     /// <summary>The signals written from outside the design at the current instant (<see cref="Deposit"/>) that changed.</summary>
     private readonly HashSet<IrSignal> _deposited = new();
@@ -70,9 +74,9 @@ public class DeltaCycleEngine : IDisposable
     /// <summary>
     /// F-G-13 MVP (2026-07-18): time-scheduled process wakes, keyed by the instant
     /// (fs). Populated at Initialize (time 0 for every process containing `wait`)
-    /// and each time a WaitForStatement yields (now + its delay).
+    /// and each time a <c>wait for</c> suspends one (now + its delay).
     /// </summary>
-    private readonly SortedDictionary<ulong, List<ProcessState>> _pendingProcessWakes = new();
+    private readonly TimeQueue<ProcessState> _pendingProcessWakes = new();
 
     /// <summary>
     /// Processes that suspended on a <c>wait for</c> of zero (or a negative run-time
@@ -87,8 +91,8 @@ public class DeltaCycleEngine : IDisposable
     /// <summary>
     /// F-G-13b (Session 23, 2026-07-18): condition-blocked processes. When
     /// a <c>wait until &lt;cond&gt;</c> executes, the process is registered
-    /// under each signal in the wait's <see cref="WaitForStatement.Sensitivity"/>
-    /// set. After every delta-cycle signal-change burst, the engine walks
+    /// under each signal the wait waits for, resolved where it suspended
+    /// (<see cref="WaitKeys"/>). After every delta-cycle signal-change burst, the engine walks
     /// the intersection of changed signals × this map's keys and
     /// re-evaluates each blocked process's stored condition; on true the
     /// process is dequeued and rescheduled for the current instant via
@@ -109,19 +113,10 @@ public class DeltaCycleEngine : IDisposable
     /// F-G-13 MVP: queue a wait-driven process for execution at the instant
     /// <paramref name="atFs"/>. Called from Initialize (time 0) and when a wait yields.
     /// </summary>
-    private void ScheduleProcessWake(ProcessState process, ulong atFs)
-    {
-        if (!_pendingProcessWakes.TryGetValue(atFs, out var list))
-        {
-            list = new List<ProcessState>();
-            _pendingProcessWakes[atFs] = list;
-        }
-        list.Add(process);
-    }
+    private void ScheduleProcessWake(ProcessState process, ulong atFs) => _pendingProcessWakes.Add(atFs, process);
 
     /// <summary>The earliest instant (fs) a wait-driven process is queued to wake, or null when none is (read by <see cref="NextEventFs"/>).</summary>
-    private ulong? NextProcessWakeFs =>
-        _pendingProcessWakes.Count > 0 ? _pendingProcessWakes.Keys.First() : (ulong?)null;
+    private ulong? NextProcessWakeFs => _pendingProcessWakes.Earliest;
 
     /// <summary>
     /// The next instant (fs) the design itself has something at — a transaction of a driver or a timed
@@ -171,15 +166,13 @@ public class DeltaCycleEngine : IDisposable
     /// F-G-13b: <paramref name="process"/> blocks on <paramref name="wait"/>: it is registered
     /// under each signal of the wait's sensitivity set.
     /// </summary>
-    private void RegisterConditionBlocked(ProcessState process, WaitForStatement wait)
+    private void RegisterConditionBlocked(ProcessState process, IrWait wait, WaitKeys keys)
     {
         process.ConditionWait = wait;
-        if (wait.Parts.Count > 0) process.PartValues = process.Executor.PartValues(wait.Parts);
-        // The signals themselves: a subprogram's signal formal forwards to its actual.
-        process.ConditionKeys.Clear();
-        foreach (var signal in wait.Sensitivity)
-            if (_store.SignalOf(signal) is { } key) process.ConditionKeys.Add(key);
-        foreach (var sig in process.ConditionKeys)
+        if (keys.Parts.Length > 0) process.PartValues = process.Executor.PartValues(keys.Parts);
+        // Resolved where it suspended: a subprogram's signal formal is its actual's signal (G147).
+        process.ConditionKeys = keys;
+        foreach (var sig in keys.All)
         {
             if (!_conditionBlocked.TryGetValue(sig, out var list))
                 _conditionBlocked[sig] = list = [];
@@ -193,7 +186,7 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private void UnregisterConditionBlocked(ProcessState process)
     {
-        foreach (var sig in process.ConditionKeys)
+        foreach (var sig in process.ConditionKeys.All)
         {
             if (_conditionBlocked.TryGetValue(sig, out var list))
             {
@@ -202,6 +195,7 @@ public class DeltaCycleEngine : IDisposable
             }
         }
         process.ConditionWait = null;
+        process.ConditionKeys = default;
     }
 
     /// <summary>
@@ -212,11 +206,7 @@ public class DeltaCycleEngine : IDisposable
     private void CancelPendingWait(ProcessState process)
     {
         if (process.ConditionWait != null) UnregisterConditionBlocked(process);
-        if (process.TimeoutFs is { } timeout && timeout > _nowFs && _pendingProcessWakes.TryGetValue(timeout, out var timed))
-        {
-            timed.Remove(process);
-            if (timed.Count == 0) _pendingProcessWakes.Remove(timeout);
-        }
+        if (process.TimeoutFs is { } timeout && timeout > _nowFs) _pendingProcessWakes.Remove(timeout, process);
         _deltaWakes.RemoveAll(w => ReferenceEquals(w.Process, process));
         process.TimeoutFs = null;
     }
@@ -272,11 +262,13 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private bool SensitivityEvent(ProcessState process, IReadOnlyCollection<IrSignal> changedSignals)
     {
-        var wait = process.ConditionWait!;
-        if (wait.Parts.Count == 0) return true;
-        bool whole = wait.WholeSignals.Any(s => _store.SignalOf(s) is { } key && changedSignals.Contains(key));
+        var keys = process.ConditionKeys;
+        if (keys.Parts.Length == 0) return true;
+        bool whole = false;
+        foreach (var signal in keys.Whole)
+            if (changedSignals.Contains(signal)) { whole = true; break; }
         // The parts are read even when a whole signal changed, so their values stay current.
-        return process.Executor.PartsChanged(wait.Parts, process.PartValues) | whole;
+        return process.Executor.PartsChanged(keys.Parts, process.PartValues) | whole;
     }
 
     /// <summary>
@@ -429,15 +421,14 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     public void Deposit(IrSignal signal, IrValue value, IrPath? part = null)
     {
-        using var run = EnterRun();
         var old = _store.Read(signal);
-        _store.Write(signal, value, part, _signalScheduler);
+        _store.Write(_context, signal, value, part, _signalScheduler);
         var at = new SimTime(_nowFs, 0);
         var now = _store.Read(signal);
         _signalHistory.RecordChange(signal, at, now);
         if (old == now) return;
         _deposited.Add(signal);
-        SignalAttributeHandler.Instance.OnDeposit(signal, old, at);
+        Simulation.Signals.OnDeposit(signal, old, at);
     }
 
     /// <summary>A clock edge from outside the design: <paramref name="clock"/> goes to the other level.</summary>
@@ -449,19 +440,21 @@ public class DeltaCycleEngine : IDisposable
     }
 
     /// <summary>
-    /// Initializes the engine with a new run of <paramref name="design"/>: its own store, started
-    /// from the declared values under <paramref name="seed"/> (<see cref="RunSeed.Declared"/> when
-    /// null), then its objects (ports and body signals) and its concurrent units, in declaration order.
+    /// Initializes the engine with a new run of <paramref name="design"/> that owns <paramref name="simulation"/> (its
+    /// own when null): its own store, started from the declared values under <paramref name="seed"/>
+    /// (<see cref="RunSeed.Declared"/> when null), then its objects (ports and body signals) and its concurrent units,
+    /// in declaration order.
     /// </summary>
-    public void Initialize(IrDesign design, RunSeed? seed = null)
+    public void Initialize(IrDesign design, RunSeed? seed = null, SimulationContext? simulation = null)
     {
         if (!design.HasBody)
             throw new InvalidOperationException(
                 $"design '{design.Name}' has no architecture: nothing to simulate (add an architecture, or simulate a unit that has one)");
-        _store = InitialValueSeeder.Seed(design, seed ?? RunSeed.Declared);
-        _context = new Ir.Values.EvalContext(_store, Strict);
-        using var run = EnterRun();   // the objects read their cells while the processes are set up
-        SignalAttributeHandler.Instance.Attach(_store);
+        Simulation = simulation ?? new SimulationContext();
+        _context = InitialValueSeeder.Start(design, seed ?? RunSeed.Declared, Simulation, Strict);
+        _store = _context.Store!;
+        Simulation.Signals.Attach(_store);
+        _signalScheduler.Attach(_store);
 
         // F-G-08 (2026-07-15): opt-out of history recording via env var to
         // dodge lock-per-signal-change overhead on large designs. Behavioural
@@ -488,7 +481,9 @@ public class DeltaCycleEngine : IDisposable
         // the events of its sensitivity (all of them at time 0).
         foreach (var unit in design.Processes)
         {
-            var state = new ProcessState(unit, _signalScheduler, _conditionTaken);
+            var state = new ProcessState(unit, _context, _signalScheduler, _conditionTaken);
+            // Its drivers exist from elaboration (G150): one that has not assigned yet drives the initial value.
+            ProcessDrivers.Declare(state, unit.Body, _context, _signalScheduler);
             if (state.WaitDriven)
             {
                 ScheduleProcessWake(state, atFs: 0);
@@ -599,7 +594,7 @@ public class DeltaCycleEngine : IDisposable
 
         // `'event` is instant-scoped: the instant boundary clears it, so the next
         // instant's events start from a clean slate.
-        SignalAttributeHandler.Instance.ClearEventsAtInstantEnd();
+        Simulation.Signals.ClearEventsAtInstantEnd();
     }
 
     /// <summary>
@@ -609,9 +604,8 @@ public class DeltaCycleEngine : IDisposable
     /// </summary>
     private bool RunInstantStart()
     {
-        using var run = EnterRun();
         _currentDelta = 0;
-        SignalAttributeHandler.Instance.EnterTime(_nowFs);
+        Simulation.Signals.EnterTime(_nowFs);
 
         // Transactions maturing at this time update their signals before any
         // process resumes (LRM §14.7.5.3): a process woken now reads them. The
@@ -654,7 +648,7 @@ public class DeltaCycleEngine : IDisposable
             if (_wakeBySignal.TryGetValue(signal, out var units))
                 foreach (var unit in units)
                     // `process (clk_in(2))` (C6): an event on clk_in wakes it only when clk_in(2) changed.
-                    if (!unit.Unit.PartSignals.Contains(signal) || unit.Executor.PartsChanged(unit.Unit.SensitivityParts, unit.PartValues))
+                    if (!unit.Unit.PartSignals.Contains(signal) || unit.Executor.PartsChanged(unit.Unit.SensitivityPartReads, unit.PartValues))
                         unit.Triggered = true;
     }
 
@@ -680,12 +674,11 @@ public class DeltaCycleEngine : IDisposable
         // every delta so `HadEventThisDelta` reads reflect only this delta's
         // transitions. Instant-scoped `_activeFlags` are untouched — end-of-instant
         // clear stays in `ClearEventsAtInstantEnd`.
-        SignalAttributeHandler.Instance.BeginDelta();
+        Simulation.Signals.BeginDelta();
 
         // A pause (a breakpoint hit in the previous delta's frame, or the user) holds the
         // run here, between deltas: the instant's remaining deltas run after Resume.
         await PauseGateAsync();
-        using var run = EnterRun();
 
         // The sensitivity-driven units an event woke (every one at time 0, and the
         // ones that read 'stable/now on every delta), in declaration order.
@@ -760,7 +753,7 @@ public class DeltaCycleEngine : IDisposable
             oldValues[signal] = oldValuesThisDelta.GetValueOrDefault(cell);
             if (values != null) values[signal] = value;
         }
-        SignalAttributeHandler.Instance.OnDeltaCommit(oldValues, timeMoment);
+        Simulation.Signals.OnDeltaCommit(oldValues, timeMoment);
 
         // The changed signals, the source line of each and their new values (a snapshot
         // the subscriber can safely retain: nothing here is reused).
@@ -779,7 +772,7 @@ public class DeltaCycleEngine : IDisposable
     {
         using var owner = _signalScheduler.OwnedBy(unit);
         // The parts its list names, as they are now: their next change wakes it (C6).
-        if (unit.Unit.SensitivityParts.Count > 0) unit.PartValues = unit.Executor.PartValues(unit.Unit.SensitivityParts);
+        if (unit.Unit.SensitivityPartReads.Count > 0) unit.PartValues = unit.Executor.PartValues(unit.Unit.SensitivityPartReads);
         unit.Executor.Start(unit.Unit.Body);
         var outcome = unit.Executor.Run();
         if (outcome == RunOutcome.Suspended)
@@ -804,7 +797,7 @@ public class DeltaCycleEngine : IDisposable
             if (outcome == RunOutcome.Ended) { EndedBy(process.Executor); return; }
             if (outcome == RunOutcome.Suspended)
             {
-                YieldOnWait(process, process.Executor.SuspendedOn!, process.Executor.SuspendedDelayFs);
+                YieldOnWait(process, process.Executor.SuspendedOn!, process.Executor.SuspendedDelayFs, process.Executor.SuspendedKeys);
                 return;
             }
             if (!process.YieldedSinceStart)
@@ -822,10 +815,10 @@ public class DeltaCycleEngine : IDisposable
     /// condition-blocked, schedules a timed wake (the next delta for a zero delay),
     /// or marks it terminal, based on the wait's shape.
     /// </summary>
-    private void YieldOnWait(ProcessState process, WaitForStatement waitStmt, long delayFs)
+    private void YieldOnWait(ProcessState process, IrWait waitStmt, long delayFs, WaitKeys keys)
     {
         process.YieldedSinceStart = true;
-        if (!waitStmt.IsCondition && !waitStmt.IsTimed)
+        if (!waitStmt.OnEvents && !waitStmt.HasTimeout)
         {
             process.IsTerminated = true;
             return;
@@ -833,11 +826,11 @@ public class DeltaCycleEngine : IDisposable
         // A condition and a timeout (`wait until c for T`) wait for whichever comes
         // first; the other is cancelled on wake (WakeConditionBlockedProcesses,
         // DrainReadyProcessWakes).
-        if (waitStmt.IsCondition)
+        if (waitStmt.OnEvents)
         {
-            RegisterConditionBlocked(process, waitStmt);
+            RegisterConditionBlocked(process, waitStmt, keys);
         }
-        if (waitStmt.IsTimed)
+        if (waitStmt.HasTimeout)
         {
             if (delayFs <= 0)
             {
@@ -862,18 +855,7 @@ public class DeltaCycleEngine : IDisposable
     {
         while (true)
         {
-            ulong? readyFs = null;
-            foreach (var kv in _pendingProcessWakes)
-            {
-                if (kv.Key <= _nowFs) readyFs = kv.Key;
-                break; // SortedDictionary — no later key would qualify.
-            }
-            List<ProcessState> list;
-            if (readyFs != null)
-            {
-                _pendingProcessWakes.Remove(readyFs.Value, out list!);
-            }
-            else
+            if (!_pendingProcessWakes.TryTakeDue(_nowFs, out var list))
             {
                 if (_deltaWakes.Count == 0) return;
                 list = [.. _deltaWakes.Where(w => w.Commit < _commits).Select(w => w.Process)];
@@ -967,34 +949,6 @@ public class DeltaCycleEngine : IDisposable
             OnFrameEmitted += OnceHandler;
             Resume();
         }
-    }
-
-    /// <summary>
-    /// Resets the engine for a new simulation.
-    /// </summary>
-    public void Reset()
-    {
-        Stop();
-
-        _cts = new CancellationTokenSource();
-        _pauseCts = new CancellationTokenSource();
-        _nowFs = 0;
-        _currentDelta = 0;
-        _deltaWakes.Clear();
-        _deposited.Clear();
-        _commits = 0;
-        EndRequest = null;
-        _isRunning = true;
-
-        _signalScheduler.Clear();
-        _signalHistory.Clear();
-        _sensitive.Clear();
-        _wakeBySignal.Clear();
-        _pendingProcessWakes.Clear();
-        _conditionBlocked.Clear();
-        SignalAttributeHandler.Instance.Reset();
-
-        _isInitialized = false;
     }
 
     private bool _disposed;

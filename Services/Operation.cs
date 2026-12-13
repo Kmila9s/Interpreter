@@ -31,7 +31,7 @@ public enum SignalAttributeType
 /// Text without an assignment operator compiles as a plain expression whose result goes to a
 /// scratch <see cref="Result"/>; conditions use <see cref="IrExpr"/> directly.
 /// </summary>
-public class Operation : IOperation, IAssignment {
+public class Operation : IAssignment {
     /// <summary>
     /// Gets the result of the operation.
     /// </summary>
@@ -46,7 +46,7 @@ public class Operation : IOperation, IAssignment {
     /// <summary>
     /// Gets the variables of the operation.
     /// </summary>
-    public HashSet<Variable> Variables { get; private set; }
+    public AnalysisScope Variables { get; private set; }
 
 
     private string _rawData = string.Empty;
@@ -75,20 +75,25 @@ public class Operation : IOperation, IAssignment {
     /// (rule 26, v3.2.5 I): a notice at its line and target, an error for the strict validator.
     /// </summary>
     private void Conformance(string ghdl, string executedAs) =>
-        SkipDiagnosticLog.Instance.AddConformance("GHDL-ASSIGN", Result?.Name ?? string.Empty, ghdl, executedAs, SourceLine);
+        Variables.Diagnostics.AddConformance("GHDL-ASSIGN", Result?.Name ?? string.Empty, ghdl, executedAs, SourceLine);
+
+    /// <summary>What the assignment writes: an object or a part of it, or an aggregate of them (G55).</summary>
+    public Ir.IrTarget Destination { get; }
 
     /// <summary>
-    /// The assignment's target (<see cref="Result"/> plus the index or range
-    /// written, if any); null when this operation is a condition, not an
-    /// assignment to a declared object.
+    /// The assignment's object target (<see cref="Result"/> plus the index or range
+    /// written, if any); null for an aggregate target.
     /// </summary>
-    public AssignmentTarget? Target { get; private set; }
+    public AssignmentTarget? Target => Destination as AssignmentTarget;
+
+    // The shape an untyped aggregate value takes: the part or object written; none for an aggregate target.
+    private Variable? ValueShape => Target is { } target ? target.Path.StaticShape ?? Result : null;
 
     /// <summary>
     /// The delay mechanism and waveform of a signal assignment
     /// (<c>y &lt;= transport a after 2 ns, b after 5 ns</c>); null for variable
-    /// assignments and conditions. This operation evaluates the first element's
-    /// value; <see cref="WaveformValues"/> evaluates the others and the delays.
+    /// assignments and conditions. Its first element's value is <see cref="Expr"/>, the others
+    /// <see cref="LaterElements"/>; <see cref="Ir.IrWrite"/> evaluates them and the delays.
     /// </summary>
     public Waveform? Waveform { get; private set; }
 
@@ -102,23 +107,8 @@ public class Operation : IOperation, IAssignment {
     internal IEnumerable<object> ReadItems =>
         [Expr, .. _laterElements ?? [], .. Waveform?.DelayExpressions ?? [], .. Ir.IrReads.TargetIndexes(Target)];
 
-    /// <summary>
-    /// The waveform to schedule, given the first element's value
-    /// <paramref name="first"/>: every element with its delay evaluated now.
-    /// </summary>
-    public IReadOnlyList<WaveformElement> WaveformValues(object first)
-    {
-        if (Waveform is not { } w) return [new WaveformElement(first, 0)];
-        if (w.IsPlain) return [new WaveformElement(first, 0)];
-        var result = new WaveformElement[w.Elements.Count];
-        result[0] = new(first, w.ElementDelayFs(0, SourceLine));
-        for (int i = 1; i < result.Length; i++)
-            result[i] = new(_laterElements![i - 1].Evaluate(), w.ElementDelayFs(i, SourceLine));
-        return result;
-    }
-
-    /// <summary>The pulse-rejection limit in fs (negative = the first delay).</summary>
-    public long RejectFs => Waveform?.RejectFs(SourceLine) ?? -1;
+    /// <summary>The value expressions of the waveform elements after the first (none for a plain one).</summary>
+    internal IReadOnlyList<IrExpr> LaterElements => _laterElements ?? [];
 
     /// <summary>
     /// True for variable assignments (<c>:=</c>) inside a process body.
@@ -129,9 +119,6 @@ public class Operation : IOperation, IAssignment {
     /// than queuing it through the scheduler. Bug #14 follow-up.
     /// </summary>
     public bool IsVariableAssignment { get; private set; }
-
-    /// <summary>The aggregate target of <c>(a, b) &lt;= value</c> (G55); null for any other assignment.</summary>
-    public AggregateTarget? AggregateTarget { get; private set; }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="Operation"/> class.
@@ -144,7 +131,7 @@ public class Operation : IOperation, IAssignment {
     /// the target): the statement readers pass true; a branch built while running
     /// (<see cref="Repositories.BranchTarget{T}"/>) and tests that build an operation by hand do not.
     /// </param>
-    public Operation(string RawData, HashSet<Variable> Variables, int sourceLine = 0, bool validate = false)
+    public Operation(string RawData, AnalysisScope Variables, int sourceLine = 0, bool validate = false)
     {
         SourceLine = sourceLine;
         this.Variables = Variables;
@@ -159,13 +146,12 @@ public class Operation : IOperation, IAssignment {
         _lhs = lhs;
         _rhs = rhs;
         IsVariableAssignment = assignOp == ":=";
-        AggregateTarget = AggregateTarget.TryParse(lhs, this.Variables, SourceLine);
-        Target = AggregateTarget is null ? AssignmentTarget.Resolve(lhs, this.Variables) : null;
+        string targetName = lhs[..^TargetSelectors(lhs).Length].Trim();
+        Destination = Ir.IrTarget.Resolve(lhs, this.Variables, SourceLine)
+            ?? throw new Parser.Models.ParserException($"no declaration for \"{targetName}\" (the target of '{RawData.Trim()}')", SourceLine, 0, targetName);
         if (Target?.Path.FieldError is { } fieldError)
             throw new Parser.Models.ParserException(fieldError, SourceLine, 0, lhs);
-        string targetName = lhs[..^TargetSelectors(lhs).Length].Trim();
-        Result = Target?.Base ?? AggregateTarget?.Elements[0].Base
-            ?? throw new Parser.Models.ParserException($"no declaration for \"{targetName}\" (the target of '{RawData.Trim()}')", SourceLine, 0, targetName);
+        Result = Destination.Elements[0].Base;
         RawData = rhs;
         if (!IsVariableAssignment)
         {
@@ -173,7 +159,7 @@ public class Operation : IOperation, IAssignment {
             RawData = Waveform.FirstValue;
             if (Waveform.Elements.Count > 1)
                 _laterElements = [.. Waveform.Elements.Skip(1).Select(e => ExpressionCompiler.Compile(e.Value, this.Variables, SourceLine,
-                    AggregateTarget is not null ? null : Target?.Path.StaticShape ?? Result))];
+                    ValueShape))];
         }
         // v1.18.0 (P4/C8): a signal assignment whose target is an input port is
         // illegal — GHDL: `port "X" can't be assigned`.
@@ -191,70 +177,20 @@ public class Operation : IOperation, IAssignment {
 
         // The value (or condition) expression, compiled once; an untyped aggregate takes the target's shape.
         var compiler = new ExpressionCompiler(RawData, Variables, SourceLine,
-            shape: AggregateTarget is not null ? null : Target?.Path.StaticShape ?? Result);
+            shape: ValueShape);
         Expr = compiler.Compile();
 
         // v1.19.0 (P4/C4+C5): type/width validation of the target.
         if (validate)
         {
-            if (AggregateTarget is null)
+            if (Destination is AggregateTarget aggregate) ValidateAggregateTargetWidth(aggregate);
+            else
             {
                 ValidatePartialTarget();
                 ValidateAssignmentTypeWidth();
             }
-            else ValidateAggregateTargetWidth();
         }
     }
-
-    /// <summary>
-    /// Evaluates the expression (assignment right-hand side or condition)
-    /// against its operands' current values and returns the result without
-    /// writing anything. Shared by <see cref="Execute"/> and <see cref="Assign"/>.
-    /// </summary>
-    public object Evaluate() => Expr.Evaluate(Result?.Name);
-
-    /// <summary><see cref="Evaluate"/> with the result's type, width and type mark.</summary>
-    public Variable EvaluateResult() => Expr.EvaluateResult(Result?.Name);
-
-
-
-    /// <summary>The target must be writable: VHDL forbids assigning an input port.</summary>
-    internal void EnsureWritable()
-    {
-        if (Result is { IsPort: true, PortType: Constants.PortType.IN })
-            throw new InvalidOperationException($"Input ports are not eligible for assignments: {Result.Name}");
-    }
-
-    /// <summary>
-    /// Evaluates and writes the result immediately (function bodies and condition
-    /// evaluation). A part target writes only its part.
-    /// </summary>
-    public object Execute()
-    {
-        EnsureWritable();
-        var value = Evaluate();
-        if (AggregateTarget is { } aggregate) aggregate.Assign(null, value, SourceLine, immediate: true);
-        else if (Target is { IsPartial: true } part) part.Assign(null, value, SourceLine, immediate: true);
-        else Result.Value = value;
-        return Result;
-    }
-
-    /// <summary>
-    /// Executes the operation.
-    /// </summary>
-    /// <param name="Items">The items of the operation.</param>
-    /// <param name="CurrentIndex">The current index of the operation.</param>
-    /// <returns>The result of the operation.</returns>
-    public object Execute(object[] Items, int CurrentIndex = 0) => throw new NotImplementedException();
-
-    /// <summary>
-    /// Executes the operation.
-    /// </summary>
-    /// <param name="leftSideOperator">The left side operator of the operation.</param>
-    /// <param name="rightSideOperator">The right side operator of the operation.</param>
-    /// <returns>The result of the operation.</returns>
-    public object Execute(Variable leftSideOperator, Variable rightSideOperator) => throw new NotImplementedException();
-    
 
     /// <summary>The target as written (the text before the assignment operator).</summary>
     internal string TargetText => _lhs;
@@ -293,17 +229,17 @@ public class Operation : IOperation, IAssignment {
     /// aggregate target, or nothing for a condition.
     /// </summary>
     public IEnumerable<Variable> WrittenObjects =>
-        AggregateTarget is { } aggregate ? aggregate.Elements.Select(e => e.Base) : [Result];
+        Destination.Elements.Select(e => e.Base);
 
     /// <summary>
     /// G55: an aggregate target takes a value of exactly its total width when
     /// both widths are certain (GHDL rejects the mismatch at analysis).
     /// </summary>
-    private void ValidateAggregateTargetWidth()
+    private void ValidateAggregateTargetWidth(AggregateTarget aggregate)
     {
-        if (AggregateTarget?.StaticWidth(Variables) is int targetWidth
+        if (aggregate.StaticWidth(Variables) is int targetWidth
             && ExpressionWidthInference.TryComputeWidth(RawRhs, Variables) is int w && w != targetWidth)
-            Conformance($"width mismatch: {targetWidth}-bit aggregate target assigned a {w}-bit value", "aligns the value to the right (truncated on the left or extended with '0')");
+            Conformance($"width mismatch: {targetWidth}-bit aggregate target assigned a {w}-bit value", VectorIndexing.FitRule);
     }
 
     /// <summary>
@@ -313,7 +249,7 @@ public class Operation : IOperation, IAssignment {
     /// </summary>
     private void ValidatePartialTarget()
     {
-        if (Target is not { IsPartial: true, StaticIndices: { } idx } || Result.Size <= 0) return;
+        if (Target is not { IsPartial: true } || Target.StaticIndices(Ir.Values.EvalContext.Elaboration(Variables.Design)) is not { } idx || Result.Size <= 0) return;
         // A local whose range each call computes (`result (7 downto 0)` of float_pkg's normalize, G143): its
         // range is known only at the call, not from its shape at analysis.
         if (Result.RangePerCall) return;
@@ -328,7 +264,7 @@ public class Operation : IOperation, IAssignment {
 
         int targetWidth = VectorIndexing.RangeWidth(Result, idx.Left, idx.Right);
         if (ExpressionWidthInference.TryComputeWidth(RawRhs, Variables) is int w && w != targetWidth)
-            Conformance($"width mismatch: {targetWidth}-bit slice of \"{Result.Name}\" assigned a {w}-bit value", "aligns the value to the right (truncated on the left or extended with '0')");
+            Conformance($"width mismatch: {targetWidth}-bit slice of \"{Result.Name}\" assigned a {w}-bit value", VectorIndexing.FitRule);
     }
 
     /// <summary>
@@ -380,7 +316,6 @@ public class Operation : IOperation, IAssignment {
             if (rhs.IsStub || rhs.Type == Constants.DATATYPES.UNKNOWN) return;
             if (rhs.HasPlaceholderType) return;
             string rhsVal = rhs.Value?.ToString() ?? string.Empty;
-            if (rhsVal.StartsWith("(others", StringComparison.OrdinalIgnoreCase)) return; // aggregate → width = LHS by construction
 
             bool rhsScalar = IsScalar(rhs.Type), rhsVector = IsVector(rhs.Type);
 
@@ -403,7 +338,7 @@ public class Operation : IOperation, IAssignment {
                 string lhsClass = lhsScalar ? "std_logic" : "std_logic_vector";
                 string rhsClass = rhsScalar ? "std_logic" : "std_logic_vector";
                 Conformance($"type mismatch: cannot assign a {rhsClass} value to {lhsClass} signal \"{Result.Name}\"",
-                    lhsScalar ? "keeps the value's rightmost (least significant) bit" : "extends the bit with '0' to the vector's width");
+                    lhsScalar ? VectorIndexing.RightmostBitRule : "extends the bit with '0' to the vector's width");
                 return;
             }
 
@@ -430,7 +365,7 @@ public class Operation : IOperation, IAssignment {
                 rhsW ??= ExpressionWidthInference.TryComputeWidth(rawRhs, Variables);
 
                 if (rhsW is int w && lhsW != w)
-                    Conformance($"width mismatch: {lhsW}-bit signal \"{Result.Name}\" assigned a {w}-bit value", "aligns the value to the right (truncated on the left or extended with '0')");
+                    Conformance($"width mismatch: {lhsW}-bit signal \"{Result.Name}\" assigned a {w}-bit value", VectorIndexing.FitRule);
             }
             return;
         }
@@ -442,7 +377,7 @@ public class Operation : IOperation, IAssignment {
         // C4 — a concatenation is always an array, so it is illegal into a scalar target.
         if (lhsScalar && ExpressionWidthInference.HasTopLevelConcat(rawRhs))
         {
-            Conformance($"type mismatch: cannot assign a std_logic_vector value to std_logic signal \"{Result.Name}\"", "keeps the value's rightmost (least significant) bit");
+            Conformance($"type mismatch: cannot assign a std_logic_vector value to std_logic signal \"{Result.Name}\"", VectorIndexing.RightmostBitRule);
             return;
         }
 
@@ -451,7 +386,7 @@ public class Operation : IOperation, IAssignment {
         {
             int? exprW = ExpressionWidthInference.TryComputeWidth(rawRhs, Variables);
             if (exprW is int ew && ew != Result.Size)
-                Conformance($"width mismatch: {Result.Size}-bit signal \"{Result.Name}\" assigned a {ew}-bit value", "aligns the value to the right (truncated on the left or extended with '0')");
+                Conformance($"width mismatch: {Result.Size}-bit signal \"{Result.Name}\" assigned a {ew}-bit value", VectorIndexing.FitRule);
         }
     }
 

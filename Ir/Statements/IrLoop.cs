@@ -78,38 +78,38 @@ public sealed class IrLoop : IrStatement
         var frame = new LoopFrame { Body = Body, Loop = this };
         if (Kind == IrLoopKind.For)
         {
-            var (first, last) = Range!.Bounds(); // evaluated once, on entry (G113)
-            (frame.Current, frame.Last, frame.Ascending) = (first, last, Range.AscendingNow());
+            var (first, last) = Range!.Bounds(x.Context); // evaluated once, on entry (G113)
+            (frame.Current, frame.Last, frame.Ascending) = (first, last, Range.AscendingNow(x.Context));
             if (!InRange(frame)) return Flow.Next;
-            SetParameter(frame);
+            SetParameter(x.Context, frame);
         }
-        else if (Kind == IrLoopKind.While && !Holds()) return Flow.Next;
+        else if (Kind == IrLoopKind.While && !Holds(x.Context)) return Flow.Next;
         x.Push(frame);
         return Flow.Next;
     }
 
     /// <summary>At the end of an iteration: true when the next one runs.</summary>
-    internal bool Continue(LoopFrame frame)
+    internal bool Continue(Values.EvalContext ctx, LoopFrame frame)
     {
         if (Kind == IrLoopKind.For)
         {
             frame.Current += frame.Ascending ? 1 : -1;
             if (!InRange(frame)) return false;
-            SetParameter(frame);
+            SetParameter(ctx, frame);
             return true;
         }
         if (++frame.Spins > LoopFrame.MaxSpins)
             throw new SimulationRuntimeException($"loop ran {LoopFrame.MaxSpins} iterations without suspending (runaway loop)", SourceLine);
-        return Kind == IrLoopKind.Plain || Holds();
+        return Kind == IrLoopKind.Plain || Holds(ctx);
     }
 
-    private bool Holds() => Condition is { } c && c.Holds();
+    private bool Holds(Values.EvalContext ctx) => Condition is { } c && c.Holds(ctx);
 
     private static bool InRange(LoopFrame f) => f.Ascending ? f.Current <= f.Last : f.Current >= f.Last;
 
     // The loop parameter is the parsed loop's object (a subprogram's slot), read by the body's expressions.
-    private void SetParameter(LoopFrame f)
+    private void SetParameter(Values.EvalContext ctx, LoopFrame f)
     {
-        if (Range!.LoopVar is { } parameter) parameter.Value = f.Current.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (Range!.LoopVar is { } parameter) ctx.Write(parameter, f.Current.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 }

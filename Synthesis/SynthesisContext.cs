@@ -53,6 +53,7 @@ internal sealed class SynthesisContext
             }
             : NetOrigin.Signal;
         net = UniqueNet(_qualified.GetValueOrDefault(s, s.Name), SynthWidth.Of(s), origin);
+        if (s.Type == IrTypeKind.Integer ? SynthWidth.IsSigned(s) : s.Signed) _signed.Add(net);
         _byObject[s] = net;
         _byObjectOrder.Add(s);
         return net;
@@ -104,9 +105,14 @@ internal sealed class SynthesisContext
     /// <summary>
     /// <c>sel ? d1 : d0</c>, folded: the same value on both inputs, or a constant selector, needs no cell.
     /// </summary>
-    public Net Mux(Net sel, Net d1, Net d0, string? sourceLine)
+    public Net Mux(Net sel, Net d1, Net d0, string? sourceLine, bool keepUndefined = false)
     {
         if (ReferenceEquals(d1, d0) || d1.Id == d0.Id) return d0;
+        // yosys's opt_expr -mux_undef (v3.2.7 L4): an input that is wholly undefined (the 'X' default GHDL gives a case
+        // that names every value, or a '-' / 'U' written by the design) leaves the other one. keepUndefined draws the
+        // multiplexer anyway, for what yosys reads before that pass (fsm_detect, FsmRecode); LutMapper counts it as wiring.
+        if (!keepUndefined && IsUndefined(d0)) return d1;
+        if (!keepUndefined && IsUndefined(d1)) return d0;
         if (sel.Origin == NetOrigin.Constant && sel.ConstValue is { } v)
         {
             string bit = v.Trim('\'', '"').ToLowerInvariant();
@@ -118,13 +124,31 @@ internal sealed class SynthesisContext
         return y;
     }
 
+    /// <summary>A constant every bit of which is a don't-care for synthesis: 'U', 'X', 'W' or '-' (what ghdl synth emits as x).</summary>
+    public static bool IsUndefined(Net net) =>
+        net.Origin == NetOrigin.Constant && net.ConstValue?.Trim('\'', '"') is { Length: > 0 } bits && bits.All(c => c is '-' or 'x' or 'X' or 'u' or 'U' or 'w' or 'W');
+
     /// <summary>A two-input cell <paramref name="kind"/> (attribute <c>Op</c> = <paramref name="op"/>) whose output is a new internal net <paramref name="width"/> bits wide.</summary>
-    public Net Gate(CellKind kind, string op, Net a, Net b, int width, string? sourceLine)
+    public Net Gate(CellKind kind, string op, Net a, Net b, int width, string? sourceLine, bool signedDividend = false)
     {
         var y = NewInternal(width, sourceLine);
-        AddCell(kind, [new Pin("A", a.Id), new Pin("B", b.Id)], [new Pin("Y", y.Id)], sourceLine, new Dictionary<string, string> { ["Op"] = op });
+        var attrs = new Dictionary<string, string> { ["Op"] = op };
+        // A divider of a signed dividend rounds toward zero: not a shift (LutMapper.DivisorShift).
+        if (kind is CellKind.DIV or CellKind.MOD && (signedDividend || IsSigned(a))) attrs["Signed"] = "true";
+        AddCell(kind, [new Pin("A", a.Id), new Pin("B", b.Id)], [new Pin("Y", y.Id)], sourceLine, attrs);
+        if (IsSigned(a) || IsSigned(b)) _signed.Add(y);
         return y;
     }
+
+    // The nets whose values are signed (two's complement): objects that take negative values, negative integer
+    // constants and what is computed from them. A narrower one widens with its sign bit (Widen).
+    private readonly HashSet<Net> _signed = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>Whether <paramref name="net"/> holds a signed (two's complement) value.</summary>
+    public bool IsSigned(Net net) => _signed.Contains(net);
+
+    /// <summary>Marks <paramref name="net"/> as a signed value (a negation of an integer).</summary>
+    public void MarkSigned(Net net) => _signed.Add(net);
 
     /// <summary>A point to return to when a process cannot be synthesized (it becomes a black box).</summary>
     public readonly record struct Mark(int Cells, int Nets, int Diagnostics, int Objects);
@@ -186,12 +210,60 @@ internal sealed class SynthesisContext
     }
 
     /// <summary>
+    /// The integer <paramref name="value"/> as a constant of <paramref name="width"/> bits, written as its bits
+    /// (two's complement): the text "10" of a decimal ten would read as the bits 1 0 (L2, v3.2.7).
+    /// </summary>
+    public Net Integer(long value, int width)
+    {
+        width = Math.Max(1, width);
+        string bits = Interpreter.Models.LogicVector.FromInteger(value, width);
+        if (value >= 0) return Constant(bits, width);
+        // Its own net: the same bits of a non-negative value widen with 0s.
+        var net = ConstantNamed($"const_{bits}_signed", bits, width, null);
+        _signed.Add(net);
+        return net;
+    }
+
+    /// <summary>
+    /// The constant value <paramref name="text"/> of <paramref name="s"/> at the object's width: an integer
+    /// as its bits (<see cref="Integer"/>), anything else as written.
+    /// </summary>
+    public Net ObjectConstant(IrSignal s, string text)
+    {
+        text = text.Trim('"', '\'');
+        return s.Type == IrTypeKind.Integer && long.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out long n)
+            ? Integer(n, SynthWidth.Of(s))
+            : Constant(text, SynthWidth.Of(s));
+    }
+
+    /// <summary>
+    /// <paramref name="value"/> at <paramref name="width"/> bits when it is narrower: a constant of bits padded
+    /// (with its sign bit when the value is signed), any other net through a RESIZE cell.
+    /// </summary>
+    public Net Widen(Net value, int width, string? sourceLine = null)
+    {
+        if (value.Width >= width) return value;
+        bool signed = IsSigned(value);
+        if (value.Origin == NetOrigin.Constant && value.ConstValue is { } bits && bits.Length == value.Width && bits.All(c => c is '0' or '1'))
+            return Constant(new string(signed ? bits[0] : '0', width - bits.Length) + bits, width);
+        var y = NewInternal(width, sourceLine);
+        AddCell(CellKind.RESIZE, [new Pin("A", value.Id)], [new Pin("Y", y.Id)], sourceLine,
+            new Dictionary<string, string> { ["FromWidth"] = value.Width.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                                             ["ToWidth"] = width.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                                             ["Signed"] = signed ? "true" : "false" });
+        if (signed) _signed.Add(y);
+        return y;
+    }
+
+    /// <summary>
     /// Records a constant net (e.g. literal '0', "0101"). Reuses an
     /// existing constant of the same value to keep the diagram tidy.
     /// </summary>
-    public Net Constant(string value, int width = 1, string? sourceLine = null)
+    public Net Constant(string value, int width = 1, string? sourceLine = null) =>
+        ConstantNamed($"const_{value.Replace("'", "").Replace("\"", "")}", value, width, sourceLine);
+
+    private Net ConstantNamed(string name, string value, int width, string? sourceLine)
     {
-        string name = $"const_{value.Replace("'", "").Replace("\"", "")}";
         // One net per (value, width): the same text at another width is another constant.
         if (_netsByName.TryGetValue(name, out var existing) && existing.Width != Math.Max(1, width))
         {
@@ -254,7 +326,11 @@ internal sealed class SynthesisContext
     /// <param name="severity">Info / Warning / Error; see <see cref="DiagnosticSeverity"/>.</param>
     public void AddDiagnostic(string kind, string message, string? sourceLine = null,
         DiagnosticSeverity severity = DiagnosticSeverity.Warning)
-        => _diagnostics.Add(new Diagnostic(kind, message, sourceLine, severity));
+    {
+        // Once per site: a construct drawn again (a condition read by two branches) says the same thing once (rule 25, v3.2.7 L8).
+        var diagnostic = new Diagnostic(kind, message, sourceLine, severity);
+        if (!_diagnostics.Contains(diagnostic)) _diagnostics.Add(diagnostic);
+    }
 
     /// <summary>
     /// Freezes the accumulated state into an immutable <see cref="Netlist"/>

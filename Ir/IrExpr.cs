@@ -28,7 +28,8 @@ public sealed class IrExpr
     /// <summary>1-based source line (0 = unknown).</summary>
     public int SourceLine { get; }
 
-    internal IrExpr(object[] postfix, string text, int sourceLine)
+    /// <param name="packages">The load's packages: each operand's arithmetic (numeric_std or std_logic_arith) is fixed from them.</param>
+    internal IrExpr(object[] postfix, string text, int sourceLine, Services.PackageRegistry packages)
     {
         Postfix = postfix;
         Text = text;
@@ -37,23 +38,23 @@ public sealed class IrExpr
         // its read cache is built at its first evaluation.
         for (int k = 0; k < postfix.Length; k++)
             if (postfix[k] is Variable v)
-                (_arith ??= new Signedness[postfix.Length])[k] = Services.PackageRegistry.Instance.ArithmeticFor(v.Name);
+                (_arith ??= new Signedness[postfix.Length])[k] = packages.ArithmeticFor(v.Name);
     }
 
     /// <summary>
     /// An expression over the already-resolved infix items of a function argument
     /// (operands, deferred reads and calls, literals, operators).
     /// </summary>
-    internal static IrExpr FromInfix(List<object> items) =>
+    internal static IrExpr FromInfix(List<object> items, Services.DesignContext design) =>
         new([.. new Repositories.ShuntingYard(ExpressionCompiler.WithUnarySigns(
-                [.. items.Select(i => i is Operator ? i : Operand(i))])).Result],
-            string.Join(" ", items), 0)
+                [.. items.Select(i => i is Operator ? i : Operand(i))], design)).Result],
+            string.Join(" ", items), 0, design.Packages)
         { Infix = items };
 
     /// <summary>An operand the evaluator understands: literals and bare tokens become constants.</summary>
     private static object Operand(object item) => item switch
     {
-        int or string => ExpressionCompiler.ToArgVariablePublic(item),
+        int or string => ExpressionCompiler.LiteralOperand(item),
         _ => item,
     };
 
@@ -65,15 +66,13 @@ public sealed class IrExpr
     internal bool ReadsState => _readsState ??= Postfix.Any(ReadsStateItem);
 
     private bool? _readsState;
-    private bool _paddingReported;
 
     // Rule 26 (I4j): GHDL stops the simulation where a logical operation gets vectors of different
-    // widths; the permissive run extended the shorter one, and says so once, at this expression's line.
-    private void ReportPadding(string ghdl)
+    // widths; the permissive run extended the shorter one, and says so once per run, at this expression's line.
+    private void ReportPadding(Values.EvalContext ctx, string ghdl)
     {
-        if (_paddingReported) return;
-        _paddingReported = true;
-        ReportBus.Instance.Emit($"{ghdl} (GHDL stops the simulation here); Kmila extends the shorter operand with '0' on the left", "warning", SourceLine);
+        if (!ctx.FirstNotice(this)) return;
+        ctx.Simulation.Reports.Emit($"{ghdl} (GHDL stops the simulation here); Kmila extends the shorter operand with '0' on the left", "warning", SourceLine);
     }
 
     private static bool ReadsStateItem(object item) => item switch
@@ -117,18 +116,18 @@ public sealed class IrExpr
     /// <summary>True once <see cref="Root"/> was built (tests check the simulation never builds it).</summary>
     internal bool HasRoot => _root is not null;
 
-    /// <summary>The current value (an expression with an operator boxed from its packed value, without a temporary object: v3.2.6 R2).</summary>
-    public object Evaluate() => Evaluate(null);
+    /// <summary>The current value in <paramref name="ctx"/> (an expression with an operator boxed from its packed value, without a temporary object: v3.2.6 R2).</summary>
+    public object Evaluate(Values.EvalContext ctx) => Evaluate(ctx, null);
 
-    /// <summary><see cref="Evaluate()"/>; <paramref name="target"/> names the assigned object in a malformed-expression error.</summary>
-    internal object Evaluate(string? target) =>
-        ReadsAsObject ? EvaluateResult(target).Value! : Operator.BoxObject(Packed(target, out var form), form);
+    /// <summary><see cref="Evaluate(Values.EvalContext)"/>; <paramref name="target"/> names the assigned object in a malformed-expression error.</summary>
+    internal object Evaluate(Values.EvalContext ctx, string? target) =>
+        ReadsAsObject ? ctx.Read(EvaluateResult(ctx, target)) : Operator.BoxObject(Packed(ctx, target, out var form), form);
 
     /// <summary>
     /// The truth of the expression now, as a condition (<see cref="Truth"/>): an expression with an operator
     /// is read packed, without the temporary <see cref="EvaluateResult"/> builds (v3.2.6 R1).
     /// </summary>
-    internal bool Holds() => ReadsAsObject ? Truth.Of(EvaluateResult().Value) : Truth.Of(Packed(null, out _));
+    internal bool Holds(Values.EvalContext ctx) => ReadsAsObject ? Truth.Of(ctx.Read(EvaluateResult(ctx))) : Truth.Of(Packed(ctx, null, out _));
 
     /// <summary>
     /// True when the expression is read through <see cref="EvaluateResult"/> (a lone operand, whose identity
@@ -137,9 +136,9 @@ public sealed class IrExpr
     private bool ReadsAsObject => Infix is not null || Postfix.Length == 1;
 
     /// <summary><see cref="EvaluateValue"/> with a run-time error located at the expression's line.</summary>
-    private IrValue Packed(string? target, out Values.OperandForm form)
+    private IrValue Packed(Values.EvalContext ctx, string? target, out Values.OperandForm form)
     {
-        try { return EvaluateValue(target, out form); }
+        try { return EvaluateValue(ctx, target, out form); }
         catch (SimulationRuntimeException e) { throw e.At(SourceLine); }
     }
 
@@ -147,58 +146,60 @@ public sealed class IrExpr
     /// The current value with its type, width and type mark; <paramref name="target"/> names the
     /// assigned object in a malformed-expression error.
     /// </summary>
-    public Variable EvaluateResult(string? target = null)
+    public Variable EvaluateResult(Values.EvalContext ctx, string? target = null)
     {
         if (Infix is { } infix)
         {
             if (infix.Count == 0) return new Variable("__DExprEmpty", "", Constants.DATATYPES.STD_LOGIC_VECTOR);
-            if (infix.Count == 1) return ExpressionCompiler.ToArgVariablePublic(infix[0]);
+            if (infix.Count == 1) return ExpressionCompiler.ToArgVariable(ctx, infix[0]);
         }
         try
         {
             // A lone operand is itself (callers may read its name and identity); anything with an
             // operator is evaluated over packed values, without temporary objects (v3.2.5 C3).
-            if (Postfix.Length == 1) return LoneOperand();
-            var value = EvaluateValue(target, out var form);
+            if (Postfix.Length == 1) return LoneOperand(ctx);
+            var value = EvaluateValue(ctx, target, out var form);
             return Values.ResultObject.Of(value, form);
         }
         catch (SimulationRuntimeException e) { throw e.At(SourceLine); }
     }
-
-    // One reusable value stack per thread; an evaluation uses [base, top) of it, so a function
-    // evaluated inside an expression (recursion included) shares it.
-    [ThreadStatic] private static IrValue[]? t_values;
-    [ThreadStatic] private static Values.OperandForm[]? t_forms;
-    [ThreadStatic] private static int t_top;
 
     // The last read of each Variable operand (by position): a value object read again reuses its packed value.
     private Values.OperandCache?[]? _operands;
     private readonly Signedness[]? _arith;
 
     /// <summary>
-    /// The value of this expression as a function argument (v3.2.5 C5): what
-    /// <see cref="EvaluateResult"/> gives, packed — a lone operand or an expression kept in infix
-    /// form through it, anything else by <see cref="EvaluateValue"/> with the same error line.
+    /// The value of this expression packed, as a function argument (v3.2.5 C5) and as the value an
+    /// assignment writes (v3.2.7 C4b): what <see cref="EvaluateResult"/> gives — a lone operand or an
+    /// expression kept in infix form through it, anything else by <see cref="EvaluateValue"/> with the same
+    /// error line. <paramref name="target"/> names the assigned object in a malformed-expression error.
     /// </summary>
-    internal IrValue EvaluateArgument(out Values.OperandForm form)
+    internal IrValue EvaluateArgument(Values.EvalContext ctx, out Values.OperandForm form, string? target = null)
     {
-        if (!ReadsAsObject) return Packed(null, out form);
-        var result = EvaluateResult();
-        form = Values.OperandForm.Of(result);
-        return IrValues.Of(result.Value, form.Kind, result.EnumLiterals);
+        if (!ReadsAsObject) return Packed(ctx, target, out form);
+        // A lone value object (q <= d;): its packed value and form from this position's read cache, by the same
+        // rule (VhdlTypes.KindOf) as a packed operand, without a new form per execution.
+        if (Infix is null && Postfix[0] is Variable lone)
+        {
+            (var value, form) = ((_operands ??= new Values.OperandCache?[Postfix.Length])[0] ??= new Values.OperandCache(_arith![0])).Read(ctx, lone);
+            return value;
+        }
+        var result = EvaluateResult(ctx, target);
+        form = Values.OperandForm.Of(ctx, result);
+        return IrValues.Of(ctx.Read(result), form.Kind, result.EnumLiterals);
     }
 
     /// <summary>
     /// The current value, packed, and its form (v3.2.5 C3): the operator kernels
-    /// (<see cref="Operator.Apply(IrValue, Values.OperandForm, IrValue, Values.OperandForm, out Values.OperandForm)"/>)
-    /// over the operands' values, in postfix order.
+    /// (<see cref="Operator.Apply(Values.EvalContext, IrValue, Values.OperandForm, IrValue, Values.OperandForm, out Values.OperandForm)"/>)
+    /// over the operands' values, in postfix order, on the stacks of <paramref name="ctx"/> (from its top).
     /// </summary>
-    internal IrValue EvaluateValue(string? target, out Values.OperandForm form)
+    internal IrValue EvaluateValue(Values.EvalContext ctx, string? target, out Values.OperandForm form)
     {
-        var values = t_values ??= new IrValue[64];
-        var forms = t_forms ??= new Values.OperandForm[64];
+        var values = ctx.Values;
+        var forms = ctx.Forms;
         _operands ??= new Values.OperandCache?[Postfix.Length];
-        int bottom = t_top, sp = bottom;
+        int bottom = ctx.Top, sp = bottom;
         try
         {
             for (int k = 0; k < Postfix.Length; k++)
@@ -209,64 +210,63 @@ public sealed class IrExpr
                     if (op.IsUnary)
                     {
                         if (sp - bottom < 1) throw StackEmpty();
-                        values[sp - 1] = op.Apply(values[sp - 1], forms[sp - 1], out forms[sp - 1]);
+                        values[sp - 1] = op.Apply(ctx, values[sp - 1], forms[sp - 1], out forms[sp - 1]);
                     }
                     else
                     {
                         if (sp - bottom < 2) throw StackEmpty();
-                        values[sp - 2] = op.Apply(values[sp - 2], forms[sp - 2], values[sp - 1], forms[sp - 1], out forms[sp - 2]);
+                        values[sp - 2] = op.Apply(ctx, values[sp - 2], forms[sp - 2], values[sp - 1], forms[sp - 1], out forms[sp - 2]);
                         sp--;
-                        if (Operator.TakePadding() is { } padded) ReportPadding(padded);
+                        if (ctx.TakePadding() is { } padded) ReportPadding(ctx, padded);
                     }
                     continue;
                 }
-                if (sp == values.Length) { Array.Resize(ref t_values, sp * 2); Array.Resize(ref t_forms, sp * 2); values = t_values!; forms = t_forms!; }
+                if (sp == values.Length) { ctx.GrowStacks(); values = ctx.Values; forms = ctx.Forms; }
                 IrValue value;
                 Values.OperandForm f;
                 if (item is Variable v)
-                    (value, f) = (_operands[k] ??= new Values.OperandCache(_arith![k])).Read(v);
+                    (value, f) = (_operands[k] ??= new Values.OperandCache(_arith![k])).Read(ctx, v);
                 else if (item is Models.DeferredIndex di)
                 {
-                    t_top = sp;
-                    value = di.EvaluateValue(out f);
+                    ctx.Top = sp;
+                    value = di.EvaluateValue(ctx, out f);
                 }
                 else if (item is Models.DynamicIndex dy)
                 {
-                    t_top = sp;
-                    value = dy.EvaluateValue(out f);
-                    values = t_values!; forms = t_forms!;   // the index is an expression evaluated on this stack
+                    ctx.Top = sp;
+                    value = dy.EvaluateValue(ctx, out f);
+                    values = ctx.Values; forms = ctx.Forms;   // the index is an expression evaluated on this stack
                 }
                 else if (item is IrExpr nested)
                 {
-                    t_top = sp;
-                    value = nested.EvaluateValue(null, out f);
-                    values = t_values!; forms = t_forms!;   // a nested evaluation may have grown the stack
+                    ctx.Top = sp;
+                    value = nested.EvaluateValue(ctx, null, out f);
+                    values = ctx.Values; forms = ctx.Forms;   // a nested evaluation may have grown the stack
                 }
                 else if (item is Models.DeferredFunction call)
                 {
-                    t_top = sp;
-                    value = call.EvaluateValue(out f);
-                    values = t_values!; forms = t_forms!;   // its expression arguments are evaluated on this stack
+                    ctx.Top = sp;
+                    value = call.EvaluateValue(ctx, out f);
+                    values = ctx.Values; forms = ctx.Forms;   // its expression arguments are evaluated on this stack
                 }
                 else if (item is Models.DeferredUserFunction userCall)
                 {
-                    t_top = sp;
-                    value = userCall.EvaluateValue(out f);
-                    values = t_values!; forms = t_forms!;   // its body evaluates expressions on this stack
+                    ctx.Top = sp;
+                    value = userCall.EvaluateValue(ctx, out f);
+                    values = ctx.Values; forms = ctx.Forms;   // its body evaluates expressions on this stack
                 }
                 else
                 {
-                    t_top = sp;
+                    ctx.Top = sp;
                     var result = item switch
                     {
-                        Models.DeferredAttribute da => da.Evaluate(),
-                        Models.IDeferredOperand deferred => deferred.Evaluate(),
+                        Models.IDeferredOperand deferred => deferred.Evaluate(ctx),
                         _ => throw new InvalidOperationException(
                             $"internal: the expression \"{Text}\" (line {SourceLine}) holds an item the evaluator does not read ({item?.GetType().Name ?? "null"})"),
                     };
-                    values = t_values!; forms = t_forms!;
+                    values = ctx.Values; forms = ctx.Forms;
                     // The form is reused while the result keeps it (the cache of this position).
-                    (value, f) = (_operands[k] ??= new Values.OperandCache()).Read(result);
+                    (value, f) = (_operands[k] ??= new Values.OperandCache()).Read(ctx, result);
                 }
                 values[sp] = value;
                 forms[sp] = f;
@@ -276,7 +276,7 @@ public sealed class IrExpr
             form = forms[bottom];
             return values[bottom];
         }
-        finally { t_top = bottom; }
+        finally { ctx.Top = bottom; }
     }
 
     // What the evaluator over a Stack<Variable> raised for an operator without its operands.
@@ -290,16 +290,11 @@ public sealed class IrExpr
     /// itself, or what its deferred read or call evaluates to now — callers may read its name and
     /// identity (v3.2.5 C8: the only path that still hands out an operand object).
     /// </summary>
-    private Variable LoneOperand() => Postfix[0] switch
+    private Variable LoneOperand(Values.EvalContext ctx) => Postfix[0] switch
     {
         Variable v => v,
-        Models.DeferredFunction f => f.Evaluate(),
-        Models.DeferredAttribute a => a.Evaluate(),
-        Models.DeferredUserFunction u => u.Evaluate(),
-        Models.DeferredIndex i => i.Evaluate(),
-        Models.DynamicIndex d => d.Evaluate(),
-        Models.IDeferredOperand o => o.Evaluate(),
-        IrExpr nested => nested.EvaluateResult(),
+        Models.IDeferredOperand o => o.Evaluate(ctx),
+        IrExpr nested => nested.EvaluateResult(ctx),
         Operator => throw StackEmpty(),
         var other => throw new InvalidOperationException(
             $"internal: the expression \"{Text}\" (line {SourceLine}) holds an item the evaluator does not read ({other?.GetType().Name ?? "null"})"),

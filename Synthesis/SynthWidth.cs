@@ -16,9 +16,13 @@ internal static class SynthWidth
         IrTypeKind.Logic or IrTypeKind.Bit or IrTypeKind.Boolean => 1,
         IrTypeKind.Integer => s.ValueRange is { } v ? RangeBits(v.Low, v.High)
             : s.Range is { } r ? RangeBits(Math.Min(r.Left, r.Right), Math.Max(r.Left, r.Right)) : 32,
-        IrTypeKind.Enum => s.EnumLiterals is { Count: > 1 } literals ? Bits(literals.Count - 1) : 1,
+        IrTypeKind.Enum => Enum(s.EnumLiterals),
         _ => Math.Max(1, s.Width),
     };
+
+    /// <summary>Whether the integer <paramref name="s"/> takes negative values (two's complement); true without a range, as GHDL's integer.</summary>
+    public static bool IsSigned(IrSignal s) =>
+        s.ValueRange is { } v ? v.Low < 0 : s.Range is { } r ? Math.Min(r.Left, r.Right) < 0 : true;
 
     /// <summary>Bits to hold every integer of <c>low to high</c> (two's complement when <paramref name="low"/> is negative).</summary>
     public static int RangeBits(long low, long high) =>
@@ -41,12 +45,35 @@ internal static class SynthWidth
     /// <c>Range</c> as the source writes it and, for one element of an array, <c>Element</c> (its width): the element's
     /// bits in the whole value are the index-th group of that many.
     /// </summary>
-    public static Dictionary<string, string> PartAttributes(string op, string selectors, IrSignal s)
+    /// <remarks>
+    /// A word of an array of arrays named by constants (<c>(2)(5)</c>, <paramref name="partWidth"/> bits wide) also gets
+    /// <c>Bits</c>, its flat bit range in the whole value (the outer index's group of words, then the inner word), so that
+    /// the LUT mapping sees the constant written there (a reset loop that clears a register file, v3.2.7 L6).
+    /// </remarks>
+    public static Dictionary<string, string> PartAttributes(string op, string selectors, IrSignal s, int partWidth = 0)
     {
         var attrs = new Dictionary<string, string> { ["Op"] = op, ["Range"] = selectors };
         if (ElementOf(s, selectors) is int width) attrs["Element"] = width.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        else if (NestedBits(selectors, s, partWidth) is var (high, low))
+            attrs["Bits"] = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{high}:{low}");
         return attrs;
     }
+
+    // The flat bits of `(outer)(inner)` (constants) in an array of arrays whose words are `word` bits wide; null otherwise.
+    private static (long High, long Low)? NestedBits(string selectors, IrSignal s, int word)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(selectors, @"^\((\d+)\)\((\d+)\)$");
+        if (!m.Success || word <= 0 || s.ElementWidth <= 0 || s.ElementWidth % word != 0 || s.Length <= 0) return null;
+        long outer = long.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        long inner = long.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+        long perOuter = s.ElementWidth / word;
+        if (outer >= s.Length || inner >= perOuter) return null;
+        long low = (outer * perOuter + inner) * word;
+        return (low + word - 1, low);
+    }
+
+    /// <summary>The bits of a value of the enumeration whose literals are <paramref name="literals"/>: ceil(log2 n), 1 when unknown.</summary>
+    public static int Enum(IReadOnlyList<string>? literals) => literals is { Count: > 1 } ? Bits(literals.Count - 1) : 1;
 
     /// <summary>Bits of the unsigned value <paramref name="max"/> (1 for 0).</summary>
     public static int Bits(long max)

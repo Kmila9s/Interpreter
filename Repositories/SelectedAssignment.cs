@@ -53,7 +53,7 @@ public class SelectionChoice
 public class SelectedAssignment : ISControl, IAssignment
 {
     /// <summary>The variables in scope during selector and value evaluation.</summary>
-    private readonly HashSet<Variable> _variables;
+    private readonly AnalysisScope _variables;
 
     /// <summary>Each choice's compiled assignment.</summary>
     internal IEnumerable<Operation> Assignments => _target.Assignments;
@@ -83,13 +83,10 @@ public class SelectedAssignment : ISControl, IAssignment
     /// <summary>
     /// Gets the target variable.
     /// </summary>
-    public Variable? Target => _target.Destination?.Base;
+    public Variable? Target => (_target.Destination as AssignmentTarget)?.Base;
 
-    /// <summary>The written target resolved (whole, or the bit/range written); null when undeclared.</summary>
-    public AssignmentTarget? Destination => _target.Destination;
-
-    /// <summary>True for an aggregate target <c>(a, b) &lt;= …</c> (G55).</summary>
-    public bool HasAggregateTarget => _target.IsAggregate;
+    /// <summary>The written target resolved (whole, a bit/range, or an aggregate of them); null when undeclared.</summary>
+    public Ir.IrTarget? Destination => _target.Destination;
 
     /// <summary>
     /// Gets the list of selection choices.
@@ -101,7 +98,7 @@ public class SelectedAssignment : ISControl, IAssignment
     /// </summary>
     /// <param name="variables">The variables in scope.</param>
     /// <param name="streamer">The token stream for parsing.</param>
-    public SelectedAssignment(HashSet<Variable> variables, TokenStream streamer)
+    public SelectedAssignment(AnalysisScope variables, TokenStream streamer)
     {
         _variables = variables;
         _streamer = streamer;
@@ -114,7 +111,7 @@ public class SelectedAssignment : ISControl, IAssignment
     /// <param name="variables">The variables in scope.</param>
     /// <param name="selectorExpression">The selector expression.</param>
     /// <param name="targetName">The target signal name.</param>
-    public SelectedAssignment(HashSet<Variable> variables, string selectorExpression, string targetName)
+    public SelectedAssignment(AnalysisScope variables, string selectorExpression, string targetName)
     {
         _variables = variables;
         _streamer = null;
@@ -125,7 +122,7 @@ public class SelectedAssignment : ISControl, IAssignment
     }
 
     /// <summary>True when the target names a declared object (or an aggregate of them): an assignment to anything else does nothing.</summary>
-    internal bool TargetDeclared => _target.IsDeclared;
+    internal bool TargetDeclared => _target.Destination is not null;
 
     /// <summary>The assignment of <paramref name="choice"/>, compiled now if the analysis could not check it (see <see cref="BranchTarget{TBranch}.Prepared"/>).</summary>
     internal Operation Prepared(SelectionChoice choice) => _target.Prepared(choice, choice.ValueExpression);
@@ -198,9 +195,6 @@ public class SelectedAssignment : ISControl, IAssignment
     /// <summary>The compiled assignment of <paramref name="choice"/>, or null when it did not compile.</summary>
     internal Operation? AssignmentOf(SelectionChoice choice) => _target.CompiledFor(choice);
 
-    /// <summary>An aggregate target <c>(a, b) &lt;= …</c>, or null.</summary>
-    internal AggregateTarget? AggregateDestination => _target.Aggregate;
-
     /// <summary>True for a VHDL-2008 selected variable assignment (<c>:=</c>).</summary>
     internal bool IsVariableAssignment => _target.Operator == ":=";
 
@@ -208,7 +202,7 @@ public class SelectedAssignment : ISControl, IAssignment
     private void CompileChoices()
     {
         foreach (var choice in Choices)
-            choice.Compiled = [.. choice.Choices.Select(c => CompiledChoice.Resolve(c, _variables))];
+            choice.Compiled = CompiledChoice.ResolveAll(choice.Choices, _variables);
         _choicesCompiled = true;
     }
 
@@ -331,7 +325,7 @@ public class SelectedAssignment : ISControl, IAssignment
     /// stream is on <paramref name="next"/>, the first token of the next statement (rule 26).
     /// </summary>
     private void MissingSemicolon(Token last, Token next) =>
-        SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-SEMICOLON", last,
+        _variables.Diagnostics.AddConformance("GHDL-MISSING-SEMICOLON", last,
             "';' expected at end of signal assignment",
             $"ends the selected assignment to '{TargetName}' after '{last.Value}' and reads '{next.Value}' as the next statement");
 

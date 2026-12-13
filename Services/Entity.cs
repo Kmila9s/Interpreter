@@ -39,25 +39,24 @@ public class Entity {
     /// </summary>
     public Architecture Architecture { get; private set; } = default!;
 
-    private Tokenizer _tokenizer = new();
+    private readonly Tokenizer _tokenizer;
     private TokenStream _streamer = default!;
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="Entity"/> class.
-    /// </summary>
-    public Entity() { }
+    /// <summary>An entity read in the load <paramref name="design"/>: its registries, its log, its progress.</summary>
+    public Entity(DesignContext design)
+    {
+        Design = design;
+        _tokenizer = new(design.Parser);
+    }
+
+    /// <summary>The load this entity is read in.</summary>
+    public DesignContext Design { get; }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="Entity"/> class.
+    /// The declarations its text sees by its context clause (v3.2.7 C8: <c>use</c> clauses, LRM 12.4); null when the
+    /// reader did not know it (every package is seen, as before C8).
     /// </summary>
-    /// <param name="RawEntity">The raw data of the entity.</param>
-    public Entity(string[] RawEntity) { Syntetize(RawEntity); }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="Entity"/> class.
-    /// </summary>
-    /// <param name="Name">The name of the entity.</param>
-    public Entity(string Name) { this.Name = Name; }
+    public Visibility? Visibility { get; init; }
 
 
 
@@ -68,8 +67,37 @@ public class Entity {
     public void SetArchitecture(Architecture architecture)
     {
         Architecture = architecture;
+        if (architecture.Name.Length > 0) _architectures[architecture.Name] = architecture;
         foreach (var statement in Statements)
             if (!architecture.Tasks.Contains(statement)) architecture.Tasks.Insert(0, statement);
+    }
+
+    // Every architecture of the entity by name; Architecture is the last analysed (the default binding, LRM 7.3.3).
+    private readonly Dictionary<string, Architecture> _architectures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Entity> _bound = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The names of the entity's architectures, in no particular order.</summary>
+    public IReadOnlyCollection<string> ArchitectureNames => _architectures.Keys;
+
+    /// <summary>
+    /// The entity bound to its architecture <paramref name="name"/> (<c>entity work.e(name)</c>, LRM 7.3.3): itself when
+    /// that is its default architecture, otherwise the same entity (one view per name, sharing its interface) with that
+    /// body; null when the entity has no architecture of that name.
+    /// </summary>
+    public Entity? WithArchitecture(string name)
+    {
+        if (!_architectures.TryGetValue(name, out var architecture)) return null;
+        if (ReferenceEquals(architecture, Architecture)) return this;
+        lock (_bound)
+        {
+            if (!_bound.TryGetValue(name, out var view))
+            {
+                view = (Entity)MemberwiseClone();
+                view.Architecture = architecture;
+                _bound[name] = view;
+            }
+            return view;
+        }
     }
 
     /// <summary>
@@ -89,7 +117,7 @@ public class Entity {
     public void Syntetize(IReadOnlyList<(int sourceLine, string text)> RawEntityWithLines,
                           CancellationToken cancellationToken = default)
     {
-        var progress = ProgressReporter.Instance;
+        var progress = Design.Progress;
         progress.ReportPhase(0f, "Tokenizing entity", ProcessingPhase.Tokenizing);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -116,7 +144,7 @@ public class Entity {
     /// <param name="cancellationToken">Cancellation token.</param>
     public void Syntetize(string[] RawEntity, CancellationToken cancellationToken)
     {
-        var progress = ProgressReporter.Instance;
+        var progress = Design.Progress;
         progress.ReportPhase(0f, "Tokenizing entity", ProcessingPhase.Tokenizing);
 
         // Check for cancellation before starting
@@ -148,7 +176,7 @@ public class Entity {
     /// <param name="cancellationToken">Cancellation token.</param>
     public void SyntetizeBehaviour(CancellationToken cancellationToken)
     {
-        var progress = ProgressReporter.Instance;
+        var progress = Design.Progress;
 
         while (_streamer.Current?.Value.ToLower() != "end")
         {
@@ -165,7 +193,7 @@ public class Entity {
             if (type is not ("generic" or "port"))
             {
                 // C16: the entity's declarative part (constant, type, subtype, attribute, use, alias…).
-                var declarations = new VariableSyntetizer(_streamer, [.. Generics, .. Ports, .. Declarations]);
+                var declarations = new VariableSyntetizer(_streamer, new AnalysisScope(Design, [.. Generics, .. Ports, .. Declarations], visibility: Visibility));
                 declarations.Syntetize(cancellationToken);
                 Declarations.UnionWith(declarations.Variables);
                 continue;
@@ -177,14 +205,14 @@ public class Entity {
             {
                 case "generic":
                     progress.ReportPhase(0.2f, "Parsing generics", ProcessingPhase.ParsingGenerics);
-                    syntetizer = new(_streamer, Ports, false, true);
+                    syntetizer = new(_streamer, new AnalysisScope(Design, Ports, visibility: Visibility), false, true);
                     syntetizer.Syntetize(cancellationToken);
                     Generics = syntetizer.Variables;
                     progress.ReportPhase(1f, $"Parsed {Generics.Count} generic(s)", ProcessingPhase.ParsingGenerics);
                     break;
                 case "port":
                     progress.ReportPhase(0.2f, "Parsing ports", ProcessingPhase.ParsingPorts);
-                    syntetizer = new(_streamer, Generics, true, false);
+                    syntetizer = new(_streamer, new AnalysisScope(Design, Generics, visibility: Visibility), true, false);
                     syntetizer.Syntetize(cancellationToken);
                     Ports = syntetizer.Variables;
                     progress.ReportPhase(1f, $"Parsed {Ports.Count} port(s)", ProcessingPhase.ParsingPorts);
@@ -209,14 +237,14 @@ public class Entity {
         if (_streamer.Current?.Value == ")") _streamer.MoveNext();
         else if (_streamer.Current is { Type: KEYWORDS } following && _streamer.Previous is { } last)
         {
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-PARENTHESIS", following,
+            Design.Diagnostics.AddConformance("GHDL-MISSING-PARENTHESIS", following,
                 "';' or ')' expected after interface", $"closes the {clause} clause after '{last.Value}'");
             return;
         }
         else _streamer.Expect(PARENTHESIS);
         if (_streamer.Current?.Value == ";") { _streamer.MoveNext(); return; }
         if (_streamer.Current is { Type: KEYWORDS } && _streamer.Previous is { } close)
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-SEMICOLON", close,
+            Design.Diagnostics.AddConformance("GHDL-MISSING-SEMICOLON", close,
                 $"missing \";\" at end of {clause} clause", $"ends the {clause} clause at its ')'");
         else _streamer.Expect(OPERATORS); // ;
 
@@ -228,7 +256,7 @@ public class Entity {
     /// </summary>
     private void ReadStatements(CancellationToken cancellationToken)
     {
-        HashSet<Variable> scope = [.. Generics, .. Ports, .. Declarations];
+        var scope = new AnalysisScope(Design, [.. Generics, .. Ports, .. Declarations], visibility: Visibility);
         while (_streamer.Current is { } current && !Repositories.EndClause.Is(current, "end"))
         {
             string? label = null;

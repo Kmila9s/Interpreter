@@ -20,15 +20,16 @@ public static class EndClause
     /// Consumes <c>end &lt;keyword&gt; [?] [label] ;</c> at the current position.
     /// </summary>
     /// <param name="stream">Stream positioned on <c>end</c>.</param>
+    /// <param name="log">Where the analysis reports a form GHDL rejects (rule 26).</param>
     /// <param name="keyword">Construct keyword expected after <c>end</c> (<c>if</c>, <c>loop</c>, …).</param>
     /// <param name="label">The statement's label, or null when it has none.</param>
     /// <param name="allowPostponed">Accept <c>end postponed process</c>.</param>
     /// <exception cref="ParserException">The clause is malformed or the label does not match.</exception>
-    public static void Consume(TokenStream stream, string keyword, string? label = null, bool allowPostponed = false)
+    public static void Consume(TokenStream stream, SkipDiagnosticLog log, string keyword, string? label = null, bool allowPostponed = false)
     {
         if (!Is(stream.Current, "end"))
             throw new ParserException($"'end {keyword};' expected", stream.Current ?? stream.Previous);
-        if (ClosesImplicitly(stream, keyword, allowPostponed)) return;
+        if (ClosesImplicitly(stream, log, keyword, allowPostponed)) return;
         stream.MoveNext();
         if (allowPostponed && Is(stream.Current, "postponed")) stream.MoveNext();
         if (!Is(stream.Current, keyword))
@@ -40,10 +41,10 @@ public static class EndClause
         if (stream.Current is { Type: IDENTIFIERS } closing && stream.Peek()?.Value == ";")
         {
             if (label is null)
-                SkipDiagnosticLog.Instance.AddConformance("GHDL-END-LABEL", closing,
+                log.AddConformance("GHDL-END-LABEL", closing,
                     "end label for an unlabeled declaration or statement", $"ignores the label of 'end {keyword}'");
             else if (!closing.Value.Equals(label, StringComparison.OrdinalIgnoreCase))
-                SkipDiagnosticLog.Instance.AddConformance("GHDL-END-LABEL", closing,
+                log.AddConformance("GHDL-END-LABEL", closing,
                     $"misspelling, \"{label}\" expected", $"ignores the label and closes \"{label}\"");
             stream.MoveNext();
         }
@@ -52,7 +53,7 @@ public static class EndClause
             var last = stream.Previous ?? throw new ParserException($"';' expected after 'end {keyword}'", stream.Current);
             if (stream.Current is null)
                 throw new ParserException($"';' expected after 'end {keyword}'", last);
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-MISSING-SEMICOLON", last,
+            log.AddConformance("GHDL-MISSING-SEMICOLON", last,
                 $"';' expected at end of {keyword}",
                 $"ends 'end {keyword}' here and reads '{stream.Current.Value}' as what follows it");
             return;
@@ -66,20 +67,20 @@ public static class EndClause
     /// &lt;other keyword&gt;</c> closes it implicitly and is left to the enclosing
     /// statement, with a notice (rule 26). Anything else is not handled here.
     /// </summary>
-    private static bool ClosesImplicitly(TokenStream stream, string keyword, bool allowPostponed)
+    private static bool ClosesImplicitly(TokenStream stream, SkipDiagnosticLog log, string keyword, bool allowPostponed)
     {
         var after = stream.Peek();
         if (after is null || Is(after, keyword) || (allowPostponed && Is(after, "postponed"))) return false;
         if (after.Value == ";")
         {
-            SkipDiagnosticLog.Instance.AddConformance("GHDL-END", after,
+            log.AddConformance("GHDL-END", after,
                 $"'{keyword}' is expected instead of ';'", $"reads 'end;' as 'end {keyword};'");
             stream.MoveNext(); // end
             stream.MoveNext(); // ;
             return true;
         }
         if (after.Type != KEYWORDS) return false;
-        SkipDiagnosticLog.Instance.AddConformance("GHDL-END", after,
+        log.AddConformance("GHDL-END", after,
             $"'{keyword}' is expected instead of '{after.Value}'",
             $"closes the '{keyword}' here and leaves 'end {after.Value}' to the statement around it");
         return true;

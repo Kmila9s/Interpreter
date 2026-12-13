@@ -18,22 +18,33 @@ public static class FieldCodec
     /// objects of those types today (LRM <c>'left</c> values arrive with the
     /// initial-value policy, v3.1.5).
     /// </summary>
-    public static string DefaultBits(RecordLayout layout) =>
-        string.Concat(layout.Fields.Select(DefaultBits));
+    public static string DefaultBits(RecordLayout layout, bool numericIsBit) =>
+        string.Concat(layout.Fields.Select(f => DefaultBits(f, numericIsBit)));
 
-    /// <summary>Default bits of one field (see <see cref="DefaultBits(RecordLayout)"/>).</summary>
-    public static string DefaultBits(FieldSlot field) => field.Kind switch
+    /// <summary>Default bits of one field (see <see cref="DefaultBits(RecordLayout, bool)"/>).</summary>
+    public static string DefaultBits(FieldSlot field, bool numericIsBit) => field.Kind switch
     {
-        FieldKind.Record => DefaultBits(field.Shape.Layout!),
+        FieldKind.Record => DefaultBits(field.Shape.Layout!, numericIsBit),
         FieldKind.Vector when field.Shape.ElementShape?.Layout is { } element =>
-            string.Concat(Enumerable.Repeat(DefaultBits(element), field.Width / Math.Max(element.Width, 1))),
-        FieldKind.Logic or FieldKind.Vector => new string('U', field.Width),
+            string.Concat(Enumerable.Repeat(DefaultBits(element, numericIsBit), field.Width / Math.Max(element.Width, 1))),
+        FieldKind.Logic or FieldKind.Vector => new string(LogicLeft(field.Shape, numericIsBit), field.Width),
         // An element of an array of integers or reals (G129) starts at its type's 'left, as GHDL;
         // a record's integer field keeps 0 (the value Kmila gives it since v3.1.2).
         FieldKind.Integer when field.Name.Length == 0 => IntegerBits(field.Shape.ScalarRange?.Low ?? int.MinValue, field.Width),
         FieldKind.Real => RealBits(double.MinValue),
         _ => new string('0', field.Width),
     };
+
+    /// <summary>
+    /// <c>T'left</c> of each logic element of an object, element or field of <paramref name="shape"/>: its
+    /// innermost element's type decides (<c>'0'</c> over <c>bit</c>/<c>boolean</c>, <c>'U'</c> over std_ulogic; G146).
+    /// </summary>
+    /// <param name="numericIsBit">True when the load reads <c>signed</c>/<c>unsigned</c> from numeric_bit (<see cref="Services.PackageRegistry.NumericIsBit"/>).</param>
+    public static char LogicLeft(Variable shape, bool numericIsBit)
+    {
+        while (shape.ElementShape is { } element && !ReferenceEquals(element, shape)) shape = element;
+        return TypeMarks.LogicLeft(shape.TypeMark, shape.Type, numericIsBit);
+    }
 
     /// <summary>Encodes <paramref name="value"/> as the <see cref="FieldSlot.Width"/> characters of <paramref name="field"/>.</summary>
     public static string Encode(FieldSlot field, object? value) => field.Kind switch
@@ -48,7 +59,7 @@ public static class FieldCodec
             _ => double.TryParse(Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
                      System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed) ? parsed : 0.0,
         }),
-        _ => VectorIndexing.Fit(LogicBits(value, field.Width), field.Width),
+        _ => VectorIndexing.Fit(LogicBits(value), field.Width),
     };
 
     // The 64 bits of a double, most significant first.
@@ -105,7 +116,11 @@ public static class FieldCodec
     /// (type, width, enum literals, vector shape) — the template of field views
     /// and stimulus inputs; its value is the field's default.
     /// </summary>
-    public static Variable Template(FieldSlot field, string name)
+    /// <param name="numericIsBit">
+    /// The load's <see cref="Services.PackageRegistry.NumericIsBit"/> (a <c>signed</c> field of numeric_bit starts at '0');
+    /// false, numeric_std's, for the field outside any load (as before v3.2.7 C3c2).
+    /// </param>
+    public static Variable Template(FieldSlot field, string name, bool numericIsBit = false)
     {
         var v = field.Kind switch
         {
@@ -114,10 +129,10 @@ public static class FieldCodec
             FieldKind.Boolean => new Variable(name, false, Constants.DATATYPES.BOOLEAN),
             FieldKind.Enum => new Variable(name, string.Empty, Constants.DATATYPES.INTEGER),
             FieldKind.Logic => new Variable(name, "U", Constants.DATATYPES.STD_LOGIC),
-            _ => new Variable(name, DefaultBits(field), Constants.DATATYPES.STD_LOGIC_VECTOR, field.Width),
+            _ => new Variable(name, DefaultBits(field, numericIsBit), Constants.DATATYPES.STD_LOGIC_VECTOR, field.Width),
         };
         if (field.Kind is FieldKind.Enum or FieldKind.Vector or FieldKind.Record) v.CopyShapeFrom(field.Shape);
-        v.Value = DecodeValue(field, DefaultBits(field));
+        v.Value = DecodeValue(field, DefaultBits(field, numericIsBit));
         return v;
     }
 
@@ -168,14 +183,7 @@ public static class FieldCodec
     }
 
     /// <summary>
-    /// Bits of a logic/vector value: an <c>(others =&gt; c)</c> marker expands to
-    /// <paramref name="width"/> characters; literals lose their quotes.
+    /// Bits of a logic/vector value: literals lose their quotes.
     /// </summary>
-    public static string LogicBits(object? value, int width)
-    {
-        string text = value?.ToString()?.Trim() ?? string.Empty;
-        return HdlLiteral.TryOthersFill(text, out char fill)
-            ? new string(fill, width)
-            : text.Trim('\'').Trim('"');
-    }
+    public static string LogicBits(object? value) => (value?.ToString()?.Trim() ?? string.Empty).Trim('\'').Trim('"');
 }

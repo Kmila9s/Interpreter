@@ -128,11 +128,6 @@ public class TypeRegistry
     }
 
     /// <summary>
-    /// Clears all registered types.
-    /// </summary>
-    public void Clear() => _types.Clear();
-
-    /// <summary>
     /// Gets all enumeration types.
     /// </summary>
     public IEnumerable<TypeDefinition> GetEnumerationTypes() =>

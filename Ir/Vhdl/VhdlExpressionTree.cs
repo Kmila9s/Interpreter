@@ -115,6 +115,7 @@ internal static class VhdlExpressionTree
             int i => Number(i),
             long l => new IrConst(l.ToString(CultureInfo.InvariantCulture), l, IrTypeKind.Integer, 32),
             string text => Text(text),
+            TypeAttribute { StaticBound: long bound } => new IrConst(bound.ToString(CultureInfo.InvariantCulture), bound, IrTypeKind.Integer, 32),
             IDeferredOperand other => new IrOpaque(other.GetType().Name, "an operand the IR does not describe"),
             _ => new IrOpaque(item.ToString() ?? string.Empty, $"an operand of type {item.GetType().Name} the IR does not describe"),
         };
@@ -136,7 +137,7 @@ internal static class VhdlExpressionTree
                     return new IrFunctionCall(u.FunctionName, false, [], null, IrTypeKind.Unknown, 0);
             }
             if (scope.Resolve(v) is { } signal) return new IrRef(signal, signal.Name, signal.Type, signal.Width);
-            if (v.IsConstant) return new IrConst(LiteralText(v), v.Value, VhdlTypes.KindOf(v), v.Size);
+            if (v.IsConstant) return new IrConst(LiteralText(v), v.Value, VhdlTypes.KindOf(v), v.Size) { EnumLiterals = v.EnumLiterals };
             return new IrRef(null, v.Name, VhdlTypes.KindOf(v), v.Size);
         }
 
@@ -167,6 +168,8 @@ internal static class VhdlExpressionTree
         {
             if (a.Part is null && a.AttributeName is "length" or "left" or "right" or "high" or "low" or "ascending")
                 return RangeAttributeOf(a.Signal, a.AttributeName);
+            // `S'delayed(T)` is a read of its implicit signal (driven by its own equivalent process, G145).
+            if (a.Implicit is { } implicitSignal) return Object(implicitSignal);
             // Of an element or a slice (`clk_in(i)'event`): of that part.
             var signal = a.Part is { } part ? Index(part) : Object(a.Signal);
             var kind = a.AttributeName switch
@@ -175,6 +178,7 @@ internal static class VhdlExpressionTree
                 "active" => IrAttributeKind.Active,
                 "last_value" => IrAttributeKind.LastValue,
                 "stable" => IrAttributeKind.Stable,
+                "quiet" => IrAttributeKind.Quiet,
                 var other => throw new InvalidOperationException($"internal: attribute '{other}' of '{a.Signal.Name}' has no IR form"),
             };
             return kind == IrAttributeKind.LastValue
@@ -222,7 +226,10 @@ internal static class VhdlExpressionTree
         {
             var args = u.Actuals.Select(a => a?.RootIn(scope)).ToList();
             var body = u.DescribedBodyFor(args);
-            return new IrFunctionCall(u.FunctionName, false, args, body?.View(scope), VhdlTypes.KindOf(u.ReturnType), u.ReturnTypeSize);
+            return new IrFunctionCall(u.FunctionName, false, args, body?.View(scope), VhdlTypes.KindOf(u.ReturnType), u.ReturnTypeSize)
+            {
+                ShapedBy = body is null && u.Definition is not null ? widths => u.BodyShapedBy(widths)?.View(scope) : null,
+            };
         }
 
         private IrNode Index(DeferredIndex d)

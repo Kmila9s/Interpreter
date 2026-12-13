@@ -1,0 +1,89 @@
+namespace Interpreter.Services;
+
+/// <summary>
+/// What one load of a design knows (v3.2.7 C1): the registries that the scan and the parse fill and
+/// that lowering, elaboration and the run read. Each load creates its own (the front-end's
+/// <c>LoadDesign</c>/<c>AnalyzeEach</c>) and passes it explicitly to everything that reads it (v3.2.7 C3:
+/// <see cref="AnalysisScope"/> in the analysis, <see cref="Ir.IrDesign.Context"/> afterwards, the run's
+/// <see cref="Ir.Values.EvalContext"/>) — so two loads never share or clear each other's state.
+/// </summary>
+public sealed class DesignContext
+{
+    /// <summary>A new, empty context; its parser's notices go to its own <see cref="Diagnostics"/>.</summary>
+    public DesignContext()
+    {
+        Parser = new Parser.Services.ParserContext(Diagnostics.OnParserNotice);
+        Entities = new(this);
+    }
+
+    /// <summary>Where the load reports its progress and is cancelled: its host's (a build's) or one nobody listens to.</summary>
+    public ProgressReporter Progress { get; init; } = new();
+
+    /// <summary>What the analysis logged: skipped text, forms GHDL rejects, warnings (rule 25/26).</summary>
+    public SkipDiagnosticLog Diagnostics { get; } = new();
+
+    /// <summary>The parser's side of this load: where its notices go, its imported type names and its parse counters.</summary>
+    public Parser.Services.ParserContext Parser { get; }
+
+    /// <summary>The enumeration types of the architecture being parsed and their literals.</summary>
+    public EnumTypeRegistry Enums { get; } = new();
+
+    /// <summary>The reserved words the design uses as names (rule 26).</summary>
+    public ReservedNames ReservedNames { get; } = new();
+
+    /// <summary>The subprograms the libraries, the scan and the parse declared (signatures and bodies).</summary>
+    public FunctionRegistry Functions { get; } = new();
+
+    /// <summary>The packages the scan and the parse found: their constants, types, subprograms and context clauses.</summary>
+    public PackageRegistry Packages { get; } = new();
+
+    /// <summary>The entities the scan found, by name.</summary>
+    public EntityRegistry Entities { get; }
+
+    /// <summary>
+    /// The forms GHDL rejects that the declaration scan read in each file (a package's record field named
+    /// <c>buffer</c>), by the file's text: the analysis of that text reports them with its own (rule 26), since
+    /// the parse of the text does not read those declarations again. The load's own (v3.2.7 C7a), not the front-end's.
+    /// </summary>
+    public Dictionary<string, List<SkipDiagnostic>> ScanNotices { get; } = new(StringComparer.Ordinal);
+
+    private int _literals;
+
+    /// <summary>
+    /// The name of the next literal the load compiles (<c>Literal-N</c>, counted per load so a design gets the same names
+    /// whatever else is loading, v3.2.7 C7b). Readers only test the <c>Literal-</c> prefix.
+    /// </summary>
+    internal string NextLiteralName() => $"Literal-{Interlocked.Increment(ref _literals)}";
+
+    /// <summary>The generic packages the sources declare (<c>package p is generic (…)</c>), by name.</summary>
+    internal Dictionary<string, GenericPackages.Generic> GenericPackages { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The <c>std.textio</c> files the design declares open (<c>file f : text open read_mode is "data.txt"</c>), by their file object.</summary>
+    internal System.Runtime.CompilerServices.ConditionalWeakTable<Parser.Models.Variable, Models.TextioFiles.DeclaredOpen> TextioDeclared { get; } = new();
+
+    /// <summary>
+    /// What evaluating during the load owns (v3.2.7 C3a): the messages of an initializer or a constant folded while the
+    /// design is read, and the readers of the files the design declares open (an initializer may read one), shared by
+    /// the load's evaluations as GHDL's elaboration does. A run has its own (<see cref="SimulationContext"/>).
+    /// </summary>
+    internal SimulationContext Elaboration => LazyInitializer.EnsureInitialized(ref _elaboration);
+    private SimulationContext? _elaboration;
+
+    /// <summary>
+    /// True when <paramref name="name"/> names a predefined/IEEE function, a registered subprogram, a package
+    /// function/procedure/constant, or anything declared in the analysed source — the single "is it declared?" rule
+    /// behind <c>no declaration for "x"</c> (expressions and procedure calls).
+    /// </summary>
+    public bool IsKnownName(string name) =>
+        StandardFunctions.IsStandardFunction(Packages, name)
+        || Functions.IsKnown(name)
+        || Packages.ContainsFunction(name)
+        || Packages.ContainsConstant(name)
+        || Packages.IsDeclaredName(name);
+
+    /// <summary>The folder the design's relative <c>std.textio</c> file names open from (its project, as GHDL's working directory); null: the current directory.</summary>
+    public string? TextioDirectory { get; set; }
+
+    /// <summary>The load's last analysis of its sources, by their names, sizes and write times (<see cref="DesignLibrary.Scan"/>).</summary>
+    internal (string Key, DesignLibrary Library)? LastScan { get; set; }
+}

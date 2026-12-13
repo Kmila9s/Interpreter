@@ -22,12 +22,12 @@ public static class StandardProcedures
     /// <param name="call">The call statement (already consumed).</param>
     /// <param name="scope">Objects visible at the call.</param>
     /// <exception cref="ParserException">The name is undeclared, not a procedure, or not supported.</exception>
-    public static ISControl Resolve(SimpleStatement call, HashSet<Variable> scope)
+    public static ISControl Resolve(SimpleStatement call, AnalysisScope scope)
     {
         string name = Predefined(call.CallName);
         if (name is "stop" or "finish") return new EndSimulationStatement(name) { SourceLine = call.First.SourceLine };
         if (TextioCall.Handles(name)) return TextioCall.Create(name, call, scope);
-        if (scope.Any(v => v.Name.Equals(call.CallName, StringComparison.OrdinalIgnoreCase)) || PackageRegistry.IsKnownName(call.CallName))
+        if (scope.Any(v => v.Name.Equals(call.CallName, StringComparison.OrdinalIgnoreCase)) || scope.Design.IsKnownName(call.CallName))
             throw new ParserException($"\"{call.CallName}\" is not a procedure", call.First);
         throw new ParserException($"no declaration for \"{call.CallName}\"", call.First);
     }

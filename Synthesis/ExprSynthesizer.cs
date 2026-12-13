@@ -82,7 +82,12 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             null => node.Text,
             var v => v.ToString() ?? node.Text,
         };
-        return ctx.Constant(text, Math.Max(1, node.Width is > 0 and < 64 ? node.Width : WidthOfText(text)));
+        // An integer is its bits at the width of its value (L2, v3.2.7): its decimal text would read as bits.
+        if (node.Type == IrTypeKind.Integer && Number(node.Value) is long n)
+            return ctx.Integer(n, node.Width is > 0 and < 64 ? node.Width : SynthWidth.RangeBits(Math.Min(n, 0), Math.Max(n, 0)));
+        // An enumeration literal takes its type's encoding, as an object of the type does (SynthWidth).
+        int width = node.Type == IrTypeKind.Enum ? SynthWidth.Enum(node.EnumLiterals) : Math.Max(1, node.Width is > 0 and < 64 ? node.Width : WidthOfText(text));
+        return ctx.Constant(text, width);
     }
 
     private static int WidthOfText(string text) => text.All(c => c is '0' or '1' or 'U' or 'X' or 'Z' or '-' or 'L' or 'H' or 'W') ? text.Length : 1;
@@ -90,10 +95,10 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
     public Net Visit(IrRef node)
     {
         if (node.Signal is not { } s) return ctx.NetOf(ctx.Undescribed(node.Name, node.Width));
-        if (frame.ConstantOf(s) is long k) return ctx.Constant(k.ToString(CultureInfo.InvariantCulture), SynthWidth.Of(s));
+        if (frame.ConstantOf(s) is long k) return ctx.ObjectConstant(s, k.ToString(CultureInfo.InvariantCulture));
         if (frame.Read(s) is { } read) return read;
         if (s.Kind is IrObjectKind.Constant or IrObjectKind.Generic && s.StaticValue is { Length: > 0 } value)
-            return ctx.Constant(value.Trim('"', '\''), SynthWidth.Of(s));
+            return ctx.ObjectConstant(s, value);
         return ctx.NetOf(s);
     }
 
@@ -196,6 +201,10 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
 
     public Net Visit(IrUnary node)
     {
+        bool integer = node.Type == IrTypeKind.Integer || node.Operand.Type == IrTypeKind.Integer;
+        // A negative integer literal (`-3`) is its value in bits (L2, v3.2.7).
+        if (integer && node.Op == IrOp.Negate && Fold(node) is long k)
+            return ctx.Integer(k, SynthWidth.RangeBits(Math.Min(k, 0), Math.Max(k, 0)));
         var a = Of(node.Operand);
         switch (node.Op)
         {
@@ -203,9 +212,12 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
                 return a;
             case IrOp.Negate:
             {
+                // The negation of a non-negative integer takes a sign bit more, and is signed.
+                if (integer && !ctx.IsSigned(a)) a = ctx.Widen(a, a.Width + 1, SourceLine);
                 var y = ctx.NewInternal(a.Width, SourceLine);
                 ctx.AddCell(CellKind.SUB, [new Pin("A", ctx.Constant("0", a.Width).Id), new Pin("B", a.Id)], [new Pin("Y", y.Id)], SourceLine,
                     new Dictionary<string, string> { ["Op"] = "-" });
+                if (integer) ctx.MarkSigned(y);
                 return y;
             }
             default:
@@ -234,7 +246,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
     public Net Visit(IrBinary node)
     {
         if (Fold(node) is long folded && node.Type == IrTypeKind.Integer)
-            return ctx.Constant(folded.ToString(CultureInfo.InvariantCulture), Math.Max(1, node.Width is > 0 and < 64 ? node.Width : 32));
+            return ctx.Integer(folded, Math.Max(1, node.Width is > 0 and < 64 ? node.Width : 32));
         // `x = '1'` on one bit is x itself (a condition, an enable): no comparator.
         if (node.Op == IrOp.Eq && node.Right is IrConst { Value: var one } && (one?.ToString() ?? "").Trim('\'') == "1" && Of(node.Left) is { Width: 1 } bit)
             return bit;
@@ -244,11 +256,33 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         if (node.Op == IrOp.Concat && ConstantBits(a) is { } left && ConstantBits(b) is { } right)
             return ctx.Constant(left + right, left.Length + right.Length);
         var kind = Kind(node.Op);
+        // Two integers meet at one width, each extended by its own sign (L2, v3.2.7): `phase = 3` compares the value 3
+        // on every bit, and `x + (-1)` adds a negative number, as the 32-bit integers GHDL hands to yosys.
+        if (node.Left.Type == IrTypeKind.Integer && node.Right.Type == IrTypeKind.Integer && kind != CellKind.CONCAT)
+        {
+            int common = Math.Max(a.Width, b.Width);
+            a = ctx.Widen(a, common, SourceLine);
+            b = ctx.Widen(b, common, SourceLine);
+        }
         // S15: a concatenation is as wide as its parts together (the IR's one width rule).
         int width = Math.Max(1, IrOps.ResultWidth(node.Op, a.Width, b.Width,
             node.Left.Type == IrTypeKind.Integer, node.Right.Type == IrTypeKind.Integer));
-        return ctx.Gate(kind, node.Symbol, a, b, width, SourceLine);
+        // A product of two integers holds every value of its operands' widths together, up to the 32 bits GHDL computes
+        // integers on (wreduce keeps those): `k * 8` with k in 0 to 3 is 5 bits, not the 4 of the wider operand (v3.2.7 L8).
+        if (kind == CellKind.MUL && node.Left.Type == IrTypeKind.Integer && node.Right.Type == IrTypeKind.Integer)
+            width = Math.Max(width, Math.Min(a.Width + b.Width, 32));
+        return ctx.Gate(kind, node.Symbol, a, b, width, SourceLine, signedDividend: kind is CellKind.DIV or CellKind.MOD && SignedValue(node.Left));
     }
+
+    /// <summary>
+    /// Whether <paramref name="node"/> is signed by its type, as GHDL hands it to yosys: an integer object that takes
+    /// negative values (or has no range), a <c>signed</c> vector, and any integer expression (computed on the base type).
+    /// </summary>
+    private static bool SignedValue(IrNode node) => node switch
+    {
+        IrRef { Signal: { } s } => s.Type == IrTypeKind.Integer ? SynthWidth.IsSigned(s) : s.Signed,
+        _ => node.Type == IrTypeKind.Integer,
+    };
 
     /// <summary>The bits of a constant net as written, exactly as wide as the net; null for anything else.</summary>
     private static string? ConstantBits(Net net) =>
@@ -289,10 +323,11 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         if (!node.IsStandard)
         {
             if (frame.Call(node, this) is { } inlined) return inlined;
-            ctx.AddDiagnostic("UserFunctionBlackBox",
-                $"function \"{node.Name}\" at line {Line} is drawn as an opaque constant: " +
-                (node.Callee is null ? "its body is not available (declared only, or in a package Kmila did not read)" : "its body could not be inlined (see the diagnostic above)"),
-                SourceLine, DiagnosticSeverity.Info);
+            // A body that could not be inlined, or shaped, was reported with its cause (one diagnostic per site, v3.2.7 L8).
+            if (node.Callee is null && node.ShapedBy is null)
+                ctx.AddDiagnostic("UserFunctionBlackBox",
+                    $"function \"{node.Name}\" at line {Line} is drawn as an opaque constant: its body is not available (declared only, or in a package Kmila did not read)",
+                    SourceLine, DiagnosticSeverity.Info);
             return ctx.Constant($"UserFunction-{node.Name}", Math.Max(1, node.Width));
         }
         var args = node.Arguments.Select(a => a is null ? ctx.Constant("@open", 1) : Of(a)).ToList();
@@ -352,6 +387,14 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             return ctx.Constant(new string(bit[0], width), width);
         if (node.Elements.All(e => e.Choices is null && e.Value is IrConst) && string.Concat(node.Elements.Select(e => Bits((IrConst)e.Value))) is { Length: > 0 } joined)
             return ctx.Constant(joined, joined.Length);
+        // A table of integers (`(16384, 15137, -6270)`): each element folds to a number, its bits at the element's width.
+        if (node.Elements.Count > 0 && width % node.Elements.Count == 0 && node.Elements.All(e => e.Choices is null && e.Value.Type == IrTypeKind.Integer)
+            && node.Elements.Select(e => Fold(e.Value)).ToList() is var values && values.All(v => v is not null))
+        {
+            int element = width / node.Elements.Count;
+            string table = string.Concat(values.Select(v => Interpreter.Models.LogicVector.FromInteger(v!.Value, element)));
+            return ctx.Constant(table, width);
+        }
         var net = ctx.NewInternal(width, SourceLine);
         ctx.AddDiagnostic("Aggregate", $"aggregate at line {Line} with values read while running is drawn as an opaque {width}-bit net", SourceLine, DiagnosticSeverity.Info);
         return net;
