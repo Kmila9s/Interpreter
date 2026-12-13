@@ -99,6 +99,16 @@ public class GenerateBlock : ISControl
     /// </summary>
     public List<Services.ComponentInstance> Instances { get; } = [];
 
+    /// <summary>
+    /// The signals and variables declared in the body (and its blocks), one object per copy: each iteration has its own
+    /// (v3.2.8 L2: so that a description of the design tells the copies apart; before, they met by name).
+    /// </summary>
+    public List<Variable> Locals { get; } = [];
+
+    /// <summary>The <see cref="Locals"/> of every (nested) generate of <paramref name="tasks"/>.</summary>
+    public static IEnumerable<Variable> LocalsOf(IEnumerable<object> tasks) =>
+        tasks.OfType<GenerateBlock>().SelectMany(g => g.Locals.Concat(LocalsOf(g.Tasks)));
+
     /// <summary>The generate parameters of the enclosing generates, with their value in the current iteration.</summary>
     private IReadOnlyDictionary<string, string> _outer = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -495,7 +505,7 @@ public class GenerateBlock : ISControl
     /// aliases, attributes, components), read by the one declaration reader and visible in this copy
     /// of the body only (each iteration has its own).
     /// </summary>
-    private static void DeclareRegion(TokenStream stream, AnalysisScope variables)
+    private void DeclareRegion(TokenStream stream, AnalysisScope variables)
     {
         var parser = new Services.VariableSyntetizer(stream, variables, IsSignal: true);
         parser.Syntetize();
@@ -503,6 +513,7 @@ public class GenerateBlock : ISControl
         {
             variables.RemoveWhere(v => v.Name.Equals(local.Name, StringComparison.OrdinalIgnoreCase));
             variables.Add(local);
+            if (!local.IsConstant && local.AliasOf is null) Locals.Add(local);
         }
     }
 
