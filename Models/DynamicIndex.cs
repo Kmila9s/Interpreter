@@ -25,7 +25,7 @@ namespace Interpreter.Models;
 /// literal-int path (which the entire combinational corpus depends on) is
 /// not touched.
 /// </remarks>
-public class DynamicIndex
+public class DynamicIndex : IDeferredOperand
 {
     /// <summary>The vector/array signal being indexed (null when <see cref="Call"/> is).</summary>
     public Variable Source { get; }

@@ -74,12 +74,14 @@ internal sealed class ExpressionCompiler
         return new IrExpr(postfix, _text, SourceLine, Variables.Design.Packages);
     }
 
-    /// <summary>Operators that take two operands in every position (+, - and the reductions also stand alone, VHDL-2008).</summary>
-    private static readonly HashSet<string> BinaryOnly = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "*", "/", "**", "mod", "rem", "&", "=", "/=", "<", "<=", ">", ">=", "?=", "?/=", "?<", "?<=", "?>", "?>=",
-        "sll", "srl", "sla", "sra", "rol", "ror", "+", "-",
-    };
+    /// <summary>
+    /// Operators that need an operand to their right (+, - and the reductions also stand alone, VHDL-2008): the
+    /// symbols and every operator word (<see cref="ReservedNames.OperatorWords"/>) but the unary <c>abs</c> and <c>not</c>.
+    /// </summary>
+    private static readonly HashSet<string> BinaryOnly = new(
+        new[] { "*", "/", "**", "&", "=", "/=", "<", "<=", ">", ">=", "?=", "?/=", "?<", "?<=", "?>", "?>=", "+", "-" }
+            .Concat(ReservedNames.OperatorWords.Where(w => w is not ("abs" or "not"))),
+        StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// An expression that cannot be complete (M5 from the UI, v3.2.7): an operator with no operand to its right
@@ -102,9 +104,8 @@ internal sealed class ExpressionCompiler
                     throw new ParserException($"')' without a '(' that it closes in \"{_text.Trim()}\": remove it or open the parenthesis it closes",
                         SourceLine, 0, ")");
             }
-            bool binary = BinaryOnly.Contains(token) || token.ToLowerInvariant() is "and" or "or" or "nand" or "nor" or "xor" or "xnor";
             string? next = i + 1 < _data.Length ? _data[i + 1] : null;
-            if (binary && (next is null || next is ")" or ","))
+            if (BinaryOnly.Contains(token) && (next is null || next is ")" or ","))
                 throw new ParserException(
                     $"primary expression expected after '{token}' in \"{_text.Trim()}\": the operator has no operand to its right; write it, or remove '{token}'",
                     SourceLine, 0, token);
@@ -1108,12 +1109,10 @@ internal sealed class ExpressionCompiler
     internal static Variable ToArgVariable(Ir.Values.EvalContext ctx, object item) => item switch
     {
         Variable v => Sized(v, ctx.Read(v)),
-        Models.DeferredFunction df => Sized(df.Evaluate(ctx)),
-        Models.DeferredIndex di => Sized(di.Evaluate(ctx)),
-        Models.DynamicIndex dyn => Sized(dyn.Evaluate(ctx)),
-        // A lone attribute argument (`resize(expon, exp'length)`, `exp` ranged at each call: float_pkg's
-        // normalize, C24b) is read now, as inside an expression; before, its text was the value.
-        Models.DeferredAttribute attribute => Sized(attribute.Evaluate(ctx)),
+        // A lone user-function item keeps the literal reading it always had here (its text as a vector constant).
+        Models.DeferredUserFunction => LiteralOperand(item),
+        // Run-time reads and calls (a lone attribute argument such as `resize(expon, exp'length)`, float_pkg's
+        // normalize, C24b, included) are read now, as inside an expression.
         Models.IDeferredOperand deferred => Sized(deferred.Evaluate(ctx)),
         IrExpr de => Sized(de.EvaluateResult(ctx)),
         _ => LiteralOperand(item),

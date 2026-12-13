@@ -17,7 +17,7 @@ namespace Interpreter.Models;
 /// evaluation until Execute() time when the signal state is correct.
 /// </para>
 /// </remarks>
-public class DeferredFunction
+public class DeferredFunction : IDeferredOperand
 {
     /// <summary>
     /// Gets the name of the function to call.

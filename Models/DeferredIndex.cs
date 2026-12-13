@@ -17,7 +17,7 @@ namespace Interpreter.Models;
 ///
 /// Bench Phase F bug #5 sub-cause D fix (2026-06-05).
 /// </summary>
-public class DeferredIndex
+public class DeferredIndex : IDeferredOperand
 {
     /// <summary>The vector signal whose value is indexed at evaluation time.</summary>
     public Variable Source { get; }

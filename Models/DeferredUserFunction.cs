@@ -12,7 +12,7 @@ namespace Interpreter.Models;
 /// function's <see cref="SubprogramBody"/> — compiled once — in a fresh <see cref="Activation"/> (v3.2.2), so recursion and nested calls keep
 /// their own formals and locals.
 /// </summary>
-public class DeferredUserFunction
+public class DeferredUserFunction : IDeferredOperand
 {
     /// <summary>The declared return type mark, looked up on first evaluation (empty when unknown).</summary>
     private string? _returnTypeMark;

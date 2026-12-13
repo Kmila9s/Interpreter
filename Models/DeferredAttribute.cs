@@ -21,7 +21,7 @@ namespace Interpreter.Models;
 /// Static integer-class attributes (`'length`, `'high`, `'low`, `'left`,
 /// `'right`) stay inline-evaluated since their value is fixed at declaration.
 /// </summary>
-public class DeferredAttribute
+public class DeferredAttribute : IDeferredOperand
 {
     /// <summary>The signal the attribute is bound to.</summary>
     public Variable Signal { get; }
