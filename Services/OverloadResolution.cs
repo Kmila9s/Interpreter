@@ -24,9 +24,7 @@ internal static class OverloadResolution
         string? package = null)
     {
         var packages = scope.Design.Packages;
-        bool visible = true;
-        var candidates = package is null ? packages.Overloads(name, scope.Visibility, out visible) : packages.OverloadsIn(package, name);
-        if (!visible) scope.ReportNotVisible(name, line);
+        var candidates = Seen(packages.OverloadTable, name, package, scope, line);
         // A selected name takes only its package's: never another package's function of that name.
         return Resolve(name, candidates, Declared(candidates, package is null ? packages.GetFunction(name) : null), actuals, scope, line, expected);
     }
@@ -35,11 +33,18 @@ internal static class OverloadResolution
     public static FunctionDefinition? ResolveProcedure(string name, IReadOnlyList<string> actuals, AnalysisScope scope, int line, string? package = null)
     {
         var functions = scope.Design.Functions;
-        bool visible = true;
-        var seen = package is null ? functions.Overloads(name, scope.Visibility, out visible) : functions.OverloadsIn(package, name);
-        if (!visible) scope.ReportNotVisible(name, line);
-        var candidates = seen.Where(f => !f.IsFunction).ToList();
+        var candidates = Seen(functions.OverloadTable, name, package, scope, line).Where(f => !f.IsFunction).ToList();
         return Resolve(name, candidates, Declared(candidates, package is null ? functions.Get(name) : null), actuals, scope, line, null);
+    }
+
+    // The overloads of `name` a call sees: of `package` for a selected name; else by visibility, reporting when it sees
+    // none (rule 26).
+    private static IReadOnlyList<FunctionDefinition> Seen(OverloadTable table, string name, string? package, AnalysisScope scope, int line)
+    {
+        if (package is not null) return table.OverloadsIn(package, name);
+        var seen = table.Overloads(name, scope.Visibility, out bool visible);
+        if (!visible) scope.ReportNotVisible(name, line);
+        return seen;
     }
 
     // The subprogram a call takes when the actuals do not decide: the last declared, when the call sees it; else the

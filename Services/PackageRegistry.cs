@@ -24,8 +24,8 @@ public class PackageRegistry
     private readonly Dictionary<string, Variable> _globalConstants = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FunctionDefinition> _globalFunctions = new(StringComparer.OrdinalIgnoreCase);
 
-    // Every declaration of each name (G110: overloads by parameter types), in declaration order.
-    private readonly Dictionary<string, List<FunctionDefinition>> _overloads = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Every declaration of each function name (G110: overloads by parameter types), in declaration order.</summary>
+    internal OverloadTable OverloadTable { get; } = new();
 
     /// <summary>
     /// The functions declared with <paramref name="name"/> (more than one when it is overloaded, G110), one per
@@ -33,20 +33,15 @@ public class PackageRegistry
     /// visibility, <see cref="Visibility.LastPerSignature"/>; <see cref="Overloads(string, Visibility?, out bool)"/>
     /// reads by visibility).
     /// </summary>
-    public IReadOnlyList<FunctionDefinition> Overloads(string name) =>
-        _overloads.TryGetValue(name, out var list) ? Visibility.LastPerSignature(list) : [];
+    public IReadOnlyList<FunctionDefinition> Overloads(string name) => OverloadTable.Overloads(name);
 
     /// <summary>
     /// The functions named <paramref name="name"/> that <paramref name="from"/> sees (<see cref="Visibility.Filter"/>,
     /// v3.2.7 C8); with <paramref name="visible"/> false, it sees none and these are all of them (rule 26). Without
     /// <paramref name="from"/> (a text whose context is not known), <see cref="Overloads(string)"/>.
     /// </summary>
-    public IReadOnlyList<FunctionDefinition> Overloads(string name, Visibility? from, out bool visible)
-    {
-        visible = true;
-        if (from is null || !_overloads.TryGetValue(name, out var list)) return Overloads(name);
-        return from.Filter(list, name, out visible);
-    }
+    public IReadOnlyList<FunctionDefinition> Overloads(string name, Visibility? from, out bool visible) =>
+        OverloadTable.Overloads(name, from, out visible);
 
     /// <summary>The function <paramref name="name"/> as <paramref name="from"/> sees it: the last of <see cref="Overloads(string, Visibility?, out bool)"/>.</summary>
     public FunctionDefinition? GetFunction(string name, Visibility? from)
@@ -60,10 +55,7 @@ public class PackageRegistry
     /// The functions of <paramref name="package"/> named <paramref name="name"/>: a selected name (<c>work.pkg.f</c>,
     /// <c>pkg.f</c>) names them whatever the <c>use</c> clauses say.
     /// </summary>
-    public IReadOnlyList<FunctionDefinition> OverloadsIn(string package, string name) =>
-        _overloads.TryGetValue(name, out var list)
-            ? Visibility.LastPerSignature([.. list.Where(f => string.Equals(f.Region, package, StringComparison.OrdinalIgnoreCase))])
-            : [];
+    public IReadOnlyList<FunctionDefinition> OverloadsIn(string package, string name) => OverloadTable.OverloadsIn(package, name);
 
     /// <summary>
     /// The declaration of <paramref name="name"/> that <paramref name="from"/> sees among the packages that declare it
@@ -106,7 +98,7 @@ public class PackageRegistry
     {
         visible = true;
         if (from is null) return GetConstant(name);
-        return Visible(name, from, p => p.Constants.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)), out visible)
+        return Visible(name, from, p => p.Constants.Find(name), out visible)
             ?? GetConstant(name);
     }
 
@@ -132,9 +124,9 @@ public class PackageRegistry
 
     /// <summary>The regions that declare <paramref name="name"/> (packages; for a subprogram, also a subprogram's own region), for a notice.</summary>
     public IEnumerable<string?> RegionsDeclaring(string name) =>
-        _packages.Values.Where(p => p.Types.TryGet(name, out _) || p.Constants.Any(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+        _packages.Values.Where(p => p.Types.TryGet(name, out _) || p.Constants.Find(name) is not null)
             .Select(p => (string?)p.Name)
-            .Concat(_overloads.TryGetValue(name, out var list) ? list.Select(f => f.Region) : []);
+            .Concat(OverloadTable.All(name).Select(f => f.Region));
 
     /// <summary>
     /// v1.17.0 (P3): every identifier that appears in a declaration position in
@@ -332,10 +324,7 @@ public class PackageRegistry
         // `c8.next_value`, a `">"` nested in float_pkg's Nextafter and float_pkg's own).
         function.Region ??= Visibility.Global;
         string packageName = function.Region.Split('.')[0];
-        var overloads = _overloads.TryGetValue(function.Name, out var list) ? list : _overloads[function.Name] = [];
-        int same = overloads.FindIndex(f => f.GetSignature().Equals(function.GetSignature(), StringComparison.OrdinalIgnoreCase)
-                                            && string.Equals(f.Region, function.Region, StringComparison.OrdinalIgnoreCase));
-        if (same >= 0) overloads[same] = function; else overloads.Add(function);
+        OverloadTable.Add(function);
 
         if (!_packages.ContainsKey(packageName))
         {
@@ -398,8 +387,7 @@ public class PackageRegistry
     /// <paramref name="constantName"/> declared in package <paramref name="packageName"/>, or null.
     /// </summary>
     public Variable? GetConstant(string packageName, string constantName) =>
-        GetPackage(packageName)?.Constants.FirstOrDefault(c =>
-            c.Name.Equals(constantName, StringComparison.OrdinalIgnoreCase));
+        GetPackage(packageName)?.Constants.Find(constantName);
 
     /// <summary>
     /// Attempts to get a constant by name.
