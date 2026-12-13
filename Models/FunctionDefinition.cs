@@ -156,6 +156,6 @@ public class FunctionDefinition
     public override string ToString()
     {
         var paramStr = string.Join("; ", Parameters);
-        return $"function {Name}({paramStr}) return {CustomReturnTypeName ?? ReturnType.ToString().ToLower()}";
+        return $"function {Name}({paramStr}) return {CustomReturnTypeName ?? ReturnType.ToString().ToLowerInvariant()}";
     }
 }

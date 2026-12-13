@@ -116,7 +116,7 @@ public class WhileLoopStructure : ISControl
         Condition = ExpressionCompiler.Compile(string.Join(' ', condition.Select(t => t.Value)), _variables, _line);
 
         // Consume 'loop'
-        if (_streamer.Current?.Value.ToLower() == "loop")
+        if (_streamer.Current?.Value.ToLowerInvariant() == "loop")
         {
             _streamer.MoveNext();
         }

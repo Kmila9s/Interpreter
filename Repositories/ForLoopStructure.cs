@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Interpreter.Interfaces;
 using Interpreter.Models;
@@ -143,7 +144,7 @@ public class ForLoopStructure : ISControl
         if (_streamer.Current?.Value is "=" or ":=" && _streamer.Current is { } eq)
             // `for i = 0 to 7`: GHDL rejects it; Kmila reads it as `in` (rule 26).
             _variables.Diagnostics.AddConformance("GHDL-FOR-IN", eq, $"'in' is expected instead of '{eq.Value}'", "reads it as 'in'");
-        else if (_streamer.Current?.Value.ToLower() != "in")
+        else if (_streamer.Current?.Value.ToLowerInvariant() != "in")
             throw new ParserException("'in' expected after the loop parameter", _streamer.Current ?? _streamer.Previous);
         _streamer.MoveNext(); // consume 'in'
 
@@ -209,7 +210,7 @@ public class ForLoopStructure : ISControl
 
             ExpectLoopKeyword();
 
-            Variable loopVar2 = new(LoopVariableName, RangeStart.ToString(), Constants.DATATYPES.INTEGER);
+            Variable loopVar2 = new(LoopVariableName, RangeStart.ToString(CultureInfo.InvariantCulture), Constants.DATATYPES.INTEGER);
             _loopVar = loopVar2;
             var loopVariables2 = _variables.With([.. _variables, loopVar2]);
             SyntetizeLoopBody(loopVariables2);
@@ -220,12 +221,12 @@ public class ForLoopStructure : ISControl
         (RangeStart, _startExpr) = ParseRangeValue();
 
         // Parse direction (to or downto)
-        if (_streamer.Current?.Value.ToLower() == "to")
+        if (_streamer.Current?.Value.ToLowerInvariant() == "to")
         {
             IsAscending = true;
             _streamer.MoveNext();
         }
-        else if (_streamer.Current?.Value.ToLower() == "downto")
+        else if (_streamer.Current?.Value.ToLowerInvariant() == "downto")
         {
             IsAscending = false;
             _streamer.MoveNext();
@@ -239,7 +240,7 @@ public class ForLoopStructure : ISControl
         // Create loop variable for inner scope. Stash it on the structure
         // so the executor sets the same instance instead of forking
         // a parallel copy that body Operations don't see. Bench bug #14.
-        Variable loopVar = new(LoopVariableName, RangeStart.ToString(), Constants.DATATYPES.INTEGER);
+        Variable loopVar = new(LoopVariableName, RangeStart.ToString(CultureInfo.InvariantCulture), Constants.DATATYPES.INTEGER);
         _loopVar = loopVar;
         var loopVariables = _variables.With([.. _variables, loopVar]);
 
@@ -317,7 +318,7 @@ public class ForLoopStructure : ISControl
     /// <summary>Consumes the <c>loop</c> that ends the iteration scheme (required).</summary>
     private void ExpectLoopKeyword()
     {
-        if (_streamer.Current?.Value.ToLower() == "loop") { _streamer.MoveNext(); return; }
+        if (_streamer.Current?.Value.ToLowerInvariant() == "loop") { _streamer.MoveNext(); return; }
         if (_streamer.Current is null || EndClause.Is(_streamer.Current, "to") || EndClause.Is(_streamer.Current, "downto") || EndClause.Is(_streamer.Current, "generate"))
             throw new ParserException("'loop' expected after the for range", _streamer.Current ?? _streamer.Previous);
         StatementHeader.ReportMissing(_streamer, "loop", "'for' range", _variables.Diagnostics);

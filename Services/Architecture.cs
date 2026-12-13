@@ -279,7 +279,7 @@ public class Architecture
         const int MAX_ITERATIONS = 100000;
         int iterations = 0;
 
-        while (_streamer.Current != null && _streamer.Current.Value.ToLower() != "end")
+        while (_streamer.Current != null && _streamer.Current.Value.ToLowerInvariant() != "end")
         {
             // Check for cancellation at each iteration
             cancellationToken.ThrowIfCancellationRequested();
@@ -337,7 +337,7 @@ public class Architecture
                     // Now check what follows the label
                     if (_streamer.Current?.Type == KEYWORDS)
                     {
-                        string keyword = _streamer.Current.Value.ToLower();
+                        string keyword = _streamer.Current.Value.ToLowerInvariant();
                         switch (keyword)
                         {
                             case "process":
@@ -462,7 +462,7 @@ public class Architecture
             {
                 // FOR COMPLEX BEHAVIOURS
                 if (ConcurrentStatements.SkipPostponedOfAssignment(_streamer)) { SyntetizeOneStatement(cancellationToken); return; }
-                switch (_streamer.Current.Value.ToLower())
+                switch (_streamer.Current.Value.ToLowerInvariant())
                 {
                     case "process":
                     case "postponed":
@@ -533,7 +533,7 @@ public class Architecture
             // VariableSyntetizer stops at its default "begin" breaker. Hoist the
             // parsed signals into the architecture's signal set and the live scope
             // so the block body — and any nested constructs — resolve them.
-            if (_streamer.Current != null && _streamer.Current.Value.ToLower() != "begin")
+            if (_streamer.Current != null && _streamer.Current.Value.ToLowerInvariant() != "begin")
             {
                 VariableSyntetizer blockSignals = new(_streamer, scope, IsSignal: true, TypeRegistry: CustomTypes);
                 blockSignals.Syntetize(cancellationToken);
@@ -557,7 +557,7 @@ public class Architecture
             // the only bare 'end' left at this level is this block's 'end block'.
             int iterations = 0;
             const int MAX_ITERATIONS = 100000;
-            while (_streamer.Current != null && _streamer.Current.Value.ToLower() != "end")
+            while (_streamer.Current != null && _streamer.Current.Value.ToLowerInvariant() != "end")
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (++iterations > MAX_ITERATIONS)
@@ -642,10 +642,10 @@ public class Architecture
         int depth = 1;
         while (_streamer.Current != null && depth > 0)
         {
-            string val = _streamer.Current.Value.ToLower();
+            string val = _streamer.Current.Value.ToLowerInvariant();
             // A nested `<id> : block ...` opens another block. Detect the `block`
             // keyword itself (its own `end block` will balance it below).
-            if (val == "block" && _streamer.Previous?.Value?.ToLower() != "end")
+            if (val == "block" && _streamer.Previous?.Value?.ToLowerInvariant() != "end")
             {
                 depth++;
                 _streamer.MoveNext();
@@ -654,7 +654,7 @@ public class Architecture
             if (val == "end")
             {
                 _streamer.MoveNext();
-                if (_streamer.Current?.Value.ToLower() == "block")
+                if (_streamer.Current?.Value.ToLowerInvariant() == "block")
                 {
                     _streamer.MoveNext(); // 'block'
                     if (_streamer.Current?.Type == IDENTIFIERS)
@@ -692,11 +692,11 @@ public class Architecture
         int depth = 1;
         while (_streamer.Current != null && depth > 0)
         {
-            string val = _streamer.Current.Value.ToLower();
+            string val = _streamer.Current.Value.ToLowerInvariant();
             // Nested labeled `<id> : if|for ... generate` increments depth.
             // We don't know the iterator-vs-condition tail length, so detect
             // the trailing `generate` keyword instead of the leading `:`.
-            if (val == "generate" && _streamer.Previous?.Value?.ToLower() != "end")
+            if (val == "generate" && _streamer.Previous?.Value?.ToLowerInvariant() != "end")
             {
                 depth++;
                 _streamer.MoveNext();
@@ -705,7 +705,7 @@ public class Architecture
             if (val == "end")
             {
                 _streamer.MoveNext();
-                if (_streamer.Current?.Value.ToLower() == "generate")
+                if (_streamer.Current?.Value.ToLowerInvariant() == "generate")
                 {
                     _streamer.MoveNext(); // 'generate'
                     if (_streamer.Current?.Type == IDENTIFIERS)
@@ -727,12 +727,12 @@ public class Architecture
     private void SkipGenerateOrLoop()
     {
         int depth = 1;
-        string startKeyword = _streamer.Current?.Value?.ToLower() ?? "";
+        string startKeyword = _streamer.Current?.Value?.ToLowerInvariant() ?? "";
         _streamer.MoveNext(); // consume the starting keyword
 
         while (_streamer.Current != null && depth > 0)
         {
-            string currentVal = _streamer.Current.Value.ToLower();
+            string currentVal = _streamer.Current.Value.ToLowerInvariant();
             if (currentVal == "for" || currentVal == "if" || currentVal == "process" || currentVal == "loop")
             {
                 depth++;
@@ -740,7 +740,7 @@ public class Architecture
             else if (currentVal == "end")
             {
                 _streamer.MoveNext(); // consume 'end'
-                string endWhat = _streamer.Current?.Value?.ToLower() ?? "";
+                string endWhat = _streamer.Current?.Value?.ToLowerInvariant() ?? "";
                 if (endWhat == "generate" || endWhat == "loop" || endWhat == "for" || endWhat == "if" || endWhat == "process")
                 {
                     depth--;

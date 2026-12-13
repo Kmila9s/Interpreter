@@ -463,10 +463,10 @@ class Program
         {
             // Check for cancellation periodically during parsing
             cancellationToken.ThrowIfCancellationRequested();
-            string comparer = item.Trim().ToLower();
+            string comparer = item.Trim().ToLowerInvariant();
 
             // v0.15.0: Parse package declarations and bodies to extract constants
-            if (comparer.StartsWith("package ") && !comparer.StartsWith("package body"))
+            if (comparer.StartsWith("package ", StringComparison.Ordinal) && !comparer.StartsWith("package body", StringComparison.Ordinal))
             {
                 inPackage = true;
                 isPackageBody = false;
@@ -478,7 +478,7 @@ class Program
                 packageLines.Add(item);
                 continue;
             }
-            if (comparer.StartsWith("package body"))
+            if (comparer.StartsWith("package body", StringComparison.Ordinal))
             {
                 inPackage = true;
                 isPackageBody = true;
@@ -494,7 +494,7 @@ class Program
             {
                 packageLines.Add(item);
                 // Check for end of package
-                if (comparer.StartsWith("end ") && comparer.EndsWith(";"))
+                if (comparer.StartsWith("end ", StringComparison.Ordinal) && comparer.EndsWith(";", StringComparison.Ordinal))
                 {
                     inPackage = false;
                     // v0.15.0: Parse package constants (simple integer constants only)
@@ -516,16 +516,16 @@ class Program
             if (configurations.Consume(comparer)) continue;
 
             // Skip library and use statements
-            if (comparer.StartsWith("library ") || comparer.StartsWith("use "))
+            if (comparer.StartsWith("library ", StringComparison.Ordinal) || comparer.StartsWith("use ", StringComparison.Ordinal))
             {
                 continue;
             }
 
-            if (comparer.StartsWith("entity"))
+            if (comparer.StartsWith("entity", StringComparison.Ordinal))
             {
                 it = 1;
             }
-            else if (comparer.StartsWith("architecture"))
+            else if (comparer.StartsWith("architecture", StringComparison.Ordinal))
             {
                 var archParts = item.Split(' ');
                 currentArchName = archParts[1];  // Architecture name (e.g., "behavioral")
@@ -535,7 +535,7 @@ class Program
 
             if (it == 1)
             {
-                if (comparer.StartsWith("end ") && comparer.EndsWith(";"))
+                if (comparer.StartsWith("end ", StringComparison.Ordinal) && comparer.EndsWith(";", StringComparison.Ordinal))
                 {
                     rawEntity.Add(item.Trim());
                     Entity entity = new(design);
@@ -574,12 +574,12 @@ class Program
                 {
                     funcProcDepth++;
                 }
-                else if (comparer.StartsWith("end ") && comparer.EndsWith(";"))
+                else if (comparer.StartsWith("end ", StringComparison.Ordinal) && comparer.EndsWith(";", StringComparison.Ordinal))
                 {
                     var parts = comparer.Split(' ');
                     if (parts.Length >= 2)
                     {
-                        var endName = parts[1].TrimEnd(';').ToLower();
+                        var endName = parts[1].TrimEnd(';').ToLowerInvariant();
                         var controlFlow = new[] { "if", "loop", "case", "for",
                                                   "while", "generate", "record" };
                         if (endName == "function" || endName == "procedure")
@@ -609,12 +609,12 @@ class Program
                 // Check for "end <arch_name>;" to end the architecture block
                 bool isEndOfArchitecture = false;
 
-                if (comparer.StartsWith("end ") && comparer.EndsWith(";"))
+                if (comparer.StartsWith("end ", StringComparison.Ordinal) && comparer.EndsWith(";", StringComparison.Ordinal))
                 {
                     var parts = comparer.Split(' ');
                     if (parts.Length >= 2)
                     {
-                        var endName = parts[1].TrimEnd(';').ToLower();
+                        var endName = parts[1].TrimEnd(';').ToLowerInvariant();
                         // Skip control structures and inner-decl ends.
                         var skipNames = new[] { "if", "process", "case", "loop",
                                                 "for", "while", "generate",
@@ -629,8 +629,8 @@ class Program
                             // Also accept the bare `end;` form (parts.Length==2,
                             // endName == ""). And accept the explicit
                             // `end architecture;` keyword form.
-                            if (endName == currentArchName.ToLower() ||
-                                endName == currentEntityName.ToLower() ||
+                            if (endName == currentArchName.ToLowerInvariant() ||
+                                endName == currentEntityName.ToLowerInvariant() ||
                                 endName == "architecture" ||
                                 string.IsNullOrEmpty(endName))
                             {
@@ -681,10 +681,10 @@ class Program
         foreach (var line in lines)
         {
             string trimmed = line.Trim();
-            string lower = trimmed.ToLower();
+            string lower = trimmed.ToLowerInvariant();
 
             // Skip non-constant lines
-            if (!lower.StartsWith("constant "))
+            if (!lower.StartsWith("constant ", StringComparison.Ordinal))
                 continue;
 
             try
@@ -703,7 +703,7 @@ class Program
                 string constName = rest.Substring(0, colonIdx).Trim();
 
                 // Find the := for initialization
-                int assignIdx = rest.IndexOf(":=");
+                int assignIdx = rest.IndexOf(":=", StringComparison.Ordinal);
                 if (assignIdx < 0)
                 {
                     // Declaration without initialization (common in package declaration)
@@ -728,23 +728,23 @@ class Program
                 {
                     value = intVal;
                 }
-                else if (valueStr.StartsWith("\"") && valueStr.EndsWith("\""))
+                else if (valueStr.StartsWith("\"", StringComparison.Ordinal) && valueStr.EndsWith("\"", StringComparison.Ordinal))
                 {
                     value = valueStr.Trim('"');
                 }
-                else if (valueStr.StartsWith("'") && valueStr.EndsWith("'"))
+                else if (valueStr.StartsWith("'", StringComparison.Ordinal) && valueStr.EndsWith("'", StringComparison.Ordinal))
                 {
                     value = valueStr.Trim('\'');
                 }
-                else if (valueStr.ToLower() == "true")
+                else if (valueStr.ToLowerInvariant() == "true")
                 {
                     value = true;
                 }
-                else if (valueStr.ToLower() == "false")
+                else if (valueStr.ToLowerInvariant() == "false")
                 {
                     value = false;
                 }
-                else if (valueStr.StartsWith("x\"") || valueStr.StartsWith("X\""))
+                else if (valueStr.StartsWith("x\"", StringComparison.Ordinal) || valueStr.StartsWith("X\"", StringComparison.Ordinal))
                 {
                     // Hex literal
                     string hex = valueStr.Substring(2, valueStr.Length - 3);
@@ -960,14 +960,14 @@ class Program
     {
         if (trimmed.EndsWith(";", StringComparison.Ordinal)) return true;
         string lower = trimmed.ToLowerInvariant();
-        if (lower.EndsWith(" is")       || lower == "is")       return true;
-        if (lower.EndsWith(" then")     || lower == "then")     return true;
-        if (lower.EndsWith(" else")     || lower == "else")     return true;
-        if (lower.EndsWith(" elsif"))                           return true;
-        if (lower.EndsWith(" loop")     || lower == "loop")     return true;
-        if (lower.EndsWith(" begin")    || lower == "begin")    return true;
-        if (lower.EndsWith(" generate"))                        return true;
-        if (lower.EndsWith(" record"))                          return true;
+        if (lower.EndsWith(" is", StringComparison.Ordinal)       || lower == "is")       return true;
+        if (lower.EndsWith(" then", StringComparison.Ordinal)     || lower == "then")     return true;
+        if (lower.EndsWith(" else", StringComparison.Ordinal)     || lower == "else")     return true;
+        if (lower.EndsWith(" elsif", StringComparison.Ordinal))                           return true;
+        if (lower.EndsWith(" loop", StringComparison.Ordinal)     || lower == "loop")     return true;
+        if (lower.EndsWith(" begin", StringComparison.Ordinal)    || lower == "begin")    return true;
+        if (lower.EndsWith(" generate", StringComparison.Ordinal))                        return true;
+        if (lower.EndsWith(" record", StringComparison.Ordinal))                          return true;
         return false;
     }
 }

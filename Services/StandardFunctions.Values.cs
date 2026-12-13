@@ -164,11 +164,11 @@ public static partial class StandardFunctions
             case "maximum":
                 return args.Length >= 2 ? MinMax(functionName, DoubleOf(ctx, args[0]), IsRealArg(args[0]), DoubleOf(ctx, args[1]), IsRealArg(args[1])) : 0;
             case "floor":
-                return args.Length >= 1 ? ((long)Math.Floor(DoubleOf(ctx, args[0]))).ToString(CultureInfo.CurrentCulture) : "0";
+                return args.Length >= 1 ? ((long)Math.Floor(DoubleOf(ctx, args[0]))).ToString(CultureInfo.InvariantCulture) : "0";
             case "ceil":
-                return args.Length >= 1 ? ((long)Math.Ceiling(DoubleOf(ctx, args[0]))).ToString(CultureInfo.CurrentCulture) : "0";
+                return args.Length >= 1 ? ((long)Math.Ceiling(DoubleOf(ctx, args[0]))).ToString(CultureInfo.InvariantCulture) : "0";
             case "round":
-                return args.Length >= 1 ? ((long)Math.Round(DoubleOf(ctx, args[0]))).ToString(CultureInfo.CurrentCulture) : "0";
+                return args.Length >= 1 ? ((long)Math.Round(DoubleOf(ctx, args[0]))).ToString(CultureInfo.InvariantCulture) : "0";
             case "integer":
             case "natural":
             case "positive":

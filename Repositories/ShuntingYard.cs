@@ -1,3 +1,4 @@
+using System.Globalization;
 using Interpreter.Services;
 using Parser.Models;
 
@@ -66,7 +67,7 @@ public class ShuntingYard {
                     while(
                         _operators.Count > 0 &&
                         _operators.Peek().OperatorName != "(" &&
-                        Convert.ToInt32(_operators.Peek().Precedence) <= Convert.ToInt32(operation.Precedence)
+                        Convert.ToInt32(_operators.Peek().Precedence, CultureInfo.InvariantCulture) <= Convert.ToInt32(operation.Precedence, CultureInfo.InvariantCulture)
                     )
                         Result.Add(_operators.Pop());
                     _operators.Push(operation);

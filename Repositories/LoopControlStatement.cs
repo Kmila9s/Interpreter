@@ -61,11 +61,11 @@ public abstract class LoopControlStatement : ISControl
         {
             string potentialLabel = _streamer.Current.Value;
             _streamer.MoveNext();
-            if (_streamer.Current?.Value.ToLower() == "when" || _streamer.Current?.Value == ";")
+            if (_streamer.Current?.Value.ToLowerInvariant() == "when" || _streamer.Current?.Value == ";")
                 Label = potentialLabel;
         }
 
-        if (_streamer.Current?.Value.ToLower() == "when")
+        if (_streamer.Current?.Value.ToLowerInvariant() == "when")
         {
             _streamer.MoveNext(); // consume 'when'
             var condition = new StringBuilder();

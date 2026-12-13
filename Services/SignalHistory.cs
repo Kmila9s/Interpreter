@@ -1,3 +1,4 @@
+using System.Globalization;
 using Interpreter.Ir;
 using Interpreter.Models;
 using Parser.Models;
@@ -376,15 +377,15 @@ public class SignalHistory
         {
             var sb = new System.Text.StringBuilder();
             sb.AppendLine("=== Signal History ===");
-            sb.AppendLine($"Signals: {_history.Count}, Total Samples: {TotalSamples}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"Signals: {_history.Count}, Total Samples: {TotalSamples}");
             sb.AppendLine();
 
             foreach (var kvp in _history.OrderBy(k => k.Key.Name))
             {
-                sb.AppendLine($"Signal: {kvp.Key.Name} ({kvp.Key.Type})");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"Signal: {kvp.Key.Name} ({kvp.Key.Type})");
                 foreach (var entry in kvp.Value)
                 {
-                    sb.AppendLine($"  t={entry.Time}: {entry.Value}");
+                    sb.AppendLine(CultureInfo.InvariantCulture, $"  t={entry.Time}: {entry.Value}");
                 }
                 sb.AppendLine();
             }
@@ -415,7 +416,7 @@ public class SignalHistory
             sb.Append("TimeFs,Delta");
             foreach (var signal in signals)
             {
-                sb.Append($",{signal.Name}");
+                sb.Append(CultureInfo.InvariantCulture, $",{signal.Name}");
             }
             sb.AppendLine();
 
@@ -460,13 +461,13 @@ public class SignalHistory
 
             // VCD Header
             sb.AppendLine("$date");
-            sb.AppendLine($"   {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"   {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
             sb.AppendLine("$end");
             sb.AppendLine("$version");
             sb.AppendLine("   VHDL Interpreter v0.17.0");
             sb.AppendLine("$end");
             sb.AppendLine("$timescale");
-            sb.AppendLine($"   {unit}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"   {unit}");
             sb.AppendLine("$end");
 
             // Variable definitions. Constants (`constant X : integer := ...;`)
@@ -478,7 +479,7 @@ public class SignalHistory
                 .Where(k => k.Kind != IrObjectKind.Constant && (only is null || only.Contains(k.Name)))
                 .OrderBy(k => k.Name)
                 .ToList();
-            sb.AppendLine($"$scope module {moduleName} $end");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"$scope module {moduleName} $end");
 
             // One column per dumped value: a signal, or each field of a record
             // signal (inside a `$scope` named after it).
@@ -515,7 +516,7 @@ public class SignalHistory
             {
                 var column = columns[c];
                 lastValues[c] = ValueOnce(column, allTimes[0]);
-                sb.AppendLine($"{column.Format(lastValues[c])}{column.Id}");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"{column.Format(lastValues[c])}{column.Id}");
             }
             sb.AppendLine("$end");
 
@@ -537,11 +538,11 @@ public class SignalHistory
                         if (!hasChanges)
                         {
                             ulong vcdTime = time.Fs / fsPerUnit;
-                            sb.AppendLine($"#{vcdTime}");
+                            sb.AppendLine(CultureInfo.InvariantCulture, $"#{vcdTime}");
                             hasChanges = true;
                         }
 
-                        changes.AppendLine($"{column.Format(currentValue)}{column.Id}");
+                        changes.AppendLine(CultureInfo.InvariantCulture, $"{column.Format(currentValue)}{column.Id}");
                         lastValues[c] = currentValue;
                     }
                 }
@@ -580,7 +581,7 @@ public class SignalHistory
         if (signal.Layout is { } layout)
         {
             var open = new List<string>();
-            sb.AppendLine($"$scope module {signal.Name} $end");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"$scope module {signal.Name} $end");
             foreach (var (path, offset, field) in layout.Leaves())
             {
                 var scopes = path.Split('.')[..^1];
@@ -590,7 +591,7 @@ public class SignalHistory
                 open.RemoveRange(keep, open.Count - keep);
                 for (int c = keep; c < scopes.Length; c++)
                 {
-                    sb.AppendLine($"$scope module {scopes[c]} $end");
+                    sb.AppendLine(CultureInfo.InvariantCulture, $"$scope module {scopes[c]} $end");
                     open.Add(scopes[c]);
                 }
                 var f = field;
@@ -631,7 +632,7 @@ public class SignalHistory
         string kind, int width, string name, (int Offset, int Width)? field, Func<object?, string> format)
     {
         string id = VcdFormat.Id(columns.Count);
-        sb.AppendLine($"$var {kind} {width} {id} {name} $end");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"$var {kind} {width} {id} {name} $end");
         columns.Add(new VcdColumn(signal, id, field, format));
     }
 

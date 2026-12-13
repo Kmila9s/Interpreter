@@ -196,7 +196,7 @@ public static partial class StandardFunctions
     /// <summary>True when Kmila implements <paramref name="name"/> itself (whatever the design or a verbatim package declares).</summary>
     public static bool IsNative(PackageRegistry packages, string name)
     {
-        return name.ToLower() switch
+        return name.ToLowerInvariant() switch
         {
             "rising_edge" => true,
             "falling_edge" => true,

@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Interpreter.Synthesis;
 
 /// <summary>
@@ -227,7 +229,7 @@ internal static class IEEEPrimitives
                 sourceLine: a.SourceLine,
                 attrs:   new Dictionary<string, string>
                 {
-                    ["Width"]  = v.Width.ToString(),
+                    ["Width"]  = v.Width.ToString(CultureInfo.InvariantCulture),
                     ["Signed"] = "false"  // unsigned by default; wrapper sets "true" for signed
                 });
             return new IEEEPrimitiveResult(outNet, 1);
@@ -276,7 +278,7 @@ internal static class IEEEPrimitives
             attrs:   new Dictionary<string, string>
             {
                 ["Signed"] = signed ? "true" : "false",
-                ["Width"]  = width.ToString()
+                ["Width"]  = width.ToString(CultureInfo.InvariantCulture)
             });
         return new IEEEPrimitiveResult(outNet, 1);
     }
@@ -304,8 +306,8 @@ internal static class IEEEPrimitives
                 sourceLine: a.SourceLine,
                 attrs:   new Dictionary<string, string>
                 {
-                    ["FromWidth"] = v.Width.ToString(),
-                    ["ToWidth"]   = newWidth.ToString()
+                    ["FromWidth"] = v.Width.ToString(CultureInfo.InvariantCulture),
+                    ["ToWidth"]   = newWidth.ToString(CultureInfo.InvariantCulture)
                 });
             return new IEEEPrimitiveResult(outNet, 1);
         }

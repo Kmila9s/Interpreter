@@ -132,7 +132,7 @@ public class EntityRegistry
         int entitiesFound = 0;
         while (stream.Current != null)
         {
-            if (stream.Current.Value.ToLower() == "entity")
+            if (stream.Current.Value.ToLowerInvariant() == "entity")
             {
                 stream.SetRollBack();
                 stream.MoveNext(); // skip 'entity' keyword
@@ -144,7 +144,7 @@ public class EntityRegistry
                     stream.MoveNext();
 
                     // Check if this is followed by 'is' (entity declaration) or '.' (component instantiation)
-                    if (stream.Current != null && stream.Current.Value.ToLower() == "is")
+                    if (stream.Current != null && stream.Current.Value.ToLowerInvariant() == "is")
                     {
                         // This is an entity declaration
                         stream.RollBack(); // go back to 'entity' keyword
@@ -186,13 +186,13 @@ public class EntityRegistry
         stream.MoveNext(); // skip entity name
 
         // Skip 'is' keyword
-        if (stream.Current?.Value.ToLower() == "is")
+        if (stream.Current?.Value.ToLowerInvariant() == "is")
             stream.MoveNext();
 
         // Parse generics and ports
         while (stream.Current != null)
         {
-            string currentVal = stream.Current.Value.ToLower();
+            string currentVal = stream.Current.Value.ToLowerInvariant();
 
             if (currentVal == "generic")
             {
@@ -248,7 +248,7 @@ public class EntityRegistry
         while (stream.Current != null && parenDepth > 0)
         {
             string val = stream.Current.Value;
-            string valLower = val.ToLower();
+            string valLower = val.ToLowerInvariant();
 
             if (val == "(")
             {
