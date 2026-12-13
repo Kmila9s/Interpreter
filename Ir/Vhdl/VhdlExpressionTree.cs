@@ -291,7 +291,8 @@ internal static class VhdlExpressionTree
                         break;
                     case ValuePath.FieldStep field:
                         var slot = shape?.Layout?.Field(field.Name);
-                        node = new IrField(node, field.Name, slot is null ? IrTypeKind.Unknown : VhdlTypes.KindOf(slot.Shape), slot?.Width ?? 0);
+                        node = new IrField(node, field.Name, slot is null ? IrTypeKind.Unknown : VhdlTypes.KindOf(slot.Shape), slot?.Width ?? 0)
+                            { Offset = slot?.Offset ?? -1 };
                         shape = slot?.Shape;
                         break;
                 }

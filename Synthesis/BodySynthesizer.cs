@@ -192,7 +192,12 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
 
     /// <summary>The net an object (or part) is named by: what its register drives, what a read of it before any write gives.</summary>
     public Net KeyNet(DriveKey key) =>
-        key.Part.Length == 0 ? Ctx.NetOf(key.Signal) : Ctx.UniqueNetFor($"{Ctx.NetOf(key.Signal).Name}{key.Part}", 1);
+        key.Part.Length == 0 ? Ctx.NetOf(key.Signal) : Ctx.UniqueNetFor($"{Ctx.NetOf(key.Signal).Name}{key.Part}", PartWidth(key));
+
+    // A field of a record object (`.target`) is as wide as the field (v3.2.8 L2; before, 1 bit: its register kept one bit
+    // of a vector field); any other part named here is a bit.
+    private static int PartWidth(DriveKey key) =>
+        key.Part.StartsWith('.') && key.Signal.Layout?.Field(key.Part[1..]) is { Width: > 0 } field ? field.Width : 1;
 
     /// <summary>The current value of <paramref name="key"/> (its own net when not written yet).</summary>
     public virtual Net Current(DriveKey key) => Running.TryGetValue(key, out var v) ? v : KeyNet(key);
