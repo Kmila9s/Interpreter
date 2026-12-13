@@ -11,7 +11,7 @@ namespace Interpreter.Services;
 /// text sees by region and <c>use</c> clause (<see cref="Visibility"/>, v3.2.7 C8).
 /// </summary>
 /// <remarks>
-/// A copy with other objects (<see cref="With(IEnumerable{Variable})"/>) keeps the rest: a nested region sees the same
+/// A copy with other objects (<see cref="With"/>) keeps the rest: a nested region sees the same
 /// load, types, file and visibility.
 /// </remarks>
 public sealed class AnalysisScope : HashSet<Variable>
@@ -53,17 +53,12 @@ public sealed class AnalysisScope : HashSet<Variable>
     /// <summary>The parser's side of this analysis: the load's, its notices placed in <see cref="File"/>.</summary>
     public Parser.Services.ParserContext Parser { get; }
 
-    /// <summary>The same analysis seeing <paramref name="objects"/> instead.</summary>
-    public AnalysisScope With(IEnumerable<Variable> objects) => new(Design, objects, LocalTypes, File, Visibility);
-
-    /// <summary>The same analysis seeing <paramref name="objects"/> and what <paramref name="visibility"/> makes visible (a subprogram's region).</summary>
-    public AnalysisScope With(IEnumerable<Variable> objects, Visibility? visibility) => new(Design, objects, LocalTypes, File, visibility);
-
     /// <summary>
-    /// The analysis of a subprogram body seeing <paramref name="objects"/>, with its own local types, file and visibility
-    /// when it has them (otherwise this analysis' ones).
+    /// The same analysis seeing <paramref name="objects"/> instead; with what <paramref name="visibility"/> makes visible
+    /// (a subprogram's region), and a subprogram body's own <paramref name="localTypes"/> and <paramref name="file"/>,
+    /// when given (otherwise this analysis' ones).
     /// </summary>
-    public AnalysisScope ForBody(IEnumerable<Variable> objects, TypeRegistry? localTypes, string? file, Visibility? visibility) =>
+    public AnalysisScope With(IEnumerable<Variable> objects, Visibility? visibility = null, TypeRegistry? localTypes = null, string? file = null) =>
         new(Design, objects, localTypes ?? LocalTypes, file ?? File, visibility ?? Visibility);
 
     /// <summary>

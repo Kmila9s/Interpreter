@@ -241,19 +241,27 @@ public sealed record SimpleStatement(Token First, string Target, string? Operato
     /// </summary>
     public IReadOnlyList<IReadOnlyList<Token>> CallArguments()
     {
-        var args = new List<IReadOnlyList<Token>>();
-        if (TargetTokens.Count < 3 || TargetTokens[1].Value != "(") return args;
+        if (TargetTokens.Count < 3 || TargetTokens[1].Value != "(") return [];
+        return SplitAtTopLevelCommas(TargetTokens.Skip(2).Take(TargetTokens.Count - 3));
+    }
+
+    /// <summary>
+    /// <paramref name="tokens"/> (the inside of a parenthesized list, as a call's arguments or a map's associations)
+    /// split at their top-level commas; one empty list when there are no tokens.
+    /// </summary>
+    internal static List<List<Token>> SplitAtTopLevelCommas(IEnumerable<Token> tokens)
+    {
+        var parts = new List<List<Token>>();
         var current = new List<Token>();
         int depth = 0;
-        for (int i = 2; i < TargetTokens.Count - 1; i++)
+        foreach (var t in tokens)
         {
-            var t = TargetTokens[i];
             if (t.Value == "(") depth++;
             else if (t.Value == ")") depth--;
-            else if (depth == 0 && t.Value == ",") { args.Add(current); current = []; continue; }
+            else if (depth == 0 && t.Value == ",") { parts.Add(current); current = []; continue; }
             current.Add(t);
         }
-        args.Add(current);
-        return args;
+        parts.Add(current);
+        return parts;
     }
 }

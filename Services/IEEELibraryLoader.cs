@@ -5,30 +5,20 @@ using LibraryCompiler.Services;
 namespace Interpreter.Services;
 
 /// <summary>
-/// Backwards-compatible facade that delegates to the new
-/// <see cref="LibraryCompiler.Services.LibraryCompiler"/> module while
-/// keeping the <c>IEEELibraryLoader.Instance.EnsureLoaded(design)</c>
-/// call shape for its callers (Interpreter test runner, Debugger Parser,
-/// in-process probes). The instance is the one process-wide object the
-/// engine keeps (v3.2.7 C3): an immutable library, compiled once and then
-/// only read; each load is seeded from it explicitly.
+/// The IEEE symbol cache each load is seeded from (v3.2.7 C3): the subprograms the
+/// <see cref="LibraryCompiler.Services.LibraryCompiler"/> discovers, compiled once per process into an immutable
+/// list and then only read; <see cref="EnsureLoaded"/> seeds a load's <see cref="FunctionRegistry"/> from it
+/// explicitly. Its only production caller is the Interpreter's standalone runner (<c>Interpreter/Program.cs</c>).
 /// </summary>
 /// <remarks>
 /// <para>
-/// History: v1 of #20 shipped this class as the only IEEE entry point —
-/// it walked candidate paths, regex-scanned the .vhd stubs, and seeded
-/// <see cref="FunctionRegistry"/>. v2 (#22) lifted that work into the
-/// <c>LibraryCompiler</c> sibling module behind a host-driven option
-/// surface. To avoid breaking every existing call site, this class
-/// remains as a thin process-singleton that synthesises a default
-/// <c>LibraryCompilerOptions</c> appropriate for the standalone
-/// Interpreter / Debugger test runners and forwards the work.
+/// It synthesises the default <c>LibraryCompilerOptions</c> for the no-host case. Hosts that want full control
+/// (custom blob store, plugin sources, non-default policy) construct
+/// <see cref="LibraryCompiler.Services.LibraryCompiler"/> directly via DI.
 /// </para>
 /// <para>
-/// Hosts that want full control (custom blob store, plugin sources,
-/// non-default policy) should construct <see cref="LibraryCompiler.Services.LibraryCompiler"/>
-/// directly via DI; this class is for the no-host case (CLI runners,
-/// unit tests).
+/// History: v1 of #20 shipped this class as the only IEEE entry point (it walked candidate paths and
+/// regex-scanned the .vhd stubs); v2 (#22) lifted that work into the <c>LibraryCompiler</c> sibling module.
 /// </para>
 /// </remarks>
 public sealed class IEEELibraryLoader

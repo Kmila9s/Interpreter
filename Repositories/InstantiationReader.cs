@@ -22,16 +22,16 @@ internal static class InstantiationReader
         var instance = new ComponentInstance { InstanceName = label, SourceLine = stream.Current?.SourceLine ?? 0 };
 
         // `component c` names the component as a bare `c` does (G24).
-        if (Is(stream, "component")) stream.MoveNext();
+        if (EndClause.Is(stream.Current, "component")) stream.MoveNext();
 
         // `configuration [lib.]cfg`: the configuration names the unit instantiated (G20).
-        if (Is(stream, "configuration"))
+        if (EndClause.Is(stream.Current, "configuration"))
         {
             stream.MoveNext();
             instance.EntityName = (stream.Current?.Value ?? string.Empty).Split('.')[^1];
             stream.MoveNext();
         }
-        else if (Is(stream, "entity"))
+        else if (EndClause.Is(stream.Current, "entity"))
         {
             // `entity [lib.]e[(arch)]`
             stream.MoveNext();
@@ -61,21 +61,19 @@ internal static class InstantiationReader
             stream.MoveNext();
         }
 
-        if (Is(stream, "generic"))
+        if (EndClause.Is(stream.Current, "generic"))
         {
             stream.MoveNext();
-            if (Is(stream, "map")) { stream.MoveNext(); ReadAssociationList(stream, instance.GenericAssociations, parameters); }
+            if (EndClause.Is(stream.Current, "map")) { stream.MoveNext(); ReadAssociationList(stream, instance.GenericAssociations, parameters); }
         }
-        if (Is(stream, "port"))
+        if (EndClause.Is(stream.Current, "port"))
         {
             stream.MoveNext();
-            if (Is(stream, "map")) { stream.MoveNext(); ReadAssociationList(stream, instance.PortAssociations, parameters); }
+            if (EndClause.Is(stream.Current, "map")) { stream.MoveNext(); ReadAssociationList(stream, instance.PortAssociations, parameters); }
         }
         if (stream.Current?.Value == ";") stream.MoveNext();
         return instance;
     }
-
-    private static bool Is(TokenStream stream, string word) => string.Equals(stream.Current?.Value, word, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The parenthesized association list at the stream's position (nested parentheses included), as
@@ -90,26 +88,11 @@ internal static class InstantiationReader
         for (int depth = 1; stream.Current != null && depth > 0; stream.MoveNext())
             depth += stream.Current.Value switch { "(" => 1, ")" => -1, _ => 0 };
         var tokens = stream.Slice(open + 1, stream.Position - 1);
-        foreach (var association in Associations(tokens))
+        foreach (var association in SimpleStatement.SplitAtTopLevelCommas(tokens))
         {
             string text = string.Join(" ", association.Select((t, i) => Actual(t, i, association, parameters)));
             if (text.Trim().Length > 0) into.Add(text.Trim());
         }
-    }
-
-    // The associations of a list: its tokens split at the top-level commas.
-    private static IEnumerable<List<Token>> Associations(IReadOnlyList<Token> tokens)
-    {
-        var current = new List<Token>();
-        int depth = 0;
-        foreach (var t in tokens)
-        {
-            if (t.Value == "(") depth++;
-            else if (t.Value == ")") depth--;
-            else if (t.Value == "," && depth == 0) { yield return current; current = []; continue; }
-            current.Add(t);
-        }
-        yield return current;
     }
 
     // A token of an association as written, or a generate parameter's value on the actual's side (after `=>`).

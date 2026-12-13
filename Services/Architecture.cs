@@ -23,7 +23,6 @@ namespace Interpreter.Services;
 /// <list type="bullet">
 /// <item>Added support for labeled component instantiation (label : ComponentName port map (...))</item>
 /// <item>Enhanced labeled statement detection for process, for-generate, if-generate</item>
-/// <item>Added SkipComponentInstantiation() for structural VHDL constructs</item>
 /// </list>
 /// </remarks>
 public class Architecture
@@ -55,6 +54,13 @@ public class Architecture
     /// elaborated capstone. Null when synth hasn't started yet.
     /// </summary>
     private AnalysisScope? _assignmentVariables;
+
+    /// <summary>The scope of the body's statements: <see cref="_assignmentVariables"/>, or one built now before it is set.</summary>
+    private AnalysisScope AssignmentScope => _assignmentVariables ?? ScopeOf(_signals);
+
+    /// <summary>The analysis of a text of the architecture that sees its ports, its generics and <paramref name="declarations"/>.</summary>
+    private AnalysisScope ScopeOf(IEnumerable<Variable> declarations) =>
+        new(Design, [.. _ports, .. _generics, .. declarations], visibility: Visibility);
 
     /// <summary>
     /// Gets the internal signals of the architecture (read-only access).
@@ -146,7 +152,7 @@ public class Architecture
         ConsumeHeaderIs();
         progress.ReportPhase(0.3f, "Found architecture", ProcessingPhase.ParsingArchitecture, $"{Name} of {EntityName}");
         progress.ReportPhase(0.4f, "Parsing signals and types", ProcessingPhase.ParsingSignals);
-        VariableSyntetizer syntetizer = new(_streamer, new AnalysisScope(Design, [.._ports, .._generics, .. EntityDeclarations], visibility: Visibility), IsSignal: true, TypeRegistry: CustomTypes);
+        VariableSyntetizer syntetizer = new(_streamer, ScopeOf(EntityDeclarations), IsSignal: true, TypeRegistry: CustomTypes);
         syntetizer.Syntetize(cancellationToken);
         _signals = syntetizer.Variables;
         _signals.UnionWith(EntityDeclarations);
@@ -214,7 +220,7 @@ public class Architecture
 
         // Pass TypeRegistry to VariableSyntetizer for custom type parsing
         progress.ReportPhase(0.4f, "Parsing signals and types", ProcessingPhase.ParsingSignals);
-        VariableSyntetizer syntetizer = new(_streamer, new AnalysisScope(Design, [.._ports, .._generics, .. EntityDeclarations], visibility: Visibility), IsSignal: true, TypeRegistry: CustomTypes);
+        VariableSyntetizer syntetizer = new(_streamer, ScopeOf(EntityDeclarations), IsSignal: true, TypeRegistry: CustomTypes);
         syntetizer.Syntetize(cancellationToken);
         _signals = syntetizer.Variables;
         _signals.UnionWith(EntityDeclarations);
@@ -261,7 +267,7 @@ public class Architecture
 
         // v0.13.0 Fix: Move comparators list outside the loop to prevent repeated allocation
         // Previously created a new List<Variable> on every iteration, causing memory pressure
-        var comparators = new AnalysisScope(Design, [.. _ports, .. _generics, .. _signals], visibility: Visibility);
+        var comparators = ScopeOf(_signals);
         // F-G-08 pass 5 (2026-07-22): stash the same set for reuse by
         // SyntetizeAssingations. Every concurrent assignment used to rebuild
         // this on-demand; on the elaborated capstone that was hundreds of
@@ -315,7 +321,7 @@ public class Architecture
     {
         // Scope for every sub-construct. Set by SyntetizeBehaviour before the loop;
         // block-local signals are added to this same backing set as blocks open.
-        var comparators = _assignmentVariables ?? new AnalysisScope(Design, [.. _ports, .. _generics, .. _signals], visibility: Visibility);
+        var comparators = AssignmentScope;
         {
             // Check for labeled statements (label : process/for/if/etc or component instantiation)
             if (_streamer.Current?.Type == IDENTIFIERS)
@@ -414,19 +420,7 @@ public class Architecture
                                 // (session 15, 2026-07-12). ParseComponentInstantiation
                                 // already handles the `entity` prefix (see else-if arm below
                                 // that this switch used to bypass).
-                                try
-                                {
-                                    var entityInstance = InstantiationReader.Read(_streamer, label);
-                                    if (entityInstance != null)
-                                    {
-                                        Instances.Add(entityInstance);
-                                    }
-                                }
-                                catch (Exception e) when (e is not OperationCanceledException)
-                                {
-                                    LeftOut("the instance", label, e);
-                                    _streamer.SkipPastSemicolon();
-                                }
+                                ReadInstance(label);
                                 return;
                             default:
                                 throw new ParserException(
@@ -453,19 +447,7 @@ public class Architecture
                         //   label : ComponentName [generic map (...)] port map (...)
                         // The direct-entity form (`label : entity <lib>.<name> ...`) is
                         // handled by `case "entity":` in the KEYWORDS switch above.
-                        try
-                        {
-                            var instance = InstantiationReader.Read(_streamer, label);
-                            if (instance != null)
-                            {
-                                Instances.Add(instance);
-                            }
-                        }
-                        catch (Exception e) when (e is not OperationCanceledException)
-                        {
-                            LeftOut("the instance", label, e);
-                            _streamer.SkipPastSemicolon();
-                        }
+                        ReadInstance(label);
                         return;
                     }
                 }
@@ -537,7 +519,7 @@ public class Architecture
         bool pushed = false;
         try
         {
-            var scope = _assignmentVariables ?? new AnalysisScope(Design, [.. _ports, .. _generics, .. _signals], visibility: Visibility);
+            var scope = AssignmentScope;
 
             _streamer.Expect(KEYWORDS); // consume 'block'
 
@@ -694,8 +676,7 @@ public class Architecture
     /// </summary>
     private string GuardedDisconnectValue(string targetName)
     {
-        var target = (_assignmentVariables ?? (IEnumerable<Variable>)[.. _ports, .. _generics, .. _signals])
-            .FirstOrDefault(v => v.Name.Equals(targetName, StringComparison.OrdinalIgnoreCase));
+        var target = AssignmentScope.Find(targetName);
         bool isVector = target is not null &&
                         (target.Type == Constants.DATATYPES.STD_LOGIC_VECTOR || target.Size > 1);
         return isVector ? "( others => 'Z' )" : "'Z'";
@@ -777,41 +758,16 @@ public class Architecture
     }
 
     /// <summary>
-    /// Skips a component instantiation statement.
-    /// Handles the pattern: label : ComponentName [generic map (...)] port map (...) ;
-    /// Added in v0.13.0 to support component instantiation syntax.
+    /// The instance <paramref name="label"/> at the stream's position (<see cref="InstantiationReader"/>) into
+    /// <see cref="Instances"/>; one that cannot be read is left out, said so, and the stream goes past its <c>;</c>.
     /// </summary>
-    /// <remarks>
-    /// Component instantiation connects an entity/component to signals in the architecture.
-    /// For simulation purposes, we skip these declarations as the interpreter focuses on
-    /// behavioral execution rather than structural hierarchy.
-    /// </remarks>
-    private void SkipComponentInstantiation()
+    private void ReadInstance(string label)
     {
-        // Current is at the ComponentName (IDENTIFIER)
-        _streamer.MoveNext(); // consume component name
-
-        // Skip until we find the semicolon that ends the instantiation
-        // The pattern is: [generic map (...)] port map (...) ;
-        // Track parenthesis depth to handle nested expressions in port maps
-        int parenDepth = 0;
-        while (_streamer.Current != null)
+        try { Instances.Add(InstantiationReader.Read(_streamer, label)); }
+        catch (Exception e) when (e is not OperationCanceledException)
         {
-            string currentVal = _streamer.Current.Value;
-            if (currentVal == "(")
-            {
-                parenDepth++;
-            }
-            else if (currentVal == ")")
-            {
-                parenDepth--;
-            }
-            else if (currentVal == ";" && parenDepth == 0)
-            {
-                _streamer.MoveNext(); // consume ';'
-                break;
-            }
-            _streamer.MoveNext();
+            LeftOut("the instance", label, e);
+            _streamer.SkipPastSemicolon();
         }
     }
 
@@ -851,7 +807,7 @@ public class Architecture
         }
 
         // F-G-08 pass 5: reuse the HashSet stashed by SyntetizeBehaviour.
-        var variables = _assignmentVariables ?? new AnalysisScope(Design, [.. _ports, .. _signals, .. _generics], visibility: Visibility);
+        var variables = AssignmentScope;
         Tasks.Add(ConcurrentStatements.AssignmentTask($"{st.Target} {st.Operator} {rhs}".Trim(), variables, st.First.SourceLine));
     }
 

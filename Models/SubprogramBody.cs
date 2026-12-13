@@ -119,7 +119,7 @@ public sealed class SubprogramBody
 
         // Its notices cite its own file; `t(x)` sees its own subtypes.
         // What it sees is its own region's (v3.2.7 C8): its package, its nested subprograms; not its caller's `use` clauses.
-        var scope = outer.ForBody([.. formals, .. locals], definition.LocalTypes, definition.SourceFile, definition.Visibility);
+        var scope = outer.With([.. formals, .. locals], definition.Visibility, definition.LocalTypes, definition.SourceFile);
         // The formals and locals hide outer objects of the same name; a package's subprogram sees no caller's objects.
         if (!definition.IsPackageMember) scope.UnionWith(outer);
         try
