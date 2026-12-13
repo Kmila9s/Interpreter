@@ -48,13 +48,15 @@ internal static class SynthWidth
     /// <remarks>
     /// A word of an array of arrays named by constants (<c>(2)(5)</c>, <paramref name="partWidth"/> bits wide) also gets
     /// <c>Bits</c>, its flat bit range in the whole value (the outer index's group of words, then the inner word), so that
-    /// the LUT mapping sees the constant written there (a reset loop that clears a register file, v3.2.7 L6).
+    /// the LUT mapping sees the constant written there (a reset loop that clears a register file, v3.2.7 L6). A caller
+    /// that knows the part's flat bits (a field of a constant word, v3.2.8 L2) gives them in <paramref name="bits"/>.
     /// </remarks>
-    public static Dictionary<string, string> PartAttributes(string op, string selectors, IrSignal s, int partWidth = 0)
+    public static Dictionary<string, string> PartAttributes(string op, string selectors, IrSignal s, int partWidth = 0,
+        (long High, long Low)? bits = null)
     {
         var attrs = new Dictionary<string, string> { ["Op"] = op, ["Range"] = selectors };
         if (ElementOf(s, selectors) is int width) attrs["Element"] = width.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        else if (NestedBits(selectors, s, partWidth) is var (high, low))
+        else if ((bits ?? NestedBits(selectors, s, partWidth)) is var (high, low))
             attrs["Bits"] = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{high}:{low}");
         return attrs;
     }

@@ -627,8 +627,7 @@ internal sealed class LutMapper
     private List<Bit> SelectorLeaves(int net, int entries)
     {
         var leaves = new HashSet<Bit>();
-        int used = entries <= 1 ? 0 : (int)Math.Ceiling(Math.Log2(entries));
-        foreach (var b in AllBits(net).Take(used))
+        foreach (var b in AllBits(net).Take(SelectorWidth(entries)))
         {
             var lit = Literal(b);
             if (lit.IsConstant) continue;
@@ -1048,8 +1047,15 @@ internal sealed class LutMapper
         if (data.All(d => d == data[0])) return data[0];
         var select = SelectorLeaves(N(sel.NetId), words);
         var bits = data.Where(d => !d.IsConstant).Select(d => d.Bit).Distinct().ToList();
-        return bits.Count == 0 ? NodeOf(select, NodeKind.Rom, select.Count) : NodeOf(select.Concat(bits), NodeKind.Mux, bits.Count);
+        // The same bit of the same memory at the same index (its literals, so the same function of them) is one multiplexer,
+        // however many processes read it (yosys's opt_merge; v3.2.8 L2: a table read by a clocked and a combinational process).
+        string shape = $"read {sn}/{element}/{i} @" + string.Join(",", AllBits(N(sel.NetId)).Take(SelectorWidth(words)).Select(Literal)
+            .Select(l => l.IsConstant ? l.Bit == One ? "1" : "0" : $"{(l.Inverted ? "~" : "")}{l.Bit.Net}.{l.Bit.Index}"));
+        return bits.Count == 0 ? NodeOf(select, NodeKind.Rom, select.Count, shape) : NodeOf(select.Concat(bits), NodeKind.Mux, bits.Count, shape);
     }
+
+    // The index bits a memory of `words` words reads: ⌈log2 words⌉.
+    private static int SelectorWidth(int words) => words <= 1 ? 0 : (int)Math.Ceiling(Math.Log2(words));
 
     /// <summary>
     /// The words of <paramref name="words"/> an index can reach: those whose bits agree with the index bits constants
@@ -1058,7 +1064,7 @@ internal sealed class LutMapper
     /// </summary>
     private IEnumerable<int> Reachable(int sel, int words)
     {
-        int used = words <= 1 ? 0 : (int)Math.Ceiling(Math.Log2(words));
+        int used = SelectorWidth(words);
         int mask = 0, value = 0;
         for (int k = 0; k < Math.Min(used, W(sel)); k++)
             if (Literal(new Bit(sel, k)) is { IsConstant: true } c && c.Bit != Unknown)
@@ -1391,15 +1397,29 @@ internal sealed class LutMapper
                 && int.TryParse(write.Attrs?.GetValueOrDefault("Element"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int element)
                 && element > 0 && WidthOf(write, "Din") > 0 && WidthOf(write, "Sel") is > 0 and <= 30:
             {
-                int word = b.Index / element, bits = WidthOf(write, "Sel");
+                int word = b.Index / element, within = b.Index % element, bits = WidthOf(write, "Sel");
+                // A field write (`t(i).tag <= …`) loads only the field's bits; the word's other bits keep theirs (v3.2.8 L2).
+                if (FieldBits(write) is var (high, low))
+                {
+                    if (within < low || within > high) return (new Lit(Zero, false), In(write, "MemIn", b.Index), In(write, "MemIn", b.Index));
+                    within -= low;
+                }
                 var decoder = word >= 1 << bits ? new Lit(Zero, false)
                     : Fold(Enumerable.Range(0, bits).Select(k => Literal(In(write, "Sel", k)) is var l && (word >> k & 1) != 0 ? l : l.Not()),
                         absorbing: Zero, invert: false);
-                return (decoder, In(write, "Din", Math.Min(b.Index % element, WidthOf(write, "Din") - 1)), In(write, "MemIn", b.Index));
+                return (decoder, In(write, "Din", Math.Min(within, WidthOf(write, "Din") - 1)), In(write, "MemIn", b.Index));
             }
             default:
                 return null;
         }
+    }
+
+    // The `FieldBits` (high:low) of a memory write of one field of its word.
+    private static (int High, int Low)? FieldBits(Cell write)
+    {
+        var parts = write.Attrs?.GetValueOrDefault("FieldBits")?.Split(':');
+        return parts is [var h, var l] && int.TryParse(h, NumberStyles.Integer, CultureInfo.InvariantCulture, out int high)
+            && int.TryParse(l, NumberStyles.Integer, CultureInfo.InvariantCulture, out int low) ? (high, low) : null;
     }
 
     private readonly Dictionary<(Bit, Bit), bool> _keeps = [];
