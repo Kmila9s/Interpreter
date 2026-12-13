@@ -35,16 +35,16 @@ public sealed class Activation
     internal static Variable? CellOf(Activation? innermost, Variable slot) => Of(innermost, slot)?._cells[slot.SlotIndex];
 
     /// <summary>
-    /// Where a slot's value lives now: the store cell of the innermost activation of its body that owns it, or — for a
-    /// signal formal or a slot passed on to an outer call — the object it stands for (<paramref name="next"/>), to follow.
+    /// One step along a slot's chain: the cell the innermost activation of its body gives <paramref name="slot"/> (null when
+    /// the slot is not running), and in <paramref name="own"/> the store cell that activation owns for it — null when the cell
+    /// stands for an object outside the call (a signal formal's actual, a slot passed on to an outer call), to follow.
     /// </summary>
-    internal static Ir.StoreCell? ValueOf(Activation? innermost, Variable slot, out Variable? next)
+    internal static Variable? Step(Activation? innermost, Variable slot, out Ir.StoreCell? own)
     {
-        next = null;
+        own = null;
         if (Of(innermost, slot) is not { } a) return null;
-        var own = a._values[slot.SlotIndex];
-        if (own is null) next = a._cells[slot.SlotIndex];
-        return own;
+        own = a._values[slot.SlotIndex];
+        return a._cells[slot.SlotIndex];
     }
 
     /// <summary>

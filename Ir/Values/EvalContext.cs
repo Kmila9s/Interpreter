@@ -92,26 +92,36 @@ public sealed class EvalContext
     /// its body that owns it (v3.2.7 C4d; a signal formal is followed to its actual); for an object of the design, its
     /// cell in this run's store. Null when the value is the object's own: a constant, an evaluation outside a run.
     /// </summary>
-    internal StoreCell? StoreCellOf(Parser.Models.Variable v)
+    internal StoreCell? StoreCellOf(Parser.Models.Variable v) => Locate(v).Cell;
+
+    /// <summary>
+    /// <see cref="StoreCellOf"/> and <see cref="ObjectOf"/> of <paramref name="v"/> in one walk of the calls running now
+    /// (v3.2.8 S4): the cell is the first one a call owns along the chain, the object the end of the chain.
+    /// </summary>
+    internal (StoreCell? Cell, Parser.Models.Variable Object) Locate(Parser.Models.Variable v)
     {
-        while (v.SlotOwner is Models.SubprogramBody)
+        StoreCell? cell = null;
+        while (v.SlotOwner is Models.SubprogramBody && Models.Activation.Step(Activation, v, out var own) is { } next)
         {
-            if (Models.Activation.ValueOf(Activation, v, out var next) is { } own) return own;
-            if (next is null) break;   // the slot is not running: its declared value
+            cell ??= own;
             v = next;
         }
-        return v.SlotOwner is DesignCells cells ? Store?.CellOf(cells, v.SlotIndex) : null;
+        // A slot that is not running reads its declared value; an object of the design, its cell in this run's store.
+        return (cell ?? (v.SlotOwner is DesignCells cells ? Store?.CellOf(cells, v.SlotIndex) : null), v);
     }
 
     /// <summary>The value of <paramref name="v"/> in this run now.</summary>
-    public object Read(Parser.Models.Variable v) => StoreCellOf(v) is { } cell ? cell.Value : ObjectOf(v).Value;
+    public object Read(Parser.Models.Variable v)
+    {
+        var (cell, o) = Locate(v);
+        return cell is not null ? cell.Value : o.Value;
+    }
 
     /// <summary>The packed value of <paramref name="v"/> in this run now (its store cell's, or the object's value read with its type).</summary>
     internal IrValue ReadPacked(Parser.Models.Variable v)
     {
-        if (StoreCellOf(v) is { } cell) return cell.Packed;
-        var o = ObjectOf(v);
-        return IrValues.Of(o.Value, o);
+        var (cell, o) = Locate(v);
+        return cell is not null ? cell.Packed : IrValues.Of(o.Value, o);
     }
 
     /// <summary>
@@ -120,8 +130,8 @@ public sealed class EvalContext
     /// </summary>
     public void Write(Parser.Models.Variable v, object value)
     {
-        var o = ObjectOf(v);
-        if (StoreCellOf(v) is { } cell) cell.Value = o.Transform(value);
+        var (cell, o) = Locate(v);
+        if (cell is not null) cell.Value = o.Transform(value);
         else o.Value = value;
     }
 

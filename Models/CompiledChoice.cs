@@ -14,10 +14,10 @@ public abstract class CompiledChoice
 {
     /// <summary>True when the selector's current value <paramref name="selector"/> is this choice in the run of <paramref name="ctx"/>.</summary>
     /// <param name="ctx">The run's evaluation (a choice naming an object reads it there).</param>
-    /// <param name="selector">The selector's value, without quotes.</param>
+    /// <param name="selector">The selector's value, prepared once per selection.</param>
     /// <param name="matching">VHDL-2008 matching case (<c>case?</c>): <c>-</c> is a don't-care.</param>
     /// <param name="numeric">Compare as integers when both sides are numbers (expression selector).</param>
-    internal abstract bool Matches(Ir.Values.EvalContext ctx, string selector, bool matching, bool numeric);
+    internal abstract bool Matches(Ir.Values.EvalContext ctx, in CaseChoice.Prepared selector, bool matching, bool numeric);
 
     /// <summary>True when whether it matches depends only on the selector's value (not on an object that changes).</summary>
     internal virtual bool IsStatic => true;
@@ -57,12 +57,13 @@ public abstract class CompiledChoice
     internal static int Select<T>(Ir.Values.EvalContext ctx, IReadOnlyList<T> alternatives, Func<T, bool> isOthers, Func<T, IReadOnlyList<CompiledChoice>> choices,
         string selector, bool matching, bool numeric)
     {
+        var value = CaseChoice.Prepared.Of(selector);
         int others = -1;
         for (int i = 0; i < alternatives.Count; i++)
         {
             if (isOthers(alternatives[i])) { if (others < 0) others = i; continue; }
             foreach (var choice in choices(alternatives[i]))
-                if (choice.Matches(ctx, selector, matching, numeric)) return i;
+                if (choice.Matches(ctx, value, matching, numeric)) return i;
         }
         return others;
     }
@@ -89,8 +90,10 @@ public abstract class CompiledChoice
 
     private sealed class FixedChoice(string value) : CompiledChoice
     {
-        internal override bool Matches(Ir.Values.EvalContext ctx, string selector, bool matching, bool numeric) =>
-            CaseChoice.Matches(value, selector, matching, numeric);
+        private readonly CaseChoice.Prepared _prepared = CaseChoice.Prepared.Of(value);
+
+        internal override bool Matches(Ir.Values.EvalContext ctx, in CaseChoice.Prepared selector, bool matching, bool numeric) =>
+            CaseChoice.Matches(_prepared, selector, matching, numeric);
 
         internal override Ir.Expressions.IrChoice View(Ir.IrScope scope) => new Ir.Expressions.IrChoiceValue(value);
     }
@@ -99,16 +102,16 @@ public abstract class CompiledChoice
     {
         internal override bool IsStatic => false;
 
-        internal override bool Matches(Ir.Values.EvalContext ctx, string selector, bool matching, bool numeric) =>
-            CaseChoice.Matches(CaseChoice.Clean(ctx.Read(obj)?.ToString() ?? string.Empty), selector, matching, numeric);
+        internal override bool Matches(Ir.Values.EvalContext ctx, in CaseChoice.Prepared selector, bool matching, bool numeric) =>
+            CaseChoice.Matches(CaseChoice.Prepared.Of(ctx.Read(obj)?.ToString() ?? string.Empty), selector, matching, numeric);
 
         internal override Ir.Expressions.IrChoice View(Ir.IrScope scope) => new Ir.Expressions.IrChoiceObject(scope.Resolve(obj), obj.Name);
     }
 
     private sealed class RangeChoice(long low, long high) : CompiledChoice
     {
-        internal override bool Matches(Ir.Values.EvalContext ctx, string selector, bool matching, bool numeric) =>
-            HdlLiteral.TryParseInt(CaseChoice.Clean(selector), out long v) && v >= low && v <= high;
+        internal override bool Matches(Ir.Values.EvalContext ctx, in CaseChoice.Prepared selector, bool matching, bool numeric) =>
+            selector.Number is long v && v >= low && v <= high;
 
         internal override Ir.Expressions.IrChoice View(Ir.IrScope scope) => new Ir.Expressions.IrChoiceRange(low, high);
     }
