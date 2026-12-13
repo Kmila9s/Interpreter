@@ -25,6 +25,8 @@ internal static class VhdlTypes
         EnumLiterals = v.EnumLiterals,
         ValueRange = v.ScalarRange is { } values ? (values.Low, values.High) : null,
         ElementWidth = v.ElementSize,
+        ElementSigned = v.ElementShape is { } element && (TypeMarks.SignednessOf(element.TypeMark) == Signedness.Signed
+            || KindOf(element) == IrTypeKind.Integer && (element.ScalarRange is not { } range || range.Low < 0)),
         Length = v.ElementSize > 0 ? v.ArrayLength : 0,
         StaticValue = kind is IrObjectKind.Constant or IrObjectKind.Generic ? v.Value?.ToString() : null,
         // A value computed at each call (`:= val`, IrSubprogram.Starts) is not a constant: its placeholder is not text.

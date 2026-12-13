@@ -116,9 +116,13 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         var (signal, source) = SourceOf(node.Source);
         if (fixedIndex is long k && signal is not null)
         {
+            // An element whose type has no width of its own in the IR (an integer of an array of integers): the array's
+            // element width (v3.2.8 L2; before, one bit: COEFFICIENTS(i) of a FIR read as its lowest bit).
+            if (node.Width <= 0 && signal.ElementWidth > 1) width = signal.ElementWidth;
             var y = ctx.NewInternal(width, SourceLine);
             ctx.AddCell(CellKind.BUF, [new Pin("A", source.Id)], [new Pin("Y", y.Id)], SourceLine,
                 SynthWidth.PartAttributes("slice", $"{k}:{k}", signal));
+            if (signal.ElementSigned) ctx.MarkSigned(y);
             return y;
         }
         var sel = Of(node.Index);
@@ -147,6 +151,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             };
             if (memory.Length > 0) attrs["N"] = memory.Length.ToString(CultureInfo.InvariantCulture);
             ctx.AddCell(CellKind.RAM_READ, [new Pin("Src", source.Id), new Pin("Sel", sel.Id)], [new Pin("Y", ram.Id)], SourceLine, attrs);
+            if (memory.ElementSigned) ctx.MarkSigned(ram);
             return ram;
         }
         // A bit of a vector chosen while running: a selector cell over the source vector.

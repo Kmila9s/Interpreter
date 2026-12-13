@@ -230,8 +230,10 @@ internal static class IEEEPrimitives
                 attrs:   new Dictionary<string, string>
                 {
                     ["Width"]  = v.Width.ToString(CultureInfo.InvariantCulture),
-                    ["Signed"] = "false"  // unsigned by default; wrapper sets "true" for signed
+                    // to_integer(signed) extends the sign (v3.2.8 L2; before, always unsigned)
+                    ["Signed"] = a.Ctx.IsSigned(v) ? "true" : "false"
                 });
+            if (a.Ctx.IsSigned(v)) a.Ctx.MarkSigned(outNet);
             return new IEEEPrimitiveResult(outNet, 1);
         }
     }
