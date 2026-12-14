@@ -24,8 +24,11 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     /// kept by what holds its value now (v3.2.7 G148): for a local of a subprogram, the cell of the current call (each
     /// call starts with an empty line, as GHDL's null access); for an object of the design, its run cell.
     /// </summary>
-    private static StringBuilder TextOf(Ir.Values.EvalContext ctx, Variable line) =>
-        ctx.Simulation.LineTexts.GetOrCreateValue((object?)ctx.StoreCellOf(line) ?? ctx.ObjectOf(line));
+    private static StringBuilder TextOf(Ir.Values.EvalContext ctx, Variable line)
+    {
+        var (cell, o) = ctx.Locate(line);   // one walk of the calls running now (v3.2.8 S4)
+        return ctx.Simulation.LineTexts.GetOrCreateValue((object?)cell ?? o);
+    }
 
     private readonly string _procedure;
 

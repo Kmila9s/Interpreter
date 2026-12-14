@@ -192,7 +192,12 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
 
     /// <summary>The net an object (or part) is named by: what its register drives, what a read of it before any write gives.</summary>
     public Net KeyNet(DriveKey key) =>
-        key.Part.Length == 0 ? Ctx.NetOf(key.Signal) : Ctx.UniqueNetFor($"{Ctx.NetOf(key.Signal).Name}{key.Part}", 1);
+        key.Part.Length == 0 ? Ctx.NetOf(key.Signal) : Ctx.UniqueNetFor($"{Ctx.NetOf(key.Signal).Name}{key.Part}", PartWidth(key));
+
+    // A field of a record object (`.target`) is as wide as the field (v3.2.8 L2; before, 1 bit: its register kept one bit
+    // of a vector field); any other part named here is a bit.
+    private static int PartWidth(DriveKey key) =>
+        key.Part.StartsWith('.') && key.Signal.Layout?.Field(key.Part[1..]) is { Width: > 0 } field ? field.Width : 1;
 
     /// <summary>The current value of <paramref name="key"/> (its own net when not written yet).</summary>
     public virtual Net Current(DriveKey key) => Running.TryGetValue(key, out var v) ? v : KeyNet(key);
@@ -218,7 +223,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
                 Running[new DriveKey(signal, "." + field.Field)] = value;
                 return;
             case IrIndex or IrSlice or IrField when StaticPath(target.Path, expressions) is { } selectors:
-                Insert(signal, selectors, value);
+                Insert(signal, selectors, value, WordFieldBits(target.Path, signal, expressions));
                 return;
             case IrIndex { Source: IrIndex { Source: IrRef } outer } word when NestedWord(signal, outer, word, expressions) is { } at:
                 // A word of an array of arrays (`banks(b)(a) <= d`): one memory of every word, at {outer, inner}, as
@@ -235,16 +240,17 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     }
 
     /// <summary>
-    /// A write of the constant part <paramref name="high"/>..<paramref name="low"/> (an element, a
-    /// slice) puts those bits into the object's whole value: one register per object, not one per part.
+    /// A write of a constant part (an element, a slice: <paramref name="selectors"/>, or the flat
+    /// <paramref name="bits"/> of a field of a constant word) puts those bits into the object's whole value:
+    /// one register per object, not one per part.
     /// </summary>
-    private void Insert(IrSignal signal, string selectors, Net part)
+    private void Insert(IrSignal signal, string selectors, Net part, (long High, long Low)? bits)
     {
         var whole = DriveKey.Whole(signal);
         var before = Current(whole);
         var after = Ctx.NewInternal(before.Width, Group);
         Ctx.AddCell(CellKind.BUF, [new Pin("A", before.Id), new Pin("B", part.Id)], [new Pin("Y", after.Id)], Group,
-            SynthWidth.PartAttributes("insert", selectors, signal, part.Width));
+            SynthWidth.PartAttributes("insert", selectors, signal, part.Width, bits));
         Running[whole] = after;
         StaticWrites.Add(whole);
         if (!Parts.TryGetValue(whole, out var parts)) Parts[whole] = parts = [];
@@ -294,6 +300,8 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         if (words > 0) attrs["N"] = words.ToString(CultureInfo.InvariantCulture);
         if (signal.Kind == IrObjectKind.Variable) attrs["IsVariable"] = "true";
         if (target.Path is not IrIndex { Source: IrRef }) attrs["Path"] = target.Name + " " + Describe(target.Path);
+        if (FieldBits(target.Path, element) is var (high, low))
+            attrs["FieldBits"] = string.Create(CultureInfo.InvariantCulture, $"{high}:{low}");
         Ctx.AddCell(CellKind.RAM_WRITE, [new Pin("MemIn", memIn.Id), new Pin("Sel", sel.Id), new Pin("Din", value.Id)],
             [new Pin("MemOut", memOut.Id)], Group, attrs);
         Running[whole] = memOut;
@@ -347,6 +355,39 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
             }
         }
         return first;
+    }
+
+    /// <summary>
+    /// The bits of a word a field write (<c>t(i).tag &lt;= …</c>, <c>t(i).a.b &lt;= …</c>) covers, counted from the word's
+    /// least significant bit (<c>high:low</c>): the other bits of the word keep their value (v3.2.8 L2). Null when the path is
+    /// not fields of the word or a field's place in its record is not known.
+    /// </summary>
+    private static (int High, int Low)? FieldBits(IrNode path, int element)
+    {
+        if (path is not IrField { Width: > 0 } field) return null;
+        int offset = 0;
+        var node = path;
+        for (; node is IrField f; node = f.Source)
+        {
+            if (f.Offset < 0) return null;
+            offset += f.Offset;
+        }
+        int high = element - 1 - offset, low = high - field.Width + 1;
+        return node is IrIndex { Source: IrRef } && low >= 0 ? (high, low) : null;
+    }
+
+    /// <summary>
+    /// The flat bits of a field of a word named by a constant (<c>t(3).valid</c>) in the whole array: the word's group of
+    /// bits, then the field's place in it (v3.2.8 L2: a reset loop over the fields of a table of records, which the LUT
+    /// mapping could not see through). Null for any other path.
+    /// </summary>
+    private static (long High, long Low)? WordFieldBits(IrNode path, IrSignal signal, ExprSynthesizer expressions)
+    {
+        int element = signal.ElementWidth, words = signal.Length;
+        if (element <= 0 || words <= 0 || FieldBits(path, element) is not var (high, low)) return null;
+        if (path is not IrField { Root: IrIndex word } || expressions.Fold(word.Index) is not long k) return null;
+        long at = (k % words + words) % words;
+        return (at * element + high, at * element + low);
     }
 
     /// <summary>A target path's selectors as text, for the memory write's <c>Path</c> attribute.</summary>

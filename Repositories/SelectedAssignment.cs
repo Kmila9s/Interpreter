@@ -140,14 +140,14 @@ public class SelectedAssignment : ISControl, IAssignment
         _line = sourceLine;
 
         // Expect 'with'
-        if (_streamer.Current?.Value.ToLower() == "with")
+        if (_streamer.Current?.Value.ToLowerInvariant() == "with")
         {
             _streamer.MoveNext();
         }
 
         // Parse selector expression until 'select'
         var selectorBuilder = new StringBuilder();
-        while (_streamer.Current != null && _streamer.Current.Value.ToLower() != "select")
+        while (_streamer.Current != null && _streamer.Current.Value.ToLowerInvariant() != "select")
         {
             selectorBuilder.Append(_streamer.Current.Value + " ");
             _streamer.MoveNext();
@@ -156,7 +156,7 @@ public class SelectedAssignment : ISControl, IAssignment
         CompileSelector();
 
         // Expect 'select'
-        if (_streamer.Current?.Value.ToLower() == "select")
+        if (_streamer.Current?.Value.ToLowerInvariant() == "select")
         {
             _streamer.MoveNext();
         }
@@ -230,7 +230,7 @@ public class SelectedAssignment : ISControl, IAssignment
                     parenDepth--;
 
                 // Stop at 'when' (but not inside parentheses)
-                if (_streamer.Current.Value.ToLower() == "when" && parenDepth == 0)
+                if (_streamer.Current.Value.ToLowerInvariant() == "when" && parenDepth == 0)
                     break;
 
                 valueBuilder.Append(_streamer.Current.Value + " ");
@@ -240,7 +240,7 @@ public class SelectedAssignment : ISControl, IAssignment
             choice.ValueExpression = valueBuilder.ToString().Trim();
 
             // Expect 'when'
-            if (_streamer.Current?.Value.ToLower() == "when")
+            if (_streamer.Current?.Value.ToLowerInvariant() == "when")
             {
                 _streamer.MoveNext();
             }
@@ -277,7 +277,7 @@ public class SelectedAssignment : ISControl, IAssignment
                     return;
                 }
 
-                if (val.ToLower() == "others")
+                if (val.ToLowerInvariant() == "others")
                 {
                     choice.IsOthers = true;
                     sawOthers = true;

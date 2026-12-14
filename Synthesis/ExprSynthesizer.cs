@@ -119,6 +119,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             var y = ctx.NewInternal(width, SourceLine);
             ctx.AddCell(CellKind.BUF, [new Pin("A", source.Id)], [new Pin("Y", y.Id)], SourceLine,
                 SynthWidth.PartAttributes("slice", $"{k}:{k}", signal));
+            if (signal.ElementSigned) ctx.MarkSigned(y);
             return y;
         }
         var sel = Of(node.Index);
@@ -147,6 +148,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             };
             if (memory.Length > 0) attrs["N"] = memory.Length.ToString(CultureInfo.InvariantCulture);
             ctx.AddCell(CellKind.RAM_READ, [new Pin("Src", source.Id), new Pin("Sel", sel.Id)], [new Pin("Y", ram.Id)], SourceLine, attrs);
+            if (memory.ElementSigned) ctx.MarkSigned(ram);
             return ram;
         }
         // A bit of a vector chosen while running: a selector cell over the source vector.
@@ -196,8 +198,21 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
     public Net Visit(IrField node)
     {
         var baseNet = Of(node.Source);
-        return ctx.UniqueNetFor($"{baseNet.Name}.{node.Field}", Math.Max(1, node.Width));
+        // A field of a record object (`r.valid`, `r.a.b`): the net its register drives, named after it.
+        if (IsObjectField(node)) return ctx.UniqueNetFor($"{baseNet.Name}.{node.Field}", Math.Max(1, node.Width));
+        // A field of a record value computed here — an element read while running (`t(i).valid`), a call's result —: its
+        // bits cut from that value (v3.2.8 L2; before, a net nothing drove, so the read and the table behind it vanished).
+        if (node.Offset >= 0 && node.Width > 0 && node.Offset + node.Width <= baseNet.Width)
+        {
+            int high = baseNet.Width - 1 - node.Offset;
+            return Cut(baseNet, high, high - node.Width + 1, node.Width);
+        }
+        throw new SynthesisUnsupported(Line, $"field '{node.Field}' of a {baseNet.Width}-bit value",
+            node.Offset < 0 ? "the record's layout is not known here" : $"the field (bits {node.Offset}..{node.Offset + node.Width - 1} from the left) does not fit in it");
     }
+
+    // True for `r.f`, `r.f.g`: fields of a record object, each a net of its own.
+    private static bool IsObjectField(IrField node) => node.Root is IrRef;
 
     public Net Visit(IrUnary node)
     {

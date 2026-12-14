@@ -524,9 +524,7 @@ internal sealed class LutMapper
     private static (int High, int Low)? Range(Cell cell, int whole)
     {
         string? r = cell.Attrs?.GetValueOrDefault("Bits") ?? cell.Attrs?.GetValueOrDefault("Range");   // Bits: a nested word, flat
-        if (r is null) return null;
-        var parts = r.Split(':');
-        if (!int.TryParse(parts[0], out int h) || !int.TryParse(parts[^1], out int l) || parts.Length > 2) return null;
+        if (ParseBits(r) is not var (h, l)) return null;
         if (!int.TryParse(cell.Attrs!.GetValueOrDefault("Element"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int element)
             || element <= 1 || whole < element)
             return (Math.Max(h, l), Math.Min(h, l));
@@ -627,8 +625,7 @@ internal sealed class LutMapper
     private List<Bit> SelectorLeaves(int net, int entries)
     {
         var leaves = new HashSet<Bit>();
-        int used = entries <= 1 ? 0 : (int)Math.Ceiling(Math.Log2(entries));
-        foreach (var b in AllBits(net).Take(used))
+        foreach (var b in AllBits(net).Take(SelectorWidth(entries)))
         {
             var lit = Literal(b);
             if (lit.IsConstant) continue;
@@ -958,7 +955,7 @@ internal sealed class LutMapper
     private Lit Gate(IEnumerable<Lit> inputs, string op, bool commutative = false)
     {
         var lits = inputs.ToList();
-        var written = lits.Select(l => $"{l.Bit.Net}:{l.Bit.Index}{(l.Inverted ? "~" : "")}");
+        var written = lits.Select(KeyOf);
         if (commutative) written = written.Order(StringComparer.Ordinal);
         return NodeOf(lits.Where(x => !x.IsConstant).Select(x => x.Bit), NodeKind.Gate, 0, $"{op}|{string.Join(',', written)}");
     }
@@ -1028,7 +1025,7 @@ internal sealed class LutMapper
         if (zero.Bit == One) return Gate([sel.Not(), one], "or", commutative: true);
         if (one.IsConstant || zero.IsConstant) return one.IsConstant ? zero : one;
         return NodeOf([sel.Bit, one.Bit, zero.Bit], NodeKind.Mux, 2,
-            $"mux|{sel.Bit.Net}:{sel.Bit.Index}{(sel.Inverted ? "~" : "")}|{one.Bit.Net}:{one.Bit.Index}{(one.Inverted ? "~" : "")}|{zero.Bit.Net}:{zero.Bit.Index}{(zero.Inverted ? "~" : "")}");
+            $"mux|{KeyOf(sel)}|{KeyOf(one)}|{KeyOf(zero)}");
     }
 
     // A read of an element chosen while running (a memory kept in registers, a bit of a vector): a multiplexer.
@@ -1048,8 +1045,26 @@ internal sealed class LutMapper
         if (data.All(d => d == data[0])) return data[0];
         var select = SelectorLeaves(N(sel.NetId), words);
         var bits = data.Where(d => !d.IsConstant).Select(d => d.Bit).Distinct().ToList();
-        return bits.Count == 0 ? NodeOf(select, NodeKind.Rom, select.Count) : NodeOf(select.Concat(bits), NodeKind.Mux, bits.Count);
+        // The same bit of the same memory at the same index (its literals, so the same function of them) is one multiplexer,
+        // however many processes read it (yosys's opt_merge; v3.2.8 L2: a table read by a clocked and a combinational process).
+        string shape = $"read {sn}/{element}/{i} @{SelectorKey(N(sel.NetId), words)}";
+        return bits.Count == 0 ? NodeOf(select, NodeKind.Rom, select.Count, shape) : NodeOf(select.Concat(bits), NodeKind.Mux, bits.Count, shape);
     }
+
+    // The literals of a read's index bits as text, once per index net (every bit of the read shares them).
+    private string SelectorKey(int sel, int words)
+    {
+        if (_selectorKeys.TryGetValue((sel, words), out var key)) return key;
+        return _selectorKeys[(sel, words)] = string.Join(",", AllBits(sel).Take(SelectorWidth(words)).Select(Literal).Select(KeyOf));
+    }
+
+    // A literal in a node's structural key (Gate, Mux and memory reads write it the same way).
+    private static string KeyOf(Lit l) => $"{l.Bit.Net}:{l.Bit.Index}{(l.Inverted ? "~" : "")}";
+
+    private readonly Dictionary<(int Sel, int Words), string> _selectorKeys = [];
+
+    // The index bits a memory of `words` words reads: ⌈log2 words⌉.
+    private static int SelectorWidth(int words) => words <= 1 ? 0 : SynthWidth.Bits(words - 1);
 
     /// <summary>
     /// The words of <paramref name="words"/> an index can reach: those whose bits agree with the index bits constants
@@ -1058,7 +1073,7 @@ internal sealed class LutMapper
     /// </summary>
     private IEnumerable<int> Reachable(int sel, int words)
     {
-        int used = words <= 1 ? 0 : (int)Math.Ceiling(Math.Log2(words));
+        int used = SelectorWidth(words);
         int mask = 0, value = 0;
         for (int k = 0; k < Math.Min(used, W(sel)); k++)
             if (Literal(new Bit(sel, k)) is { IsConstant: true } c && c.Bit != Unknown)
@@ -1391,16 +1406,36 @@ internal sealed class LutMapper
                 && int.TryParse(write.Attrs?.GetValueOrDefault("Element"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int element)
                 && element > 0 && WidthOf(write, "Din") > 0 && WidthOf(write, "Sel") is > 0 and <= 30:
             {
-                int word = b.Index / element, bits = WidthOf(write, "Sel");
+                int word = b.Index / element, within = b.Index % element, bits = WidthOf(write, "Sel");
+                // A field write (`t(i).tag <= …`) loads only the field's bits; the word's other bits keep theirs (v3.2.8 L2).
+                if (FieldBits(write) is var (high, low))
+                {
+                    if (within < low || within > high) return (new Lit(Zero, false), In(write, "MemIn", b.Index), In(write, "MemIn", b.Index));
+                    within -= low;
+                }
                 var decoder = word >= 1 << bits ? new Lit(Zero, false)
                     : Fold(Enumerable.Range(0, bits).Select(k => Literal(In(write, "Sel", k)) is var l && (word >> k & 1) != 0 ? l : l.Not()),
                         absorbing: Zero, invert: false);
-                return (decoder, In(write, "Din", Math.Min(b.Index % element, WidthOf(write, "Din") - 1)), In(write, "MemIn", b.Index));
+                return (decoder, In(write, "Din", Math.Min(within, WidthOf(write, "Din") - 1)), In(write, "MemIn", b.Index));
             }
             default:
                 return null;
         }
     }
+
+    // The `FieldBits` (high:low) of a memory write of one field of its word, parsed once per cell (it is asked per bit).
+    private (int High, int Low)? FieldBits(Cell write)
+    {
+        if (_fieldBits.TryGetValue(write, out var known)) return known;
+        return _fieldBits[write] = ParseBits(write.Attrs?.GetValueOrDefault("FieldBits"));
+    }
+
+    // A bit range attribute as SynthWidth.PartAttributes writes it: "high:low", or one bit "n".
+    private static (int High, int Low)? ParseBits(string? text) =>
+        text?.Split(':') is { Length: 1 or 2 } parts && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int h)
+            && int.TryParse(parts[^1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int l) ? (h, l) : null;
+
+    private readonly Dictionary<Cell, (int High, int Low)?> _fieldBits = new(ReferenceEqualityComparer.Instance);
 
     private readonly Dictionary<(Bit, Bit), bool> _keeps = [];
 

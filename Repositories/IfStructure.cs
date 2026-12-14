@@ -111,7 +111,7 @@ public class IfStructure : ISControl
         // Continue parsing elsif and else branches
         while (_streamer.Current != null)
         {
-            var currentValue = _streamer.Current.Value.ToLower();
+            var currentValue = _streamer.Current.Value.ToLowerInvariant();
 
             if (currentValue == "elsif")
             {

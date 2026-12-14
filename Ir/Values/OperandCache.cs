@@ -20,14 +20,15 @@ internal sealed class OperandCache(Signedness? arith = null)
     {
         // An object of the run's store: its cell keeps the packed value, shared by every expression
         // that reads it (converted once per change, not once per expression; v3.2.5 D4).
-        if (ctx.StoreCellOf(v) is { } cell)
+        var (cell, o) = ctx.Locate(v);
+        if (cell is not null)
         {
             object held = cell.Value;
             var shape = FormOf(ctx, v, held);
             // The cell packs with the object's type; the form's kind is the same rule (VhdlTypes.KindOf).
             return (shape.Kind == cell.Kind ? cell.Packed : IrValues.Of(held, shape.Kind, v.EnumLiterals), shape);
         }
-        object value = ctx.Read(v);
+        object value = o.Value;
         bool kept = _form is { } previous && IsFormOf(ctx, previous, v, value);
         var form = FormOf(ctx, v, value);
         if (kept && ReferenceEquals(value, _value) && value is not System.ValueType)

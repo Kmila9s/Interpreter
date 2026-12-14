@@ -178,12 +178,12 @@ public class Entity {
     {
         var progress = Design.Progress;
 
-        while (_streamer.Current?.Value.ToLower() != "end")
+        while (_streamer.Current?.Value.ToLowerInvariant() != "end")
         {
             // Check for cancellation at each iteration
             cancellationToken.ThrowIfCancellationRequested();
 
-            var type = _streamer.Current?.Value.ToLower();
+            var type = _streamer.Current?.Value.ToLowerInvariant();
             if (type == "begin")
             {
                 _streamer.MoveNext();

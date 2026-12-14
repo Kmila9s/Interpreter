@@ -301,7 +301,7 @@ internal sealed class ExpressionCompiler
             }
 
             // Handle aggregate expressions like (others => '0')
-            if (currentItem.ToLower() == "others")
+            if (currentItem.ToLowerInvariant() == "others")
             {
                 // G144: `others` outside an aggregate choice (`x <= others(9 downto 0);`) is no
                 // primary at all (GHDL: «unexpected token 'others' in a primary»). Rule 26 (I5):
@@ -354,7 +354,7 @@ internal sealed class ExpressionCompiler
             // v0.13.0 Fix: Skip 'downto' and 'to' keywords - they're handled within ParseIndexedAccess
             // but if we encounter them at the top level during expression synthesis, skip them
             // Example: signal(7 downto 0) - the 'downto' is not part of the arithmetic expression
-            if (currentItem.ToLower() == "downto" || currentItem.ToLower() == "to")
+            if (currentItem.ToLowerInvariant() == "downto" || currentItem.ToLowerInvariant() == "to")
             {
                 _currentSyntetizeIndex++;
                 continue;
@@ -365,12 +365,12 @@ internal sealed class ExpressionCompiler
             // signal <= value1 when condition1 else value2 when condition2 else default;
             // For simulation purposes, we use the first value and skip the conditional part
             // (Full conditional assignment support would require additional infrastructure)
-            if (currentItem.ToLower() == "when")
+            if (currentItem.ToLowerInvariant() == "when")
             {
                 // Skip everything until we find 'else' or end of expression
                 while (_currentSyntetizeIndex < _data.Length)
                 {
-                    if (_data[_currentSyntetizeIndex].ToLower() == "else")
+                    if (_data[_currentSyntetizeIndex].ToLowerInvariant() == "else")
                     {
                         _currentSyntetizeIndex++; // skip 'else'
                         break;
@@ -423,11 +423,11 @@ internal sealed class ExpressionCompiler
                 continue;
             }
 
-            if (_operators.IsMatch(currentItem.ToLower()))
+            if (_operators.IsMatch(currentItem.ToLowerInvariant()))
             {
                 item = NewOperator(currentItem);
             }
-            else if (_arithOperators.IsMatch(currentItem) || _logicOperators.IsMatch(currentItem.ToLower()))
+            else if (_arithOperators.IsMatch(currentItem) || _logicOperators.IsMatch(currentItem.ToLowerInvariant()))
             {
                 item = NewOperator(currentItem);
             }
@@ -449,7 +449,7 @@ internal sealed class ExpressionCompiler
                     // An object in scope hides a function of the same name (LRM 12.3: float_pkg's formal `arg`
                     // against math_complex's ARG, C24b): `arg(2 downto 0)` is a slice of it, not a call.
                     if (!Variables.Contains(currentItem) && StandardFunctions.IsStandardFunction(Variables.Design.Packages, currentItem)
-                        && !StandardFunctions.IsDeclaredByDesign(Variables.Design.Packages, currentItem))
+                        && !StandardFunctions.IsDeclaredByDesign(Variables.Design.Packages, currentItem, Variables.Visibility))
                     {
                         var funcResult = ParseFunctionCall(currentItem);
                         if (funcResult.success)
@@ -548,7 +548,7 @@ internal sealed class ExpressionCompiler
                 }
                 else
                 {
-                    variable = Variables.First(p => p.Name.ToLower().Equals(currentItem.ToLower()));
+                    variable = Variables.First(p => p.Name.ToLowerInvariant().Equals(currentItem.ToLowerInvariant(), StringComparison.Ordinal));
                 }
 
                 // Record field paths through this object (`m(i).lo`, `p.a.b`).
@@ -667,11 +667,11 @@ internal sealed class ExpressionCompiler
     private (bool isAttribute, object result) TryParseSignalAttribute(string token)
     {
         if (!token.Contains("'")) return (false, null!);
-        int apostropheIndex = token.IndexOf("'");
+        int apostropheIndex = token.IndexOf("'", StringComparison.Ordinal);
         if (apostropheIndex == 0) return (false, null!);
 
         string signalName = token[..apostropheIndex].Trim();
-        string attributeName = token[(apostropheIndex + 1)..].Trim().ToLower();
+        string attributeName = token[(apostropheIndex + 1)..].Trim().ToLowerInvariant();
 
         // An attribute of a type, not of an object (C18): `st'pos(s)`, `bit'pos(b)`, `integer'high`.
         if (!Variables.Contains(signalName) && Models.TypeAttribute.IsTypeAttribute(attributeName))
@@ -826,11 +826,11 @@ internal sealed class ExpressionCompiler
             return (false, null!);
         }
 
-        string functionName = token[..openParen].Trim().ToLower();
+        string functionName = token[..openParen].Trim().ToLowerInvariant();
         string argsString = token[(openParen + 1)..closeParen].Trim();
 
         // Check if it's a standard function
-        if (!StandardFunctions.IsStandardFunction(Variables.Design.Packages, functionName) || StandardFunctions.IsDeclaredByDesign(Variables.Design.Packages, functionName))
+        if (!StandardFunctions.IsStandardFunction(Variables.Design.Packages, functionName) || StandardFunctions.IsDeclaredByDesign(Variables.Design.Packages, functionName, Variables.Visibility))
         {
             return (false, null!);
         }
@@ -1026,7 +1026,7 @@ internal sealed class ExpressionCompiler
                 {
                     argBuffer.Add(operand);
                 }
-                else if (token == "&" || _arithOperators.IsMatch(token) || _logicOperators.IsMatch(token.ToLower()))
+                else if (token == "&" || _arithOperators.IsMatch(token) || _logicOperators.IsMatch(token.ToLowerInvariant()))
                 {
                     // Binary / unary operator inside a function-call argument.
                     // Recording it as an Operator (not a bare string) lets
@@ -1674,7 +1674,7 @@ internal sealed class ExpressionCompiler
             while (_currentSyntetizeIndex + tokenCount < _data.Length)
             {
                 string token = _data[_currentSyntetizeIndex + tokenCount];
-                string tokenLower = token.ToLower();
+                string tokenLower = token.ToLowerInvariant();
                 if (parenDepth == 0 && (tokenLower == "downto" || tokenLower == "to" || token == ")"))
                     break;
                 if (token == "(") parenDepth++;
@@ -1753,7 +1753,7 @@ internal sealed class ExpressionCompiler
         // Check for range (downto or to)
         if (_currentSyntetizeIndex < _data.Length)
         {
-            string rangeToken = _data[_currentSyntetizeIndex].ToLower();
+            string rangeToken = _data[_currentSyntetizeIndex].ToLowerInvariant();
             if (rangeToken == "downto")
             {
                 isDownto = true;

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Interpreter.Interfaces;
 using Interpreter.Repositories;
 using Interpreter.Services;
@@ -102,7 +103,7 @@ public sealed class SubprogramBody
         {
             formals[i] = formal(i);
             if (parameters[i].IsUnconstrained)
-                key.Append(i).Append('=').Append($"{formals[i].Size}:{formals[i].LeftBound}:{formals[i].RightBound}:{formals[i].IsDownto}").Append(';');
+                key.Append(i).Append('=').Append(CultureInfo.InvariantCulture, $"{formals[i].Size}:{formals[i].LeftBound}:{formals[i].RightBound}:{formals[i].IsDownto}").Append(';');
         }
         string shape = key.ToString();
         if (definition.ShapedBodies.TryGetValue(shape, out var body)) return body;

@@ -255,7 +255,8 @@ internal static class VhdlExpressionTree
         private static (IrTypeKind, int) ElementOf(Variable? source) =>
             source switch
             {
-                { ElementShape: { } element } => (VhdlTypes.KindOf(element), element.Size),
+                // An integer element has no size of its own: the array's element width (its range's bits, v3.2.8 L2).
+                { ElementShape: { } element } s => (VhdlTypes.KindOf(element), element.Size > 0 ? element.Size : s.ElementSize),
                 { ElementSize: > 0 } s => (IrTypeKind.LogicVector, s.ElementSize),
                 { Type: DATATYPES.STRING } => (IrTypeKind.Character, 8),
                 _ => (IrTypeKind.Logic, 1),
@@ -291,7 +292,8 @@ internal static class VhdlExpressionTree
                         break;
                     case ValuePath.FieldStep field:
                         var slot = shape?.Layout?.Field(field.Name);
-                        node = new IrField(node, field.Name, slot is null ? IrTypeKind.Unknown : VhdlTypes.KindOf(slot.Shape), slot?.Width ?? 0);
+                        node = new IrField(node, field.Name, slot is null ? IrTypeKind.Unknown : VhdlTypes.KindOf(slot.Shape), slot?.Width ?? 0)
+                            { Offset = slot?.Offset ?? -1 };
                         shape = slot?.Shape;
                         break;
                 }

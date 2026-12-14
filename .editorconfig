@@ -66,6 +66,16 @@ dotnet_diagnostic.CA1016.severity = none   # assembly-version attribute managed 
 dotnet_diagnostic.CA1308.severity = none
 dotnet_diagnostic.CA1862.severity = none
 
+# --- Culture-independent engine (M7, v3.2.8): no rule may depend on the OS culture
+# With tr-TR, ToLower() turns "I" into a dotless "ı" and VHDL identifiers stop
+# matching; with sv-SE numbers format differently. The engine must give the same
+# output in every culture, so these are errors, not warnings.
+dotnet_diagnostic.CA1304.severity = error   # ToLower/ToUpper without culture
+dotnet_diagnostic.CA1305.severity = error   # Format/ToString/Parse without IFormatProvider
+dotnet_diagnostic.CA1309.severity = error   # culture comparison where ordinal is meant
+dotnet_diagnostic.CA1310.severity = error   # StartsWith/EndsWith/IndexOf/Compare culture-sensitive
+dotnet_diagnostic.CA1311.severity = error   # ToLower/ToUpper must name the culture
+
 # --- More design/FP stragglers for an internal engine --------------------------
 dotnet_diagnostic.CA2254.severity = none   # interpolated log/diagnostic templates
 dotnet_diagnostic.CA2211.severity = none   # non-const visible static fields are intentional caches/config

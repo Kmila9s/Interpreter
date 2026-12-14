@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Parser.Models;
@@ -57,7 +58,7 @@ public sealed partial class SourceElaborator
         sb.Append('\n');
         sb.Append(top.EntityText);
         sb.Append('\n');
-        sb.AppendLine($"architecture {arch.Name} of {top.Name} is");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"architecture {arch.Name} of {top.Name} is");
         sb.Append(decl);
         sb.AppendLine();
         sb.AppendLine("begin");
@@ -244,7 +245,7 @@ public sealed partial class SourceElaborator
                 var resolved = Resolve(im, specs, config, lib, out bool open);
                 if (open)
                 {
-                    bodySb.AppendLine($"  -- {label} : {entName} bound to open (not elaborated)");
+                    bodySb.AppendLine(CultureInfo.InvariantCulture, $"  -- {label} : {entName} bound to open (not elaborated)");
                     bodySb.AppendLine(MarkerAt(cursor));
                     continue;
                 }
@@ -344,7 +345,7 @@ public sealed partial class SourceElaborator
 
                 declSb.AppendLine();
                 declSb.AppendLine(instanceMarker);
-                declSb.AppendLine($"  -- ↓ inlined from component {label} : {entName}");
+                declSb.AppendLine(CultureInfo.InvariantCulture, $"  -- ↓ inlined from component {label} : {entName}");
                 // Declaration order = association order (the flattened text must stay stable), then the defaults.
                 foreach (var formal in portMappings.Select(kv => FormalBase(kv.Key)).Distinct(StringComparer.OrdinalIgnoreCase).Concat(unassociated))
                 {
@@ -370,20 +371,20 @@ public sealed partial class SourceElaborator
                               && System.Text.RegularExpressions.Regex.IsMatch(actual, global::Parser.Models.Constants.IDENTIFIERS) ? $" := {actual}"
                             : "";
                         if (inoutParts.TryGetValue(formal, out var part))
-                            declSb.AppendLine($"  alias {aliasName} : {typeText} is {part};");
+                            declSb.AppendLine(CultureInfo.InvariantCulture, $"  alias {aliasName} : {typeText} is {part};");
                         else
-                            declSb.AppendLine($"  signal {aliasName} : {typeText}{init};");
+                            declSb.AppendLine(CultureInfo.InvariantCulture, $"  signal {aliasName} : {typeText}{init};");
                     }
                     else
                     {
-                        declSb.AppendLine($"  signal {aliasName} : STD_LOGIC;");
+                        declSb.AppendLine(CultureInfo.InvariantCulture, $"  signal {aliasName} : STD_LOGIC;");
                     }
                 }
                 declSb.Append(childDecl);
 
                 bodySb.AppendLine();
                 bodySb.AppendLine(instanceMarker);
-                bodySb.AppendLine($"  -- ↓ inlined body for component {label} : {entName}");
+                bodySb.AppendLine(CultureInfo.InvariantCulture, $"  -- ↓ inlined body for component {label} : {entName}");
                 foreach (var kv in portMappings)
                 {
                     var aliasName = aliasPrefix + kv.Key;
@@ -391,7 +392,7 @@ public sealed partial class SourceElaborator
                     if (inoutActuals.ContainsKey(kv.Key) || inoutParts.ContainsKey(kv.Key)) continue;
                     if (!portInfo.TryGetValue(FormalBase(kv.Key), out var info))
                     {
-                        bodySb.AppendLine($"  {aliasName} <= {mapped};");
+                        bodySb.AppendLine(CultureInfo.InvariantCulture, $"  {aliasName} <= {mapped};");
                         continue;
                     }
                     if (info.IsOutput)
@@ -402,13 +403,13 @@ public sealed partial class SourceElaborator
                     }
                     else
                     {
-                        bodySb.AppendLine($"  {aliasName} <= {mapped};");
+                        bodySb.AppendLine(CultureInfo.InvariantCulture, $"  {aliasName} <= {mapped};");
                     }
                 }
                 // The child's actual concurrent body.
                 bodySb.Append(childBody);
                 bodySb.AppendLine();
-                bodySb.AppendLine($"  -- ↑ end inlined body for {label} : {entName}");
+                bodySb.AppendLine(CultureInfo.InvariantCulture, $"  -- ↑ end inlined body for {label} : {entName}");
                 // The parent's statements resume at the instance's last line.
                 bodySb.AppendLine(MarkerAt(cursor));
             }
@@ -439,7 +440,7 @@ public sealed partial class SourceElaborator
         {
             foreach (var a in assocs)
             {
-                int arrow = a.IndexOf("=>");
+                int arrow = a.IndexOf("=>", StringComparison.Ordinal);
                 if (arrow < 0) continue;
                 var left  = a.Substring(0, arrow).Trim();
                 var right = a.Substring(arrow + 2).Trim();
@@ -527,7 +528,7 @@ public sealed partial class SourceElaborator
         // `type := default` → (type, default or null).
         static (string Type, string? Default) SplitDefault(string typeText)
         {
-            int idx = typeText.IndexOf(":=");
+            int idx = typeText.IndexOf(":=", StringComparison.Ordinal);
             return idx >= 0 ? (typeText[..idx].Trim(), typeText[(idx + 2)..].Trim()) : (typeText.Trim(), null);
         }
     }
@@ -552,7 +553,7 @@ public sealed partial class SourceElaborator
             if (colon < 0) continue;
             string left  = clause.Substring(0, colon);
             string right = clause.Substring(colon + 1);
-            int assign = right.IndexOf(":=");
+            int assign = right.IndexOf(":=", StringComparison.Ordinal);
             if (assign < 0) continue;
             string defaultValue = right.Substring(assign + 2).Trim();
             foreach (var name in left.Split(','))
@@ -576,7 +577,7 @@ public sealed partial class SourceElaborator
         {
             foreach (var a in assocs)
             {
-                int arrow = a.IndexOf("=>");
+                int arrow = a.IndexOf("=>", StringComparison.Ordinal);
                 if (arrow < 0) continue;
                 var left  = a.Substring(0, arrow).Trim();
                 var right = a.Substring(arrow + 2).Trim();

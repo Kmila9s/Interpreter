@@ -196,7 +196,7 @@ public class ConditionalAssignment : ISControl, IAssignment
         var parts = new List<string>();
         var current = new StringBuilder();
         int parenDepth = 0;
-        string lowerText = text.ToLower();
+        string lowerText = text.ToLowerInvariant();
         int i = 0;
 
         while (i < text.Length)
@@ -239,7 +239,7 @@ public class ConditionalAssignment : ISControl, IAssignment
     /// <returns>The index of the keyword in the text, or -1 if not found.</returns>
     private static int FindKeywordIndex(string text, string keyword)
     {
-        string lowerText = text.ToLower();
+        string lowerText = text.ToLowerInvariant();
         int parenDepth = 0;
 
         for (int i = 0; i <= text.Length - keyword.Length; i++)

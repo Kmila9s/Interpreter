@@ -81,7 +81,7 @@ public partial class Operator {
     public Operator(string Operator, Signedness resultArith){
         _resultArith = resultArith;
         this.OperatorName = Operator;
-        _op = Operator.ToLower();
+        _op = Operator.ToLowerInvariant();
         this.OperatorType = DefineOperatorType(Operator);
         DefinePrecedence(Operator);
     }
@@ -93,7 +93,7 @@ public partial class Operator {
     private void DefinePrecedence(string Operator){
         switch(this.OperatorType){
             case OperatorType.LOGIC_OPERATION:
-                Operator = Operator.ToLower();
+                Operator = Operator.ToLowerInvariant();
                 switch(Operator){
                     case "and":
                         Precedence = PrecedencesLogicOperators.AND;
@@ -147,7 +147,7 @@ public partial class Operator {
                 }
             break;
             case OperatorType.ARITH_OPERATION:
-                Operator = Operator.ToLower();
+                Operator = Operator.ToLowerInvariant();
                 switch(Operator){
                     case "+":
                         Precedence = PrecedencesArithOperators.ADD;

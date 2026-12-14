@@ -110,6 +110,12 @@ public sealed class IrSignal
     /// <summary>Width of one element of an array (<see cref="IrTypeKind.Array"/>): a memory word; 0 otherwise.</summary>
     public int ElementWidth { get; init; }
 
+    /// <summary>
+    /// True when one element of an array reads as a signed number: an array of <c>signed</c>, or of integers whose
+    /// range has negatives (v3.2.8 L2).
+    /// </summary>
+    public bool ElementSigned { get; init; }
+
     /// <summary>Number of elements of an array (<see cref="IrTypeKind.Array"/>); 0 otherwise.</summary>
     public int Length { get; init; }
 

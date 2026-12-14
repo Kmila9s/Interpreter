@@ -197,7 +197,7 @@ public class ParameterDefinition
             ParameterMode.InOut => "inout ",
             _ => ""
         };
-        string typeStr = CustomTypeName ?? Type.ToString().ToLower();
+        string typeStr = CustomTypeName ?? Type.ToString().ToLowerInvariant();
         return $"{modeStr}{Name} : {typeStr}";
     }
 }

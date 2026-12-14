@@ -188,15 +188,21 @@ public static partial class StandardFunctions
     /// first and takes the predefined one only when none accepts the arguments
     /// (<c>ExpressionCompiler.ParseUserDefinedFunctionCall</c>).
     /// </summary>
-    public static bool IsDeclaredByDesign(PackageRegistry packages, string name)
+    /// <remarks>
+    /// Only a declaration the call sees hides the predefined one (LRM 12.3, v3.2.8 S «L5»): a function in a package no
+    /// <c>use</c> clause of the unit makes visible leaves the predefined <c>maximum</c> visible, as GHDL resolves it.
+    /// With <paramref name="from"/> null (a text whose context is not known) every declaration counts, as before C8.
+    /// </remarks>
+    public static bool IsDeclaredByDesign(PackageRegistry packages, string name, Visibility? from)
     {
-        return packages.Overloads(name).Any(f => f is { HasBody: true } && f.SourceFile?.StartsWith("ieee/", StringComparison.Ordinal) != true);
+        var seen = packages.Overloads(name, from, out bool visible);
+        return visible && seen.Any(f => f is { HasBody: true } && f.SourceFile?.StartsWith("ieee/", StringComparison.Ordinal) != true);
     }
 
     /// <summary>True when Kmila implements <paramref name="name"/> itself (whatever the design or a verbatim package declares).</summary>
     public static bool IsNative(PackageRegistry packages, string name)
     {
-        return name.ToLower() switch
+        return name.ToLowerInvariant() switch
         {
             "rising_edge" => true,
             "falling_edge" => true,

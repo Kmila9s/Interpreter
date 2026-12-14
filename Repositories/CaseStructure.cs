@@ -308,9 +308,9 @@ public class CaseStructure : ISControl
         if (IsMatching && _streamer.Current?.Value == "?") _streamer.MoveNext();
 
         // Parse all 'when' branches (each one consumes its tokens).
-        while (_streamer.Current?.Value?.ToLower() != "end")
+        while (_streamer.Current?.Value?.ToLowerInvariant() != "end")
         {
-            if (_streamer.Current?.Value?.ToLower() != "when")
+            if (_streamer.Current?.Value?.ToLowerInvariant() != "when")
                 throw new ParserException("'when' expected in a case statement", _streamer.Current ?? _streamer.Previous);
             SyntetizeWhenBranch();
         }
@@ -512,7 +512,7 @@ public class CaseStructure : ISControl
                 break;
             }
 
-            if (currentValue.ToLower() == "others")
+            if (currentValue.ToLowerInvariant() == "others")
             {
                 branch.IsOthers = true;
                 _streamer.MoveNext();

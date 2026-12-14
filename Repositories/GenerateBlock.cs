@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Interpreter.Interfaces;
 using Interpreter.Models;
@@ -98,6 +99,16 @@ public class GenerateBlock : ISControl
     /// </summary>
     public List<Services.ComponentInstance> Instances { get; } = [];
 
+    /// <summary>
+    /// The signals and variables declared in the body (and its blocks), one object per copy: each iteration has its own
+    /// (v3.2.8 L2: so that a description of the design tells the copies apart; before, they met by name).
+    /// </summary>
+    public List<Variable> Locals { get; } = [];
+
+    /// <summary>The <see cref="Locals"/> of every (nested) generate of <paramref name="tasks"/>.</summary>
+    public static IEnumerable<Variable> LocalsOf(IEnumerable<object> tasks) =>
+        tasks.OfType<GenerateBlock>().SelectMany(g => g.Locals.Concat(LocalsOf(g.Tasks)));
+
     /// <summary>The generate parameters of the enclosing generates, with their value in the current iteration.</summary>
     private IReadOnlyDictionary<string, string> _outer = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -154,12 +165,12 @@ public class GenerateBlock : ISControl
         if (_streamer == null) return;
 
         // Check the generate type (for or if)
-        if (_streamer.Current?.Value.ToLower() == "for")
+        if (_streamer.Current?.Value.ToLowerInvariant() == "for")
         {
             Type = GenerateType.ForGenerate;
             SyntetizeForGenerate();
         }
-        else if (_streamer.Current?.Value.ToLower() == "if")
+        else if (_streamer.Current?.Value.ToLowerInvariant() == "if")
         {
             Type = GenerateType.IfGenerate;
             SyntetizeIfGenerate();
@@ -178,7 +189,7 @@ public class GenerateBlock : ISControl
         _streamer.MoveNext();
 
         // Expect 'in'
-        if (_streamer.Current?.Value.ToLower() == "in")
+        if (_streamer.Current?.Value.ToLowerInvariant() == "in")
         {
             _streamer.MoveNext();
         }
@@ -187,12 +198,12 @@ public class GenerateBlock : ISControl
         RangeStart = ParseRangeValue();
 
         // Parse direction (to or downto)
-        if (_streamer.Current?.Value.ToLower() == "to")
+        if (_streamer.Current?.Value.ToLowerInvariant() == "to")
         {
             IsAscending = true;
             _streamer.MoveNext();
         }
-        else if (_streamer.Current?.Value.ToLower() == "downto")
+        else if (_streamer.Current?.Value.ToLowerInvariant() == "downto")
         {
             IsAscending = false;
             _streamer.MoveNext();
@@ -202,7 +213,7 @@ public class GenerateBlock : ISControl
         RangeEnd = ParseRangeValue();
 
         // Expect 'generate'
-        if (_streamer.Current?.Value.ToLower() == "generate")
+        if (_streamer.Current?.Value.ToLowerInvariant() == "generate")
         {
             _streamer.MoveNext();
         }
@@ -261,7 +272,7 @@ public class GenerateBlock : ISControl
 
         while (_streamer!.Current != null && depth > 0)
         {
-            string val = _streamer.Current.Value.ToLower();
+            string val = _streamer.Current.Value.ToLowerInvariant();
 
             if (val == "for" || val == "if")
             {
@@ -269,11 +280,11 @@ public class GenerateBlock : ISControl
                 _streamer.SetRollBack();
                 _streamer.MoveNext();
                 // Skip to check for generate
-                while (_streamer.Current != null && _streamer.Current.Value.ToLower() != "generate" && _streamer.Current.Value != ";")
+                while (_streamer.Current != null && _streamer.Current.Value.ToLowerInvariant() != "generate" && _streamer.Current.Value != ";")
                 {
                     _streamer.MoveNext();
                 }
-                if (_streamer.Current?.Value.ToLower() == "generate")
+                if (_streamer.Current?.Value.ToLowerInvariant() == "generate")
                 {
                     depth++;
                 }
@@ -284,7 +295,7 @@ public class GenerateBlock : ISControl
                 // Peek at next token
                 var currentToken = _streamer.Current;
                 _streamer.MoveNext();
-                if (_streamer.Current?.Value.ToLower() == "generate")
+                if (_streamer.Current?.Value.ToLowerInvariant() == "generate")
                 {
                     depth--;
                     if (depth == 0)
@@ -316,7 +327,7 @@ public class GenerateBlock : ISControl
     {
         // Create loop variable
         // The generate parameter is a constant in each copy (LRM 11.8): readers may fold it.
-        Variable loopVar = new(LoopVariableName, iterationValue.ToString(), Constants.DATATYPES.INTEGER) { IsConstant = true };
+        Variable loopVar = new(LoopVariableName, iterationValue.ToString(CultureInfo.InvariantCulture), Constants.DATATYPES.INTEGER) { IsConstant = true };
         _parameters = new Dictionary<string, string>(_outer, StringComparer.OrdinalIgnoreCase) { [LoopVariableName] = iterationValue.ToString(System.Globalization.CultureInfo.InvariantCulture) };
         _copy = $"{_outerCopy}{Label}__{iterationValue}__";
         var iterationVariables = _variables.With([.. _variables, loopVar]);
@@ -351,7 +362,7 @@ public class GenerateBlock : ISControl
 
         while (stream.Current != null)
         {
-            string val = stream.Current.Value.ToLower();
+            string val = stream.Current.Value.ToLowerInvariant();
             if (val == "generate")
             {
                 stream.RollBack();
@@ -386,7 +397,7 @@ public class GenerateBlock : ISControl
         if (isLabel)
         {
             stream.MoveNext(); // past ':'
-            keyword = stream.Current?.Value.ToLower() ?? string.Empty;
+            keyword = stream.Current?.Value.ToLowerInvariant() ?? string.Empty;
         }
         stream.RollBack();
         return isLabel;
@@ -441,7 +452,7 @@ public class GenerateBlock : ISControl
 
         // Parse condition until 'generate'
         var conditionBuilder = new StringBuilder();
-        while (_streamer.Current != null && _streamer.Current.Value.ToLower() != "generate")
+        while (_streamer.Current != null && _streamer.Current.Value.ToLowerInvariant() != "generate")
         {
             conditionBuilder.Append(_streamer.Current.Value + " ");
             _streamer.MoveNext();
@@ -449,7 +460,7 @@ public class GenerateBlock : ISControl
         ConditionExpression = conditionBuilder.ToString().Trim();
 
         // Expect 'generate'
-        if (_streamer.Current?.Value.ToLower() == "generate")
+        if (_streamer.Current?.Value.ToLowerInvariant() == "generate")
         {
             _streamer.MoveNext();
         }
@@ -494,7 +505,7 @@ public class GenerateBlock : ISControl
     /// aliases, attributes, components), read by the one declaration reader and visible in this copy
     /// of the body only (each iteration has its own).
     /// </summary>
-    private static void DeclareRegion(TokenStream stream, AnalysisScope variables)
+    private void DeclareRegion(TokenStream stream, AnalysisScope variables)
     {
         var parser = new Services.VariableSyntetizer(stream, variables, IsSignal: true);
         parser.Syntetize();
@@ -502,6 +513,7 @@ public class GenerateBlock : ISControl
         {
             variables.RemoveWhere(v => v.Name.Equals(local.Name, StringComparison.OrdinalIgnoreCase));
             variables.Add(local);
+            if (!local.IsConstant && local.AliasOf is null) Locals.Add(local);
         }
     }
 
@@ -569,7 +581,7 @@ public class GenerateBlock : ISControl
 
         if (stream.Current.Type == KEYWORDS)
         {
-            switch (stream.Current.Value.ToLower())
+            switch (stream.Current.Value.ToLowerInvariant())
             {
                 case "process":
                 {
@@ -705,7 +717,7 @@ public class GenerateBlock : ISControl
     private void ConsumeEndGenerate()
     {
         // Already past 'end', now consume 'generate'
-        if (_streamer?.Current?.Value.ToLower() == "generate")
+        if (_streamer?.Current?.Value.ToLowerInvariant() == "generate")
         {
             _streamer.MoveNext();
         }

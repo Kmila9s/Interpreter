@@ -57,7 +57,7 @@ public class DeferredAttribute : IDeferredOperand
     {
         Signal = signal;
         Part = part;
-        AttributeName = attributeName.ToLower();
+        AttributeName = attributeName.ToLowerInvariant();
         ResultType = resultType;
         TimeArgFs = timeArgFs;
     }

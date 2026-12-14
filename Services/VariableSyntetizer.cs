@@ -1,3 +1,4 @@
+using System.Globalization;
 using Interpreter.Interfaces;
 using Interpreter.Models;
 using Parser.Models;
@@ -101,7 +102,7 @@ public class VariableSyntetizer : ISControl
         _isSignal = IsSignal;
         _isGeneric = IsGeneric;
         _comparator = Comparator;
-        _breaker = _isPort || _isGeneric ? ")" : Breaker.ToLower();
+        _breaker = _isPort || _isGeneric ? ")" : Breaker.ToLowerInvariant();
         _typeRegistry = TypeRegistry;
     }
 
@@ -149,7 +150,7 @@ public class VariableSyntetizer : ISControl
             {
                 // For signals/variables, use the string breaker (typically "begin")
                 // A region also ends at `end` (an entity's declarations with no statement part, C16).
-                if (_streamer.Current?.Value.ToLower() is { } word && (word == _breaker || word == "end"))
+                if (_streamer.Current?.Value.ToLowerInvariant() is { } word && (word == _breaker || word == "end"))
                     break;
             }
 
@@ -172,72 +173,72 @@ public class VariableSyntetizer : ISControl
                 ParseTrace.Log($"decl-begin='{_declToken}' @{_declStartLine}");
 
             // Skip component declarations
-            if (_streamer.Current?.Value?.ToLower() == "component")
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "component")
             {
                 SkipComponentDeclaration();
                 continue;
             }
             // Configuration specification `for (u|all|others) : c use …;` (G19): it
             // binds instances (the elaborator applies it) and declares no object.
-            if (_streamer.Current?.Value?.ToLower() == "for")
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "for")
             {
                 _streamer.SkipPastSemicolon();
                 continue;
             }
             // Skip type declarations
-            if (_streamer.Current?.Value?.ToLower() == "type")
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "type")
             {
                 ParseTypeDeclaration();
                 continue;
             }
             // Skip subtype declarations
-            if (_streamer.Current?.Value?.ToLower() == "subtype")
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "subtype")
             {
                 SkipSubtypeDeclaration();
                 continue;
             }
             // Skip alias declarations
-            if (_streamer.Current?.Value?.ToLower() == "alias")
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "alias")
             {
                 SkipAliasDeclaration();
                 continue;
             }
             // `pure function` / `impure function` (G119): the purity keyword only qualifies the
             // function that follows; impure functions read objects outside their parameters.
-            if (_streamer.Current?.Value?.ToLower() is "pure" or "impure" && _streamer.Peek()?.Value?.ToLower() == "function")
+            if (_streamer.Current?.Value?.ToLowerInvariant() is "pure" or "impure" && _streamer.Peek()?.Value?.ToLowerInvariant() == "function")
                 _streamer.MoveNext();
             // Skip function declarations
-            if (_streamer.Current?.Value?.ToLower() == "function")
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "function")
             {
                 SkipFunctionDeclaration();
                 // Safety check: if we reached the breaker or null, stop
-                if (_streamer.Current == null || _streamer.Current.Value.ToLower() == _breaker)
+                if (_streamer.Current == null || _streamer.Current.Value.ToLowerInvariant() == _breaker)
                     break;
                 continue;
             }
             // Skip procedure declarations
-            if (_streamer.Current?.Value?.ToLower() == "procedure")
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "procedure")
             {
                 SkipProcedureDeclaration();
                 // Safety check: if we reached the breaker or null, stop
-                if (_streamer.Current == null || _streamer.Current.Value.ToLower() == _breaker)
+                if (_streamer.Current == null || _streamer.Current.Value.ToLowerInvariant() == _breaker)
                     break;
                 continue;
             }
             // `file f : text open read_mode is "data.txt";` (std.textio input, G80)
-            if (_streamer.Current?.Value?.ToLower() == "file")
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "file")
             {
                 ParseFileDeclaration();
                 continue;
             }
             // Skip attribute declarations and specifications
-            if (_streamer.Current?.Value?.ToLower() == "attribute")
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "attribute")
             {
                 SkipAttributeDeclaration();
                 continue;
             }
             // Skip disconnect specifications
-            if (_streamer.Current?.Value?.ToLower() == "disconnect")
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "disconnect")
             {
                 SkipDisconnectSpec();
                 continue;
@@ -249,9 +250,14 @@ public class VariableSyntetizer : ISControl
             {
                 // Check for unknown/custom type at beginning of declaration
                 // If next token after names is a custom type, skip this declaration
-                if (_streamer.Current?.Type != KEYWORDS)
+                if (_streamer.Current is { Type: not KEYWORDS } stray)
                 {
-                    // Skip this entire declaration until ';'
+                    // A declaration opens with its object class (or `type`, `alias`, …): text that starts a
+                    // declaration without one (`kmila_broken;`) is skipped up to its ';', with GHDL's error at its
+                    // line (M10, rule 26). The rest of a declaration another reader left unread is skipped as before.
+                    if (_streamer.Previous is null or { Value: ";" or "is" })
+                        _comparator.Diagnostics.AddConformance("GHDL-OBJECT-CLASS-EXPECTED", stray,
+                            "object class keyword such as 'variable' is expected", "ignores this declaration up to its ';'", broken: true);
                     _streamer.SkipPastSemicolon();
                     continue;
                 }
@@ -310,7 +316,7 @@ public class VariableSyntetizer : ISControl
             Constants.PortType portType = Constants.PortType.IN; // Default per VHDL spec
             if (_isPort || _isGeneric)
             {
-                string currentVal = _streamer.Current?.Value?.ToLower() ?? "";
+                string currentVal = _streamer.Current?.Value?.ToLowerInvariant() ?? "";
                 if (currentVal == "in" || currentVal == "out" || currentVal == "inout" || currentVal == "buffer")
                 {
                     // Direction keyword present - parse it
@@ -326,7 +332,7 @@ public class VariableSyntetizer : ISControl
                 }
                 // If no direction keyword, portType stays as IN (default)
             }
-            else if (varType.ToLower() == "constant")
+            else if (varType.ToLowerInvariant() == "constant")
             {
                 portType = Constants.PortType.IN;
             }
@@ -440,7 +446,7 @@ public class VariableSyntetizer : ISControl
 
             // v0.13.0: Handle 'bus' keyword for guarded signals (e.g., signal x : std_logic_vector bus := ...)
             // The 'bus' keyword appears after the type to indicate a guarded/resolved signal
-            if (_streamer.Current?.Value?.ToLower() == "bus")
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "bus")
             {
                 _streamer.MoveNext(); // Skip 'bus' keyword
             }
@@ -468,7 +474,7 @@ public class VariableSyntetizer : ISControl
                 _currentShape = prevShape;
             }
             // Handle "after" clause (skip it for now - temporal simulation not implemented)
-            if (_streamer.Current?.Value?.ToLower() == "after")
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "after")
             {
                 SkipAfterClause();
             }
@@ -557,7 +563,7 @@ public class VariableSyntetizer : ISControl
         while (_streamer.Current != null)
         {
             string? currentVal = _streamer.Current?.Value;
-            string? currentValLower = currentVal?.ToLower();
+            string? currentValLower = currentVal?.ToLowerInvariant();
 
             // Check for terminators only at depth 0
             if (parenDepth == 0)
@@ -721,8 +727,8 @@ public class VariableSyntetizer : ISControl
             value = ParseAggregateOrExpression();
         }
         // Check for hex literal like x"FF"
-        else if (_streamer.Current?.Value?.ToLower().StartsWith("x\"") == true ||
-                 _streamer.Current?.Value?.StartsWith("X\"") == true)
+        else if (_streamer.Current?.Value?.ToLowerInvariant().StartsWith("x\"", StringComparison.Ordinal) == true ||
+                 _streamer.Current?.Value?.StartsWith("X\"", StringComparison.Ordinal) == true)
         {
             value = ParseHexLiteral(_streamer.Current.Value);
             _streamer.MoveNext();
@@ -745,7 +751,7 @@ public class VariableSyntetizer : ISControl
         // Check for boolean or keyword literal
         else if (_streamer.Current?.Type == KEYWORDS)
         {
-            value = _streamer.Current.Value?.ToLower() == "true";
+            value = _streamer.Current.Value?.ToLowerInvariant() == "true";
             _streamer.MoveNext();
         }
         // Function call (`init_matrix(ROWS, COLS, x)`, `to_signed(0, W)`): evaluated
@@ -804,7 +810,7 @@ public class VariableSyntetizer : ISControl
             {
                 rightValue = ParseAggregateOrExpression();
             }
-            else if (_streamer.Current?.Value?.ToLower().StartsWith("x\"") == true)
+            else if (_streamer.Current?.Value?.ToLowerInvariant().StartsWith("x\"", StringComparison.Ordinal) == true)
             {
                 rightValue = ParseHexLiteral(_streamer.Current.Value);
                 _streamer.MoveNext();
@@ -907,7 +913,7 @@ public class VariableSyntetizer : ISControl
     private object ParseAggregateOrExpression()
     {
         // Check for 'others' keyword
-        if (_streamer.Peek()?.Value?.ToLower() == "others")
+        if (_streamer.Peek()?.Value?.ToLowerInvariant() == "others")
         {
             _streamer.MoveNext(); // consume '('
             _streamer.MoveNext(); // consume 'others'
@@ -998,7 +1004,7 @@ public class VariableSyntetizer : ISControl
         while (_streamer.Current != null)
         {
             ParseTrace.Step(ref _iter, _streamer, _currentCt);
-            string val = _streamer.Current.Value.ToLower();
+            string val = _streamer.Current.Value.ToLowerInvariant();
 
             // Safety check: if we hit 'begin', we've gone too far
             if (val == "begin" || val == _breaker)
@@ -1011,7 +1017,7 @@ public class VariableSyntetizer : ISControl
                 _streamer.MoveNext(); // skip 'end'
                 if (_streamer.Current == null) break;
 
-                string nextVal = _streamer.Current.Value.ToLower();
+                string nextVal = _streamer.Current.Value.ToLowerInvariant();
                 if (nextVal == "component" || _streamer.Current.Type == IDENTIFIERS)
                 {
                     _streamer.MoveNext(); // skip 'component' or component name
@@ -1418,7 +1424,7 @@ public class VariableSyntetizer : ISControl
         else if (dataType == Constants.DATATYPES.INTEGER || dataType == Constants.DATATYPES.NATURAL ||
                  dataTypeStr == "positive")
         {
-            if (_streamer.Current?.Value?.ToLower() == "range")
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "range")
             {
                 _streamer.Expect(KEYWORDS); // consume "range"
                 // F-G-02 fix (session 8, 2026-07-09): scoped
@@ -1449,10 +1455,10 @@ public class VariableSyntetizer : ISControl
         else if (dataType == Constants.DATATYPES.RANGE)
         {
             object varValue = GetVariableValue();
-            int initial = Convert.ToInt32(varValue);
+            int initial = Convert.ToInt32(varValue, CultureInfo.InvariantCulture);
             _streamer.Expect(KEYWORDS);
             varValue = GetVariableValue();
-            int end = Convert.ToInt32(varValue);
+            int end = Convert.ToInt32(varValue, CultureInfo.InvariantCulture);
             VectorSize = Math.Abs(end - initial);
         }
         // Handle custom types from registry
@@ -1652,7 +1658,7 @@ public class VariableSyntetizer : ISControl
     private void ParseTypeDeclaration()
     {
         // Skip 'type' keyword
-        if (_streamer.Current?.Value.ToLower() == "type")
+        if (_streamer.Current?.Value.ToLowerInvariant() == "type")
         {
             _streamer.MoveNext();
         }
@@ -1662,13 +1668,13 @@ public class VariableSyntetizer : ISControl
         _streamer.MoveNext(); // skip type name
 
         // Skip 'is' keyword
-        if (_streamer.Current?.Value.ToLower() == "is")
+        if (_streamer.Current?.Value.ToLowerInvariant() == "is")
         {
             _streamer.MoveNext();
         }
 
         // Determine type kind based on next token
-        string nextToken = _streamer.Current?.Value.ToLower() ?? "";
+        string nextToken = _streamer.Current?.Value.ToLowerInvariant() ?? "";
 
         TypeDefinition? typeDef = null;
 
@@ -2255,7 +2261,7 @@ public class VariableSyntetizer : ISControl
         // Get the function name (case-preserved for the registry, lowered
         // for matching the closing `end <name>;` token below).
         string functionNameRaw = _streamer.Current?.Value ?? "";
-        string functionName    = functionNameRaw.ToLower();
+        string functionName    = functionNameRaw.ToLowerInvariant();
         _streamer.MoveNext(); // consume function name
 
         // Bench bug #19 follow-up: parse parameter list + return type + body
@@ -2274,7 +2280,7 @@ public class VariableSyntetizer : ISControl
         }
         var (region, seen) = SubprogramRegion(functionNameRaw, parameters);
 
-        if (_streamer.Current?.Value?.ToLower() == "return")
+        if (_streamer.Current?.Value?.ToLowerInvariant() == "return")
         {
             _streamer.MoveNext(); // consume 'return'
             string retTypeTok = _streamer.Current?.Value ?? "std_logic";
@@ -2325,7 +2331,7 @@ public class VariableSyntetizer : ISControl
         // Look ahead for `is`, then capture body tokens from the
         // architecture-level `begin` to the matching `end`. Inner if/case/
         // loop blocks have their own `begin`/`end` pairs so we count depth.
-        if (_streamer.Current?.Value?.ToLower() == "is")
+        if (_streamer.Current?.Value?.ToLowerInvariant() == "is")
         {
             _streamer.MoveNext();
         }
@@ -2335,7 +2341,7 @@ public class VariableSyntetizer : ISControl
         // vectors, records), constant bounds and initial values (G54: a local
         // `m : mem_t` was untyped and the function returned '0').
         var localVariables = ParseSubprogramLocals(parameters, seen, region);
-        if (_streamer.Current?.Value?.ToLower() == "begin")
+        if (_streamer.Current?.Value?.ToLowerInvariant() == "begin")
         {
             _streamer.MoveNext(); // consume 'begin'
         }
@@ -2359,7 +2365,7 @@ public class VariableSyntetizer : ISControl
         {
             ParseTrace.Step(ref _fnIter, _streamer, _currentCt);
             string val = _streamer.Current.Value ?? string.Empty;
-            string low = val.ToLower();
+            string low = val.ToLowerInvariant();
             if (low == "wait") inWait = true;
             else if (val == ";") inWait = false;
 
@@ -2372,7 +2378,7 @@ public class VariableSyntetizer : ISControl
                 bodyTokens.Add(_streamer.Current);
                 _streamer.MoveNext();
                 while (_streamer.Current != null
-                    && _streamer.Current.Value?.ToLower() != "loop")
+                    && _streamer.Current.Value?.ToLowerInvariant() != "loop")
                 {
                     ParseTrace.Step(ref _fnIter, _streamer, _currentCt);
                     bodyTokens.Add(_streamer.Current);
@@ -2454,12 +2460,12 @@ public class VariableSyntetizer : ISControl
         }
 
         // Now consume the closing `end function;` / `end <name>;` tokens.
-        if (_streamer.Current?.Value?.ToLower() == "end")
+        if (_streamer.Current?.Value?.ToLowerInvariant() == "end")
         {
             _streamer.MoveNext();
         }
-        if (_streamer.Current?.Value?.ToLower() == "function" ||
-            (_streamer.Current?.Value?.ToLower() == functionName))
+        if (_streamer.Current?.Value?.ToLowerInvariant() == "function" ||
+            (_streamer.Current?.Value?.ToLowerInvariant() == functionName))
         {
             _streamer.MoveNext();
         }
@@ -2510,7 +2516,7 @@ public class VariableSyntetizer : ISControl
 
             // Optional mode (`in`/`out`/`inout`).
             ParameterMode mode = ParameterMode.In;
-            string modeTok = _streamer.Current?.Value?.ToLower() ?? string.Empty;
+            string modeTok = _streamer.Current?.Value?.ToLowerInvariant() ?? string.Empty;
             if (modeTok == "in" || modeTok == "out" || modeTok == "inout")
             {
                 mode = modeTok switch
@@ -2618,7 +2624,7 @@ public class VariableSyntetizer : ISControl
 
         // Get the procedure name (case-preserved + lowered for matching).
         string procedureNameRaw = _streamer.Current?.Value ?? "";
-        string procedureName    = procedureNameRaw.ToLower();
+        string procedureName    = procedureNameRaw.ToLowerInvariant();
         _streamer.MoveNext(); // consume procedure name
 
         // F-G-12 (2026-07-18): capture parameters + body tokens so
@@ -2641,7 +2647,7 @@ public class VariableSyntetizer : ISControl
             _streamer.MoveNext();
             return;
         }
-        if (_streamer.Current?.Value?.ToLower() == "is")
+        if (_streamer.Current?.Value?.ToLowerInvariant() == "is")
         {
             _streamer.MoveNext();
         }
@@ -2650,7 +2656,7 @@ public class VariableSyntetizer : ISControl
         // body-opening 'begin', read like a function's (G94: a local `l : line`
         // was skipped, so `write(l, …)` in the body found no `l`).
         var localVariables = ParseSubprogramLocals(parameters, seen, region);
-        if (_streamer.Current?.Value?.ToLower() == "begin")
+        if (_streamer.Current?.Value?.ToLowerInvariant() == "begin")
         {
             _streamer.MoveNext();
         }
@@ -2671,7 +2677,7 @@ public class VariableSyntetizer : ISControl
         {
             ParseTrace.Step(ref _bodyIter, _streamer, _currentCt);
             string val = _streamer.Current.Value ?? string.Empty;
-            string low = val.ToLower();
+            string low = val.ToLowerInvariant();
 
             if (low == "end")
             {
@@ -2682,7 +2688,7 @@ public class VariableSyntetizer : ISControl
                 // captured as normal body content.
                 var here = _streamer.Current;
                 _streamer.MoveNext();
-                string? next = _streamer.Current?.Value?.ToLower();
+                string? next = _streamer.Current?.Value?.ToLowerInvariant();
                 if (next == "procedure" || next == procedureName)
                 {
                     // Consume `end`, `procedure`/<name>, optional
@@ -2731,9 +2737,9 @@ public class VariableSyntetizer : ISControl
         // still make progress instead of dying at the very next token.
         if (!consumedEnd)
         {
-            if (_streamer.Current?.Value?.ToLower() == "end") _streamer.MoveNext();
-            if (_streamer.Current?.Value?.ToLower() == "procedure" ||
-                _streamer.Current?.Value?.ToLower() == procedureName)
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "end") _streamer.MoveNext();
+            if (_streamer.Current?.Value?.ToLowerInvariant() == "procedure" ||
+                _streamer.Current?.Value?.ToLowerInvariant() == procedureName)
                 _streamer.MoveNext();
             if (_streamer.Current?.Type == IDENTIFIERS) _streamer.MoveNext();
             if (_streamer.Current?.Value == ";") _streamer.MoveNext();

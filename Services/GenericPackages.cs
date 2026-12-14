@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Parser.Models;
@@ -145,13 +146,13 @@ public static partial class GenericPackages
         var values = Bind(instance, g);
         var text = new StringBuilder();
         text.Append(g.Context.Trim()).Append('\n');
-        text.Append($"package {instance.Name} is\n");
-        foreach (var c in g.Generics.Where(c => !c.IsPackage)) text.Append($"  constant {c.Name} : {c.Type} := {values[c.Name]};\n");
-        text.Append(g.Declarations.Trim()).Append($"\nend package {instance.Name};\n");
+        text.Append(CultureInfo.InvariantCulture, $"package {instance.Name} is\n");
+        foreach (var c in g.Generics.Where(c => !c.IsPackage)) text.Append(CultureInfo.InvariantCulture, $"  constant {c.Name} : {c.Type} := {values[c.Name]};\n");
+        text.Append(g.Declarations.Trim()).Append(CultureInfo.InvariantCulture, $"\nend package {instance.Name};\n");
         if (g.Body is { } body)
         {
             text.Append(g.BodyContext.Trim()).Append('\n');
-            text.Append($"package body {instance.Name} is\n").Append(body.Trim()).Append($"\nend package body {instance.Name};\n");
+            text.Append(CultureInfo.InvariantCulture, $"package body {instance.Name} is\n").Append(body.Trim()).Append(CultureInfo.InvariantCulture, $"\nend package body {instance.Name};\n");
         }
         return text.ToString();
     }

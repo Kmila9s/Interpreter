@@ -102,6 +102,9 @@ public static class VhdlDesignAdapter
         // The implicit signals the statements read (`S'delayed(T)`, LRM 16.2.3, G145) are signals of the design,
         // each driven by its equivalent process (`R <= transport S after T`), a concurrent unit like any other.
         // A concurrent assignment is lowered once, here: its body gives both what it reads and its unit.
+        // The signals of each copy of a generate's body (v3.2.8 L2): described so that its statements name them apart (one
+        // object per iteration); the run reads them through the parser's objects, as before.
+        foreach (var local in GenerateBlock.LocalsOf(arch.Tasks)) scope.Declare(local, v => VhdlTypes.SignalOf(v, IrObjectKind.Signal));
         var tasks = GenerateBlock.Flatten(arch.Tasks).Select(t => (Task: t, Body: t is IAssignment ? VhdlStatementLowering.Lower([t]) : null)).ToList();
         var implicitSignals = tasks.SelectMany(t => IrWalk.Descendants(t.Body ?? (t.Task as Process)?.Statements ?? []))
             .SelectMany(s => IrReads.Objects(s.ReadItems)).OfType<ImplicitSignal>().Distinct().ToList();

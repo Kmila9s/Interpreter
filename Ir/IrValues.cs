@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Numerics;
 using Interpreter.Models;
 
@@ -29,7 +30,7 @@ public static class IrValues
         double d => IrValue.Real(d),
         char c when type is IrTypeKind.Logic or IrTypeKind.Bit && StdLogic.Values.IndexOf(c) >= 0 => IrValue.Logic(c),
         string s => OfText(s, type, enumLiterals),
-        _ => IrValue.Text(Convert.ToString(value) ?? string.Empty),
+        _ => IrValue.Text(Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty),
     };
 
     private static IrValue OfText(string s, IrTypeKind type, IReadOnlyList<string>? enumLiterals)

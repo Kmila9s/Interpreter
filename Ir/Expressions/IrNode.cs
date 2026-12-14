@@ -58,6 +58,15 @@ public sealed record IrSlice(IrNode Source, IrNode Left, IrNode Right, bool Down
 /// <summary>A record field: <c>source.field</c>.</summary>
 public sealed record IrField(IrNode Source, string Field, IrTypeKind Type, int Width) : IrNode(Type, Width)
 {
+    /// <summary>
+    /// Where the field's bits start in the record's value, counted from its leftmost (most significant) bit — the record's
+    /// fields packed in declaration order, the first one leftmost —; -1 when the record's layout is not known (v3.2.8 L2).
+    /// </summary>
+    public int Offset { get; init; } = -1;
+
+    /// <summary>What the chain of fields reads from: <c>r</c> in <c>r.a.b</c>, <c>t(i)</c> in <c>t(i).a</c>.</summary>
+    internal IrNode Root => Source is IrField inner ? inner.Root : Source;
+
     /// <inheritdoc />
     public override IReadOnlyList<IrNode> Children => [Source];
 

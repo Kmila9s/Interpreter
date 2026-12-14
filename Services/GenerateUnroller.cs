@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Interpreter.Models;
@@ -146,10 +147,10 @@ internal static class GenerateUnroller
             var labels = OwnLabels(statements).ToList();
             foreach (var value in iterations)
             {
-                string suffix = g.IsFor ? $"({value})" : "";
-                string prefix = g.IsFor ? $"{g.Label}__{(value < 0 ? "m" + (-value) : value.ToString())}__" : $"{g.Label}__";
+                string suffix = g.IsFor ? string.Create(CultureInfo.InvariantCulture, $"({value})") : "";
+                string prefix = g.IsFor ? $"{g.Label}__{(value < 0 ? "m" + (-value) : value.ToString(CultureInfo.InvariantCulture))}__" : $"{g.Label}__";
                 var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                if (parameter != null) map[parameter] = value < 0 ? $"({value})" : value.ToString();
+                if (parameter != null) map[parameter] = value < 0 ? string.Create(CultureInfo.InvariantCulture, $"({value})") : value.ToString(CultureInfo.InvariantCulture);
                 foreach (var name in names)
                 {
                     map[name] = prefix + name;
@@ -161,12 +162,12 @@ internal static class GenerateUnroller
                 if (decl.Trim().Length > 0)
                 {
                     declSb.AppendLine();
-                    declSb.AppendLine($"  -- ↓ declarations of generate {g.Label}{suffix}");
+                    declSb.AppendLine(CultureInfo.InvariantCulture, $"  -- ↓ declarations of generate {g.Label}{suffix}");
                     declSb.Append(VhdlUnitText.RenameTokens(decl, map));
                 }
                 string copy = VhdlUnitText.RenameTokens(statements, map);
                 sb.AppendLine();
-                sb.AppendLine($"  -- ↓ generate {g.Label}{suffix}");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  -- ↓ generate {g.Label}{suffix}");
                 sb.Append(UnrollRegion(copy, lookup, declSb, locals));
                 sb.AppendLine();
             }

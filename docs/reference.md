@@ -1390,6 +1390,23 @@ while (_streamer.Current != null)
 
 ## 10. Changelog
 
+### Version 3.2.8 (2026-12-13) — end of Phase 2: neutral seams, invariant culture, LUT causes below yosys fixed
+
+Bench VCDs unchanged (hashes identical to `2026-11-24-v320`; per-delta traces identical, serial and parallel).
+
+*   **Neutral engine:** `Services/Execution` and `DeltaCycleEngine` no longer use `Interpreter.Repositories`; what is still VHDL in the engine is inventoried with its Phase 3 stage.
+*   **Culture:** every case change, comparison and number format is invariant or ordinal (CA1304/1305/1309/1310/1311 are errors); `tr_TR` no longer breaks identifiers with `I`.
+*   **G152:** a design function hides a predefined one only where its package is visible.
+*   **Choices:** `CaseChoice.Prepared` (clean text and integer) is computed when a choice is compiled and once per selection for the selector; one comparison rule.
+*   **`EvalContext.Locate`:** cell and object in one walk (`Read`, `ReadPacked`, `Write`); `Activation.Step` replaces `ValueOf`.
+*   **Synthesis (LUT estimate against yosys):**
+    *   `IrField.Offset`: a field of an element read with a variable index is cut from that element;
+    *   a record field written alone keeps its width (`Signal.Layout`);
+    *   a memory written by field (`RAM_WRITE` with `FieldBits`) and reset by field stays a memory;
+    *   the same memory read in two processes is one mux;
+    *   an element of an integer array read with a constant index has the element's width, and `IrSignal.ElementSigned` makes `to_integer(signed)` signed;
+    *   signals declared in a `generate` are one net per copy (`GenerateBlock.Locals` in the IR scope; simulation unchanged).
+
 ### Version 3.2.7 (2026-12-11) — explicit contexts, names by scope, LUT estimate within yosys
 
 Bench VCDs unchanged (hashes identical to `2026-11-24-v320`).
