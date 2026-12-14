@@ -64,6 +64,9 @@ public sealed record IrField(IrNode Source, string Field, IrTypeKind Type, int W
     /// </summary>
     public int Offset { get; init; } = -1;
 
+    /// <summary>What the chain of fields reads from: <c>r</c> in <c>r.a.b</c>, <c>t(i)</c> in <c>t(i).a</c>.</summary>
+    internal IrNode Root => Source is IrField inner ? inner.Root : Source;
+
     /// <inheritdoc />
     public override IReadOnlyList<IrNode> Children => [Source];
 

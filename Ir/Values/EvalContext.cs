@@ -68,11 +68,7 @@ public sealed class EvalContext
     /// subprogram's formal, local or loop parameter — its cell in the innermost call of its body (for a signal
     /// formal, the actual signal), followed while that is a slot of an outer call (v3.2.7 C3b).
     /// </summary>
-    public Parser.Models.Variable ObjectOf(Parser.Models.Variable v)
-    {
-        while (v.SlotOwner is Models.SubprogramBody && Models.Activation.CellOf(Activation, v) is { } cell) v = cell;
-        return v;
-    }
+    public Parser.Models.Variable ObjectOf(Parser.Models.Variable v) => Locate(v).Object;
 
     /// <summary>
     /// The object whose shape (range, direction, width) <paramref name="v"/> has in this run now: for a slot whose range

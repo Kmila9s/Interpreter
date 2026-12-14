@@ -240,10 +240,11 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     }
 
     /// <summary>
-    /// A write of the constant part <paramref name="high"/>..<paramref name="low"/> (an element, a
-    /// slice) puts those bits into the object's whole value: one register per object, not one per part.
+    /// A write of a constant part (an element, a slice: <paramref name="selectors"/>, or the flat
+    /// <paramref name="bits"/> of a field of a constant word) puts those bits into the object's whole value:
+    /// one register per object, not one per part.
     /// </summary>
-    private void Insert(IrSignal signal, string selectors, Net part, (long High, long Low)? bits = null)
+    private void Insert(IrSignal signal, string selectors, Net part, (long High, long Low)? bits)
     {
         var whole = DriveKey.Whole(signal);
         var before = Current(whole);
@@ -384,9 +385,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     {
         int element = signal.ElementWidth, words = signal.Length;
         if (element <= 0 || words <= 0 || FieldBits(path, element) is not var (high, low)) return null;
-        var node = path;
-        while (node is IrField f) node = f.Source;
-        if (node is not IrIndex word || expressions.Fold(word.Index) is not long k) return null;
+        if (path is not IrField { Root: IrIndex word } || expressions.Fold(word.Index) is not long k) return null;
         long at = (k % words + words) % words;
         return (at * element + high, at * element + low);
     }

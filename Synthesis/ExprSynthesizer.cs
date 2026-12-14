@@ -116,9 +116,6 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         var (signal, source) = SourceOf(node.Source);
         if (fixedIndex is long k && signal is not null)
         {
-            // An element whose type has no width of its own in the IR (an integer of an array of integers): the array's
-            // element width (v3.2.8 L2; before, one bit: COEFFICIENTS(i) of a FIR read as its lowest bit).
-            if (node.Width <= 0 && signal.ElementWidth > 1) width = signal.ElementWidth;
             var y = ctx.NewInternal(width, SourceLine);
             ctx.AddCell(CellKind.BUF, [new Pin("A", source.Id)], [new Pin("Y", y.Id)], SourceLine,
                 SynthWidth.PartAttributes("slice", $"{k}:{k}", signal));
@@ -215,12 +212,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
     }
 
     // True for `r.f`, `r.f.g`: fields of a record object, each a net of its own.
-    private static bool IsObjectField(IrField node) => node.Source switch
-    {
-        IrRef => true,
-        IrField inner => IsObjectField(inner),
-        _ => false,
-    };
+    private static bool IsObjectField(IrField node) => node.Root is IrRef;
 
     public Net Visit(IrUnary node)
     {
