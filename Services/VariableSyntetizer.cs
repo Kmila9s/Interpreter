@@ -250,9 +250,14 @@ public class VariableSyntetizer : ISControl
             {
                 // Check for unknown/custom type at beginning of declaration
                 // If next token after names is a custom type, skip this declaration
-                if (_streamer.Current?.Type != KEYWORDS)
+                if (_streamer.Current is { Type: not KEYWORDS } stray)
                 {
-                    // Skip this entire declaration until ';'
+                    // A declaration opens with its object class (or `type`, `alias`, …): text that starts a
+                    // declaration without one (`kmila_broken;`) is skipped up to its ';', with GHDL's error at its
+                    // line (M10, rule 26). The rest of a declaration another reader left unread is skipped as before.
+                    if (_streamer.Previous is null or { Value: ";" or "is" })
+                        _comparator.Diagnostics.AddConformance("GHDL-OBJECT-CLASS-EXPECTED", stray,
+                            "object class keyword such as 'variable' is expected", "ignores this declaration up to its ';'", broken: true);
                     _streamer.SkipPastSemicolon();
                     continue;
                 }
