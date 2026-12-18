@@ -1,10 +1,9 @@
 using Interpreter.Ir.Expressions;
-using Interpreter.Repositories;
-using Interpreter.Services;
-using Interpreter.Services.Execution;
 using Parser.Models;
+using Interpreter.Engine.Execution;
+using Interpreter.Vhdl.Readers;
 
-namespace Interpreter.Ir;
+namespace Interpreter.Ir.Statements;
 
 /// <summary>
 /// <c>wait [on …] [until …] [for …]</c>: suspends the process (the engine decides when it resumes). Its clauses are
@@ -17,7 +16,7 @@ public sealed class IrWait : IrStatement
     private readonly Variable[] _whole;
     private readonly SensitivityPart[] _parts;
     private readonly IrExpr? _condition;
-    private readonly Models.TimeExpr? _delay;   // a timeout read each time the wait runs (G112); null when fixed or none
+    private readonly Interpreter.Vhdl.Models.TimeExpr? _delay;   // a timeout read each time the wait runs (G112); null when fixed or none
     private readonly long _delayFs;
     private readonly bool _timed;
     private readonly bool _onEvents;
@@ -26,7 +25,7 @@ public sealed class IrWait : IrStatement
     private readonly bool _readsFormals;      // a subprogram's slot is among its objects: its signals depend on the call
 
     private IrWait(Variable[] sensitivity, Variable[] whole, SensitivityPart[] parts, IrExpr? condition,
-        Models.TimeExpr? delay, long delayFs, bool timed, bool conditional, bool forever)
+        Interpreter.Vhdl.Models.TimeExpr? delay, long delayFs, bool timed, bool conditional, bool forever)
     {
         _sensitivity = sensitivity;
         _whole = whole;
@@ -38,7 +37,7 @@ public sealed class IrWait : IrStatement
         _onEvents = conditional;
         _forever = forever;
         _partReads = [.. parts.Select(p => p.Value)];
-        _readsFormals = sensitivity.Any(v => v.SlotOwner is Models.SubprogramBody);
+        _readsFormals = sensitivity.Any(v => v.SlotOwner is Interpreter.Vhdl.Models.SubprogramBody);
     }
 
     /// <summary>The wait the front-end read.</summary>
@@ -86,7 +85,7 @@ public sealed class IrWait : IrStatement
             if (_condition is null && _parts.Length == 0 && _sensitivity.Length > 0) parts.Add("on " + string.Join(", ", _sensitivity.Select(v => v.Name)));
             else if (_parts.Length > 0) parts.Add("on " + string.Join(", ", _whole.Select(v => v.Name).Concat(_parts.Select(p => p.Text))));
             if (_condition is { } c) parts.Add("until " + c.Text);
-            if (_timed) parts.Add($"for {(TimeoutFs is long fs ? Models.PhysicalTime.Readable((ulong)fs) : "…")}");
+            if (_timed) parts.Add($"for {(TimeoutFs is long fs ? Interpreter.Vhdl.Models.PhysicalTime.Readable((ulong)fs) : "…")}");
             return string.Join(" ", parts);
         }
     }
@@ -105,7 +104,7 @@ public sealed class IrWait : IrStatement
         !_timed ? 0
         : _delay is null ? _delayFs
         : _delay.TryEvaluateFs(ctx, out long fs) ? fs
-        : throw new Models.SimulationRuntimeException("the delay of this 'wait for' is not a time now (its expression read a value without a time unit)", SourceLine);
+        : throw new Interpreter.Engine.Models.SimulationRuntimeException("the delay of this 'wait for' is not a time now (its expression read a value without a time unit)", SourceLine);
 
     /// <summary>
     /// True when the process may resume: the <c>until</c> condition holds, or — for <c>wait on</c> without a
@@ -128,7 +127,7 @@ public sealed class IrWait : IrStatement
         List<IrExpr>? parts = null;
         foreach (var v in _sensitivity)
         {
-            if (Models.Activation.PartReadOf(ctx.Activation, v) is { } actual)
+            if (Interpreter.Vhdl.Models.Activation.PartReadOf(ctx.Activation, v) is { } actual)
             {
                 foreach (var o in IrReads.Objects(actual.Postfix)) Add(all, store.SignalOf(ctx.ObjectOf(o)));
                 (parts ??= [.. _partReads]).Add(actual);

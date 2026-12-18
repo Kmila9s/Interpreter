@@ -59,7 +59,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
 
     /// <summary>
     /// <paramref name="l"/> <paramref name="op"/> <paramref name="r"/> by the simulator's integer rule
-    /// (<see cref="Models.IntegerArithmetic"/>); null when it is not folded here: a zero divisor
+    /// (<see cref="Interpreter.Vhdl.Models.IntegerArithmetic"/>); null when it is not folded here: a zero divisor
     /// (the simulator's run-time error, left to the netlist's divider cell), an exponent out of
     /// 0..62 or a power beyond 64 bits, or an operator that is not arithmetic.
     /// </summary>
@@ -67,12 +67,12 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
     {
         IrOp.Div or IrOp.Mod or IrOp.Rem when r == 0 => null,
         IrOp.Pow when r is < 0 or >= 63 => null,
-        IrOp.Pow => Models.LogicVector.Apply(symbol, l, r) is var p && p >= long.MinValue && p <= long.MaxValue ? (long)p : null,
-        IrOp.Add or IrOp.Sub or IrOp.Mul or IrOp.Div or IrOp.Mod or IrOp.Rem => Models.IntegerArithmetic.Apply(symbol, l, r),
+        IrOp.Pow => Interpreter.Engine.Models.LogicVector.Apply(symbol, l, r) is var p && p >= long.MinValue && p <= long.MaxValue ? (long)p : null,
+        IrOp.Add or IrOp.Sub or IrOp.Mul or IrOp.Div or IrOp.Mod or IrOp.Rem => Interpreter.Vhdl.Models.IntegerArithmetic.Apply(symbol, l, r),
         _ => null,
     };
 
-    private static long? Number(object? value) => Models.HdlLiteral.TryInteger(value, out long n) ? n : null;
+    private static long? Number(object? value) => Interpreter.Vhdl.Models.HdlLiteral.TryInteger(value, out long n) ? n : null;
 
     public Net Visit(IrConst node)
     {
@@ -109,7 +109,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         if (node.Source is IrRef { Signal: { } formal } && frame.Actual(formal) is { } actual)
         {
             // A part of a formal is that part of its actual, read where the call is.
-            if (fixedIndex is long at) return actual.Caller.Of(node with { Source = actual.Node, Index = Ir.Vhdl.VhdlExpressionTree.Number(at) });
+            if (fixedIndex is long at) return actual.Caller.Of(node with { Source = actual.Node, Index = Interpreter.Vhdl.Lowering.VhdlExpressionTree.Number(at) });
             var whole = actual.Caller.Of(actual.Node);
             return Select(whole, Of(node.Index), width, formal.Name);
         }
@@ -182,7 +182,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         if (Fold(node.Left) is not long l || Fold(node.Right) is not long r)
             throw new SynthesisUnsupported(Line, $"slice of '{(node.Source as IrRef)?.Name ?? "an expression"}'", "its bounds are not constant here");
         if (node.Source is IrRef { Signal: { } formal } && frame.Actual(formal) is { } actual)
-            return actual.Caller.Of(node with { Source = actual.Node, Left = Ir.Vhdl.VhdlExpressionTree.Number(l), Right = Ir.Vhdl.VhdlExpressionTree.Number(r) });
+            return actual.Caller.Of(node with { Source = actual.Node, Left = Interpreter.Vhdl.Lowering.VhdlExpressionTree.Number(l), Right = Interpreter.Vhdl.Lowering.VhdlExpressionTree.Number(r) });
         var (signal, whole) = SourceOf(node.Source);
         int high = (int)Math.Max(l, r), low = (int)Math.Min(l, r);
         return Cut(whole, high, low, high - low + 1);
@@ -302,7 +302,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
     /// <summary>The bits of a constant net as written, exactly as wide as the net; null for anything else.</summary>
     private static string? ConstantBits(Net net) =>
         net.Origin == NetOrigin.Constant && net.ConstValue?.Trim('"', '\'') is { } bits
-        && bits.Length == net.Width && Models.StdLogic.IsVector(bits) ? bits : null;
+        && bits.Length == net.Width && Interpreter.Vhdl.Models.StdLogic.IsVector(bits) ? bits : null;
 
     /// <summary>The cell of a two-operand operator (a concatenation is a CONCAT joining its inputs, attribute <c>Op=&amp;</c>).</summary>
     internal static CellKind Kind(IrOp op) => op switch
@@ -384,7 +384,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             {
                 var y = ctx.NewInternal(1, SourceLine);
                 var attrs = node.TimeFs is long fs
-                    ? new Dictionary<string, string> { ["TimeNs"] = (fs / (double)Models.PhysicalTime.FsPerNs).ToString(CultureInfo.InvariantCulture) }
+                    ? new Dictionary<string, string> { ["TimeNs"] = (fs / (double)Interpreter.Vhdl.Models.PhysicalTime.FsPerNs).ToString(CultureInfo.InvariantCulture) }
                     : null;
                 ctx.AddCell(CellKind.STABLE, [new Pin("Src", src.Id)], [new Pin("Y", y.Id)], SourceLine, attrs);
                 return y;
@@ -407,7 +407,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             && node.Elements.Select(e => Fold(e.Value)).ToList() is var values && values.All(v => v is not null))
         {
             int element = width / node.Elements.Count;
-            string table = string.Concat(values.Select(v => Interpreter.Models.LogicVector.FromInteger(v!.Value, element)));
+            string table = string.Concat(values.Select(v => Interpreter.Engine.Models.LogicVector.FromInteger(v!.Value, element)));
             return ctx.Constant(table, width);
         }
         var net = ctx.NewInternal(width, SourceLine);

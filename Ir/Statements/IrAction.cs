@@ -1,9 +1,8 @@
-using Interpreter.Interfaces;
 using Interpreter.Ir.Expressions;
-using Interpreter.Repositories;
-using Interpreter.Services.Execution;
+using Interpreter.Engine.Execution;
+using Interpreter.Vhdl.Readers;
 
-namespace Interpreter.Ir;
+namespace Interpreter.Ir.Statements;
 
 /// <summary>What an <see cref="IrAction"/> does.</summary>
 public enum IrActionKind

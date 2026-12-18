@@ -1,4 +1,5 @@
-using Interpreter.Models;
+using Interpreter.Vhdl.Models;
+
 
 namespace Interpreter.Ir;
 

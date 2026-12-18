@@ -1,8 +1,9 @@
-using Interpreter.Ir.Expressions;
-using Interpreter.Models;
-using Interpreter.Services;
+using Interpreter.Engine;
+using Interpreter.Engine.Models;
+using Interpreter.Vhdl.Models;
+using Interpreter.Vhdl.Semantics;
 
-namespace Interpreter.Ir;
+namespace Interpreter.Ir.Statements;
 
 /// <summary>
 /// What one branch of an assignment runs, compiled once from the front-end's assignment (v3.2.7 C5): its destination,

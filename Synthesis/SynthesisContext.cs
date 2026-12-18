@@ -1,5 +1,4 @@
 using Interpreter.Ir;
-using Parser.Models;
 using static Parser.Models.Constants;
 
 namespace Interpreter.Synthesis;
@@ -216,7 +215,7 @@ internal sealed class SynthesisContext
     public Net Integer(long value, int width)
     {
         width = Math.Max(1, width);
-        string bits = Interpreter.Models.LogicVector.FromInteger(value, width);
+        string bits = Interpreter.Engine.Models.LogicVector.FromInteger(value, width);
         if (value >= 0) return Constant(bits, width);
         // Its own net: the same bits of a non-negative value widen with 0s.
         var net = ConstantNamed($"const_{bits}_signed", bits, width, null);

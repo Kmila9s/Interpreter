@@ -1,0 +1,287 @@
+using Interpreter.Engine.Models;
+
+namespace Interpreter.Engine;
+
+/// <summary>
+/// Drives <see cref="DeltaCycleEngine"/> through a run, event by event: time is an exact
+/// number of femtoseconds, and the run jumps straight to the next instant where
+/// something can happen — the next clock edge, the next stimulus, or the next instant
+/// the design schedules itself (<see cref="DeltaCycleEngine.NextEventFs"/>: a signal
+/// update or a timed process wake).
+///
+/// <para>Skipping an idle instant changes nothing observable: both engine queues drain
+/// everything due at or before the current instant (<see cref="SignalScheduler.AdvanceTime"/>
+/// and the process-wake drain), an idle instant produces no delta, no history entry and
+/// no signal change, and the attribute state (<c>'stable(T)</c>, <c>'last_value</c>,
+/// <c>'event</c>) is timestamp-based, not visit-count based. So the run costs the
+/// number of events, not the length of the window (v3.2.3: no tick to round to).</para>
+/// </summary>
+public class SimulationRunner : IDisposable
+{
+    private DeltaCycleEngine? _engine;
+    private CancellationTokenSource _cts = new();
+    private TaskCompletionSource? _pauseTcs;
+    private volatile bool _isPaused;
+    private volatile bool _isRunning;
+
+    /// <summary>The delta cycle engine used for this simulation run.</summary>
+    public DeltaCycleEngine? Engine => _engine;
+
+    /// <summary>Whether the simulation is currently running.</summary>
+    public bool IsRunning => _isRunning;
+
+    /// <summary>Whether the simulation is currently paused.</summary>
+    public bool IsPaused => _isPaused;
+
+    /// <summary>Diagnostic: how many instants were actually visited in the last run.</summary>
+    public int VisitedInstants { get; private set; }
+
+    /// <summary>Fired when progress changes (0.0 to 100.0).</summary>
+    public event Action<double>? OnProgressChanged;
+
+    /// <summary>Fired when simulation ends. Parameter: true if completed normally, false if stopped.</summary>
+    public event Action<bool>? OnSimulationEnded;
+
+    /// <summary>Fired on error during simulation.</summary>
+    public event Action<string>? OnError;
+
+    /// <summary>The error that aborted the last <see cref="RunAsync"/> (the text <see cref="OnError"/> carries), or null when it completed or was stopped.</summary>
+    public string? Error { get; private set; }
+
+    /// <summary>
+    /// Fires once per <see cref="RunAsync"/> right after the engine is constructed and
+    /// initialised, so the UI (Replay tab) can wire pause / resume / step to it. The
+    /// reference is invalid once the run completes (pair with <see cref="OnSimulationEnded"/>).
+    /// </summary>
+    public event Action<DeltaCycleEngine>? OnEngineReady;
+
+    /// <summary>
+    /// Fires for each VHDL <c>report</c>, forwarded from <see cref="ReportBus"/> for the
+    /// lifetime of the run only (the static bus would otherwise keep stale listeners).
+    /// </summary>
+    public event Action<string>? OnReport;
+
+    /// <summary>The exception that aborted the last run (its stack is for the host's log), or null.</summary>
+    public Exception? Failure { get; private set; }
+
+    /// <summary>
+    /// Seals the trace at the last simulated instant — the end of the window
+    /// (<paramref name="durationFs"/>, simulated: the window is <c>0..durationFs</c>
+    /// inclusive, as GHDL's <c>--stop-time</c>), or the instant where the design ended the
+    /// run (<c>std.env.stop</c>/<c>finish</c>, <c>severity failure</c>) — so the trace
+    /// spans the whole run even for a stable design. Returns the error of a
+    /// <c>severity failure</c> end, else null.
+    /// </summary>
+    private static string? SealRun(DeltaCycleEngine engine, Ir.IrDesign design, ulong durationFs, ulong? endFs, string designFile)
+    {
+        // Each object's value held up to the last instant. After an end it is the last value
+        // recorded — the instant of the end is not dumped (G123) — and an object with none
+        // left (an end at 0 fs) stays without samples, as in GHDL's dump.
+        var at = new SimTime(endFs ?? durationFs, 0);
+        foreach (var signal in design.Objects)
+        {
+            if (endFs is null) engine.History.RecordChange(signal, at, engine.Read(signal));
+            else if (engine.History.LastValue(signal) is { } last) engine.History.RecordChange(signal, at, last);
+        }
+        return engine.EndRequest?.FailureMessage?.Format(designFile);
+    }
+
+    /// <summary>Runs the simulation described by <paramref name="config"/> to completion.</summary>
+    public async Task RunAsync(SimulationConfig config)
+    {
+        if (_isRunning)
+            throw new InvalidOperationException("Simulation is already running.");
+
+        _isRunning = true;
+        Error = null;
+        Failure = null;
+        _isPaused = false;
+        _cts = new CancellationTokenSource();
+
+        // Opt-in wall-clock cancel: KMILA_SIM_WALL_TIMEOUT_MS=<ms> (0/unset = off).
+        var wallEnv = Environment.GetEnvironmentVariable("KMILA_SIM_WALL_TIMEOUT_MS");
+        if (int.TryParse(wallEnv, out int wallMs) && wallMs > 0)
+        {
+            _cts.CancelAfter(TimeSpan.FromMilliseconds(wallMs));
+        }
+
+        // The run reads the registries of the load its design comes from (config.Design.Context, v3.2.7 C1) and owns
+        // its state (C2), which the engine passes to everything it evaluates (C3a).
+        var simulation = new SimulationContext();
+        simulation.Reports.OnReport += msg => OnReport?.Invoke(msg.Format(config.MessageFile));
+
+        try
+        {
+            var design = config.Design;
+            var stimuliAt = config.Stimuli
+                .GroupBy(s => s.AtFs)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            // Register signals before applying clock initial states / time-0 stimuli, so
+            // the U→initial transition is seen (rising_edge(clk) at time 0, bug #15).
+            _engine = new DeltaCycleEngine { Strict = config.Strict };
+            _engine.Initialize(design, RunSeed.Of(config), simulation);
+
+            // The runner's cancel also breaks a long delta-cycle loop inside the engine.
+            _cts.Token.Register(() => _engine?.Stop());
+
+            OnEngineReady?.Invoke(_engine);
+
+            var durationFs = config.DurationFs;
+            double lastReportedPercent = -1;
+
+            // Distinct stimulus instants in ascending order, walked by a forward pointer
+            // since the visited instant only ever increases.
+            var stimInstants = stimuliAt.Keys.OrderBy(t => t).ToList();
+            int stimIdx = 0;
+
+            // Instant 0 is always visited (initial process wakes and combinational
+            // settling live there); then the loop jumps from event to event.
+            VisitedInstants = 0;
+            ulong? endFs = null;
+            for (ulong now = 0; now <= durationFs; )
+            {
+                if (_cts.IsCancellationRequested)
+                {
+                    OnSimulationEnded?.Invoke(false);
+                    return;
+                }
+
+                if (_isPaused)
+                {
+                    _pauseTcs = new TaskCompletionSource();
+                    try { await _pauseTcs.Task; }
+                    catch (TaskCanceledException)
+                    {
+                        OnSimulationEnded?.Invoke(false);
+                        return;
+                    }
+                }
+
+                // Clocks (their initial level at time 0, then an edge every half period)
+                // and stimuli are written from outside the design at this instant.
+                _engine.AdvanceTime(now);
+                foreach (var clk in config.Clocks)
+                {
+                    if (now == 0)
+                        _engine.Deposit(clk.Signal, Ir.IrValue.Logic(clk.InitialHigh ? '1' : '0'));
+                    else if (clk.HalfPeriodFs > 0 && now % clk.HalfPeriodFs == 0)
+                        _engine.ToggleClock(clk.Signal);
+                }
+                foreach (var stim in stimuliAt.GetValueOrDefault(now) ?? [])
+                    _engine.Deposit(stim.Signal, stim.Value, stim.Part);
+
+                await _engine.RunTimeStepAsync();
+                if (_engine.EndRequest is not null) { endFs = now; break; }
+
+                // Progress by simulated-time position (it advances in jumps).
+                double percent = (double)now / Math.Max(1UL, durationFs) * 100.0;
+                double rounded = Math.Floor(percent);
+                if (rounded > lastReportedPercent)
+                {
+                    lastReportedPercent = rounded;
+                    OnProgressChanged?.Invoke(percent);
+                }
+
+                if (++VisitedInstants % 100 == 0)
+                {
+                    await Task.Yield();
+                }
+
+                ulong? next = NextEventFs(now, config, stimInstants, ref stimIdx);
+                if (next is null || next.Value > durationFs)
+                    break;
+                now = next.Value;
+            }
+
+            if (SealRun(_engine, design, durationFs, endFs, config.MessageFile) is { } failure)
+            {
+                Error = failure;
+                OnError?.Invoke(Error);
+                OnSimulationEnded?.Invoke(false);
+                return;
+            }
+
+            OnProgressChanged?.Invoke(100.0);
+            OnSimulationEnded?.Invoke(true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Failure = ex;
+            Error = RunMessage.Describe(ex, config.MessageFile, (ulong)Math.Max(0, simulation.NowFs), config.Design.LineMap);
+            OnError?.Invoke(Error);
+            OnSimulationEnded?.Invoke(false);
+        }
+        finally
+        {
+            _isRunning = false;
+            _isPaused = false;
+        }
+    }
+
+    /// <summary>
+    /// The smallest instant (fs) strictly after <paramref name="current"/> at which
+    /// anything can happen: the next edge of any clock, the next stimulus, the
+    /// next scheduled signal update, or the next timed process wake; null when no
+    /// future event exists. An engine-queued instant <c>&lt;= current</c> is clamped to
+    /// <c>current + 1</c>, so the run always progresses and never jumps past a pending wake.
+    /// </summary>
+    private ulong? NextEventFs(ulong current, SimulationConfig config, List<ulong> stimInstants, ref int stimIdx)
+    {
+        ulong? best = null;
+        void Consider(ulong candidate)
+        {
+            if (candidate <= current) candidate = current + 1;
+            if (best is null || candidate < best.Value) best = candidate;
+        }
+
+        foreach (var clk in config.Clocks)
+        {
+            ulong half = clk.HalfPeriodFs;
+            if (half == 0) continue;
+            Consider(((current / half) + 1) * half);
+        }
+
+        while (stimIdx < stimInstants.Count && stimInstants[stimIdx] <= current) stimIdx++;
+        if (stimIdx < stimInstants.Count) Consider(stimInstants[stimIdx]);
+
+        if (_engine?.NextEventFs is { } design) Consider(design);
+
+        return best;
+    }
+
+    /// <summary>Pauses the simulation.</summary>
+    public void Pause()
+    {
+        if (_isRunning && !_isPaused)
+        {
+            _isPaused = true;
+        }
+    }
+
+    /// <summary>Resumes the simulation after pause.</summary>
+    public void Resume()
+    {
+        if (_isRunning && _isPaused)
+        {
+            _isPaused = false;
+            _pauseTcs?.TrySetResult();
+        }
+    }
+
+    /// <summary>Stops the simulation.</summary>
+    public void Stop()
+    {
+        _cts.Cancel();
+        _isPaused = false;
+        _pauseTcs?.TrySetCanceled();
+    }
+
+    /// <summary>Disposes resources.</summary>
+    public void Dispose()
+    {
+        Stop();
+        _engine?.Dispose();
+        _cts.Dispose();
+    }
+}

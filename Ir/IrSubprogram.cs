@@ -1,3 +1,5 @@
+using Interpreter.Ir.Statements;
+
 namespace Interpreter.Ir;
 
 /// <summary>How a formal parameter passes its value (VHDL: <c>constant</c>, <c>variable</c>, <c>signal</c>).</summary>
@@ -30,7 +32,7 @@ public sealed record IrLocalRange(IrSignal Local, Expressions.IrNode Left, Expre
 /// <summary>
 /// A function or procedure body in the IR (v3.2.4 D): its formals, locals and statements, for
 /// synthesis (inlining) and analysis (which calls may wait). One per compiled body: the
-/// one that runs, and those compiled to describe calls with known shapes (<see cref="Models.SubprogramBody.Shaped"/>).
+/// one that runs, and those compiled to describe calls with known shapes (<see cref="Interpreter.Vhdl.Models.SubprogramBody.Shaped"/>).
 /// </summary>
 public sealed class IrSubprogram
 {

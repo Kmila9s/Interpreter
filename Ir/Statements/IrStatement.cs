@@ -1,7 +1,7 @@
 using Interpreter.Ir.Expressions;
-using Interpreter.Services.Execution;
+using Interpreter.Engine.Execution;
 
-namespace Interpreter.Ir;
+namespace Interpreter.Ir.Statements;
 
 /// <summary>
 /// One statement of a process or subprogram body in the language-neutral IR (v3.2.3). A

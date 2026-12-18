@@ -1,10 +1,10 @@
 using Interpreter.Ir.Expressions;
-using Interpreter.Ir.Vhdl;
-using Interpreter.Models;
-using Interpreter.Repositories;
-using Interpreter.Services.Execution;
+using Interpreter.Engine.Execution;
+using Interpreter.Engine.Models;
+using Interpreter.Vhdl.Lowering;
+using Interpreter.Vhdl.Readers;
 
-namespace Interpreter.Ir;
+namespace Interpreter.Ir.Statements;
 
 /// <summary>The kind of an <see cref="IrLoop"/>.</summary>
 public enum IrLoopKind

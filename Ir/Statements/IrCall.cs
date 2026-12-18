@@ -1,10 +1,9 @@
 using Interpreter.Ir.Expressions;
-using Interpreter.Ir.Vhdl;
-using Interpreter.Models;
-using Interpreter.Repositories;
-using Interpreter.Services.Execution;
+using Interpreter.Engine.Execution;
+using Interpreter.Vhdl.Lowering;
+using Interpreter.Vhdl.Readers;
 
-namespace Interpreter.Ir;
+namespace Interpreter.Ir.Statements;
 
 /// <summary>A procedure call: its body runs in a fresh activation (formals, locals, copy-out).</summary>
 public sealed class IrCall(ProcedureCallStatement call) : IrStatement

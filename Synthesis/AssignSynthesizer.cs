@@ -1,5 +1,5 @@
-using Interpreter.Ir;
 using Interpreter.Ir.Expressions;
+using Interpreter.Ir.Statements;
 
 namespace Interpreter.Synthesis;
 

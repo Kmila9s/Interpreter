@@ -1,4 +1,5 @@
-using Interpreter.Services;
+using Interpreter.Vhdl.Analysis;
+
 
 namespace Interpreter.Ir;
 

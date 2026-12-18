@@ -1,8 +1,8 @@
 using Interpreter.Ir.Expressions;
-using Interpreter.Ir.Vhdl;
-using Interpreter.Models;
-using Interpreter.Services;
 using Parser.Models;
+using Interpreter.Vhdl.Analysis;
+using Interpreter.Vhdl.Lowering;
+using Interpreter.Vhdl.Models;
 
 namespace Interpreter.Ir;
 
