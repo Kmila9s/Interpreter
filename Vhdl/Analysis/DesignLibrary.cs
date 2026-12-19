@@ -145,11 +145,8 @@ internal sealed class DesignLibrary
         var sources = new List<(string File, string Text)>();
         foreach (var path in files)
         {
-            if (!path.EndsWith(".vhd", StringComparison.OrdinalIgnoreCase) &&
-                !path.EndsWith(".vhdl", StringComparison.OrdinalIgnoreCase))
-                continue;
-            // F-G-10: never re-read an elaborator artefact (`_elaborated_<name>.vhd`).
-            if (Path.GetFileName(path).StartsWith("_elaborated_", StringComparison.OrdinalIgnoreCase))
+            // The front-end's sources only: its language's files, never an artefact Kmila wrote (F-G-10, `_elaborated_<name>.vhd`).
+            if (design.ReadsSource is { } reads && !reads(path))
                 continue;
             try { sources.Add((path, GenericPackages.Read(design, path))); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
