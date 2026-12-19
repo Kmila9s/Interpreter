@@ -1,6 +1,8 @@
 using Interpreter.Ir.Values;
-using Interpreter.Models;
-using Interpreter.Services;
+using Interpreter.Engine;
+using Interpreter.Ir.Statements;
+using Interpreter.Vhdl.Analysis;
+using Interpreter.Vhdl.Models;
 
 namespace Interpreter.Ir;
 

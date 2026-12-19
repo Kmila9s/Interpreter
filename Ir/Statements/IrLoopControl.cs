@@ -1,8 +1,7 @@
 using Interpreter.Ir.Expressions;
-using Interpreter.Models;
-using Interpreter.Services.Execution;
+using Interpreter.Engine.Execution;
 
-namespace Interpreter.Ir;
+namespace Interpreter.Ir.Statements;
 
 /// <summary><c>exit</c> or <c>next</c> [label] [<c>when</c> condition].</summary>
 public sealed class IrLoopControl : IrStatement

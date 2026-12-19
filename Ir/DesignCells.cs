@@ -1,4 +1,3 @@
-using Interpreter.Models;
 using Parser.Models;
 
 namespace Interpreter.Ir;

@@ -1,5 +1,5 @@
-using Interpreter.Models;
 using Parser.Models;
+using Interpreter.Vhdl.Models;
 
 namespace Interpreter.Ir;
 

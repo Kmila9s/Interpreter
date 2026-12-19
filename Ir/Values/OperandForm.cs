@@ -30,7 +30,7 @@ public sealed record OperandForm(DATATYPES Type, string? TypeMark, int Size, boo
     /// <summary>The language-neutral kind of a value of this form (how its boxed value converts to an <see cref="IrValue"/>).</summary>
     public IrTypeKind Kind => EnumLiterals is not null ? IrTypeKind.Enum
         : string.Equals(TypeMark, "real", StringComparison.OrdinalIgnoreCase) ? IrTypeKind.Real
-        : Vhdl.VhdlTypes.KindOf(Type);
+        : Interpreter.Vhdl.Lowering.VhdlTypes.KindOf(Type);
 }
 
 /// <summary>How the engine's boxed value of an operand is shaped where its value does not say it.</summary>

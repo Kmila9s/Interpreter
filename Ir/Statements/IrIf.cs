@@ -1,8 +1,7 @@
 using Interpreter.Ir.Expressions;
-using Interpreter.Models;
-using Interpreter.Services.Execution;
+using Interpreter.Engine.Execution;
 
-namespace Interpreter.Ir;
+namespace Interpreter.Ir.Statements;
 
 /// <summary>One branch of an <see cref="IrIf"/>: its condition (none for <c>else</c>) and statements.</summary>
 /// <param name="Condition">The condition; null for <c>else</c>.</param>

@@ -1,4 +1,5 @@
 using Interpreter.Ir.Expressions;
+using Interpreter.Ir.Statements;
 
 namespace Interpreter.Ir;
 
@@ -51,7 +52,7 @@ internal static class IrBind
         {
             statement.Scope ??= scope;
             if (statement is IrLoop { Range.LoopVar: { } parameter })
-                scope.Declare(parameter, v => Vhdl.VhdlTypes.SignalOf(v, IrObjectKind.LoopParameter));
+                scope.Declare(parameter, v => Interpreter.Vhdl.Lowering.VhdlTypes.SignalOf(v, IrObjectKind.LoopParameter));
             foreach (var expression in statement.OwnExpressions) expression.BindScope(scope);
         }
     }

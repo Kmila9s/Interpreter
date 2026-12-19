@@ -111,6 +111,38 @@ Token Stream
 Result (Updated signal/variable values)
 ```
 
+### Namespaces (v3.3.0: folder = namespace)
+
+The VHDL analyzer and the language-neutral engine live apart. A namespace is its folder;
+`NamespaceLayoutTests` (Tests, `Kmila.Engine.Tests/Interpreter`) keeps the list and the engine's
+remaining signature dependencies on VHDL types, which only go down (they go in v3.3.1).
+
+```
+Interpreter.Vhdl.Analysis   Vhdl/Analysis/   the VHDL analyzer: Entity, Architecture, Process, VariableSyntetizer,
+                                             DesignContext (one load), AnalysisScope, registries, Visibility,
+                                             SourceElaborator, DesignLibrary, ExpressionCompiler, ElaborationLineMap,
+                                             PackageSubtypeScanner, IEEELibraryLoader, ParseTrace, SkipDiagnosticLog
+Interpreter.Vhdl.Semantics  Vhdl/Semantics/  VHDL operators and packages: Operation, Operator, StandardFunctions,
+                                             StandardProcedures
+Interpreter.Vhdl.Readers    Vhdl/Readers/    the statement readers (IfStructure, CaseStructure, loops, …) and
+                                             their contracts (ISControl, IOperation, …)
+Interpreter.Vhdl.Lowering   Vhdl/Lowering/   VHDL → IR: VhdlDesignAdapter, VhdlStatementLowering, VhdlPorts,
+                                             VhdlWaitRules, VhdlTypes
+Interpreter.Vhdl.Models     Vhdl/Models/     VHDL objects: Variable, StdLogic, TypeDefinition, FunctionDefinition,
+                                             Deferred*, Activation, SubprogramBody, TimeExpr, PhysicalTime, …
+Interpreter.Engine          Engine/          the neutral engine: SimulationRunner, DeltaCycleEngine, TimeQueue,
+                                             SignalScheduler, SignalHistory, SimulationContext (one run), ReportBus,
+                                             ProgressReporter, RunSeed, VcdFormat, SourceOrder, InitialValueSeeder
+Interpreter.Engine.Execution Engine/Execution/ the one statement executor (Executor, frames, Flow, ProcessState)
+Interpreter.Engine.Models   Engine/Models/   SimTime, SimulationConfig, SimulationEnd, RunMessage, LogicVector, …
+Interpreter.Ir.*            Ir/              the language-neutral design (IrDesign, IrExpr, IrStatement, IrValue)
+Interpreter.Synthesis.*     Synthesis/       netlists, resource estimate (ResourceEstimator), layout
+```
+
+Outside the Interpreter a design is read through the IR and `Kmila.Frontend` (`DesignLoad`,
+`DesignUnit`, `PreparedLibraries`); `IrDesign.Context` (the load's VHDL registries) is internal,
+visible to the VHDL front-end only.
+
 ### Class Hierarchy
 
 ```
@@ -171,8 +203,7 @@ Utility / Singleton Services
 │                             literal names; every analysis object reads it through AnalysisScope.Design
 ├── SimulationContext       - One run (v3.2.7): `now`, events and history of attributes, report bus, std.textio
 ├── Visibility              - What a unit sees: its regions and `use` clauses (LRM 12.3–12.4, v3.2.7 C8)
-├── TimeQueue               - Lists due at each future instant, earliest without walking (v3.2.7 S8)
-└── Resources               - FPGA resource estimation
+└── TimeQueue               - Lists due at each future instant, earliest without walking (v3.2.7 S8)
 
 Models
 ├── TypeDefinition          - Custom type metadata (enum, array, record, subtype)
@@ -221,13 +252,13 @@ IR Namespace (Interpreter.Ir) - the language-neutral design the engine runs (Fas
 ├── Statements/             - IrStatement and its kinds, each runs itself on the executor (v3.2.3):
 │                             IrAssign, IrIf/IrBranch, IrCase, IrLoop, IrLoopControl, IrWait,
 │                             IrReturn, IrCall, IrAction (report/assert/null/textio/end)
-├── Vhdl/VhdlStatementLowering - Lowers the parsed statements to IrStatement (v3.2.3)
-├── Vhdl/VhdlPorts          - A port path in VHDL syntax ("v(3)", "p.lo") resolved against a design's
+├── Vhdl.Lowering/VhdlStatementLowering - Lowers the parsed statements to IrStatement (v3.2.3)
+├── Vhdl.Lowering/VhdlPorts - A port path in VHDL syntax ("v(3)", "p.lo") resolved against a design's
 │                             ports (v3.2.6 A; the UI/CLI/API reach it as IHdlFrontend.ResolvePort)
-└── Vhdl/VhdlDesignAdapter  - Lowers an Entity + architecture to IrDesign (the VHDL front-end's
-                              Lower; Kmila.Frontend exposes it as ParsedUnit.IrOf / DesignResult.Ir)
+└── Vhdl.Lowering/VhdlDesignAdapter - Lowers an Entity + architecture to IrDesign (the VHDL front-end's
+                              Lower; Kmila.Frontend exposes it as DesignUnit.Design / DesignResult.Ir)
 
-Execution Namespace (Interpreter.Services.Execution) - the one statement executor (v3.2.3)
+Execution Namespace (Interpreter.Engine.Execution) - the one statement executor (v3.2.3)
 ├── Executor                - Runs a frame stack: Start, PushBlock, PushCall, Run (to a wait or
 │                             the end), RunFunction (a function call to its return), Reinstate
 ├── Frames                  - BlockFrame (statements + pc), LoopFrame (runaway cap), CallFrame
@@ -262,11 +293,6 @@ Façade
                                    edge / stimulus / scheduled update / process wake), so a run
                                    costs its events, not its length. Time is exact in fs (v3.2.3:
                                    no tick). v3.2.0 removed FastSimulationRunner and ISimulationRunner.
-
-Placeholder
-└── Services/DataStructure       - Reserved for future complex data-structure ops
-                                   (currently empty class — operations live in
-                                    VariableSyntetizer / TypeRegistry / TypeDefinition)
 ```
 
 ### Key Components Summary
@@ -325,8 +351,7 @@ Placeholder
 *   **`SimTime.cs`**: `readonly record struct SimTime(ulong Fs, int Delta)` — the engine's single time key, ordered by instant then delta; `Settled(fs)` is the last moment of an instant (v3.2.3).
 
 **Run-loop Façade:**
-*   **`SimulationRunner.cs`** *(`Services/`)*: `IDisposable` façade with `RunAsync(SimulationConfig)`, `Pause()`, `Resume()`, `Stop()`, plus the `OnProgressChanged(double)`, `OnSimulationEnded(bool)`, and `OnError(string)` events. It is the entry point used by `Kmila.Shared.Services.SimulationCoordinator` (no other call site re-implements the pipeline).
-*   **`Services/DataStructure.cs`**: Reserved placeholder class — currently empty constructor only. Real type operations live in `VariableSyntetizer`, `TypeRegistry`, and `TypeDefinition`.
+*   **`SimulationRunner.cs`** *(`Engine/`)*: `IDisposable` façade with `RunAsync(SimulationConfig)`, `Pause()`, `Resume()`, `Stop()`, plus the `OnProgressChanged(double)`, `OnSimulationEnded(bool)`, and `OnError(string)` events. It is the entry point used by `Kmila.Shared.Services.SimulationCoordinator` (no other call site re-implements the pipeline).
 
 **Synthesis Namespace (`Interpreter.Synthesis`):**
 *   **`Synthesizer.cs`**: Static entry point — `Netlist Synthesize(Entity entity)` first calls `ComponentSynthesizer.SynthesizeAll` for the entity's instantiations, then walks the architecture body and dispatches each concurrent construct (`Operation` / conditional / selected / `Process`) to a per-construct synthesizer.
@@ -485,7 +510,7 @@ Convert.ToInt32(operator.Precedence)
 
 ### 5.1. ShuntingYard - Expression Evaluator
 
-**File:** `Repositories/ShuntingYard.cs`
+**File:** `Vhdl/Readers/ShuntingYard.cs`
 
 **Purpose:** Converts infix expressions to postfix notation using Dijkstra's Shunting-yard algorithm.
 
@@ -514,7 +539,7 @@ Convert.ToInt32(_operators.Peek().Precedence) <= Convert.ToInt32(operation.Prece
 
 ### 5.2. Operation - Expression Handler
 
-**File:** `Services/Operation.cs`
+**File:** `Vhdl/Semantics/Operation.cs`
 
 **Purpose:** Orchestrates expression parsing, synthesis, and evaluation.
 
@@ -558,7 +583,7 @@ bool isUnaryNot = op.OperatorType == LOGIC_OPERATION &&
 
 ### 5.3. Architecture - Behavioral Synthesizer
 
-**File:** `Services/Architecture.cs`
+**File:** `Vhdl/Analysis/Architecture.cs`
 
 **Purpose:** Parses architecture declarative region and behavioral statements.
 
@@ -621,7 +646,7 @@ private void SkipComponentInstantiation()
 
 ### 5.4. IfStructure - Conditional Handler
 
-**File:** `Repositories/IfStructure.cs`
+**File:** `Vhdl/Readers/IfStructure.cs`
 
 **Purpose:** Manages if-elsif-else conditional execution.
 
@@ -666,7 +691,7 @@ end if;
 
 ### 5.5. CaseStructure - Case/When Handler
 
-**File:** `Repositories/CaseStructure.cs`
+**File:** `Vhdl/Readers/CaseStructure.cs`
 
 **Purpose:** Manages VHDL case statements with multiple when branches.
 
@@ -689,7 +714,7 @@ end case;
 
 ### 5.6. VariableSyntetizer - Declaration Parser
 
-**File:** `Services/VariableSyntetizer.cs`
+**File:** `Vhdl/Analysis/VariableSyntetizer.cs`
 
 **Purpose:** Parses signal, variable, port, and generic declarations.
 
@@ -723,7 +748,7 @@ if (_isPort || _isGeneric)
 
 ### 5.7. StandardFunctions - IEEE Library
 
-**File:** `Services/StandardFunctions.cs`
+**File:** `Vhdl/Semantics/StandardFunctions.cs`
 
 **Purpose:** Implements IEEE std_logic_1164 and numeric_std functions.
 
@@ -767,7 +792,7 @@ These are treated as 0 for simulation purposes.
 
 ### 5.8. SignalAttributeHandler - Attribute Tracker
 
-**File:** `Services/SignalAttributeHandler.cs`
+**File:** `Engine/SignalAttributeHandler.cs`
 
 **Purpose:** Singleton service tracking signal state for attribute queries.
 
@@ -810,7 +835,7 @@ LutEstimate luts = ResourceEstimator.LutsOf(netlist, FabricProfile.Ice40Hx);   /
 
 ### 5.10. ProgressReporter - Progress Tracking System
 
-**File:** `Services/ProgressReporter.cs`
+**File:** `Engine/ProgressReporter.cs`
 
 **Purpose:** Event-based progress reporting for UI integration and debugging.
 
@@ -1007,7 +1032,7 @@ Test Results: 16 passed, 4 failed, 20 total
 ### Programmatic Usage
 
 ```csharp
-using Interpreter.Services;
+using Interpreter.Vhdl.Analysis;
 using Parser.Repositories;
 
 // 1. Parse VHDL source
@@ -1901,7 +1926,7 @@ are needed beyond what existing classes provide.
     *   Automatic calculation when architecture is attached to entity
     *   Example output: `Resources: FF=8, LUT=0, DSP=0, BRAM=0.0, IO=18, CLK=1`
 
-*   **Custom Type Support (`Models/TypeDefinition.cs`, `Services/TypeRegistry.cs`)**: NEW infrastructure for VHDL custom type declarations
+*   **Custom Type Support (`Vhdl/Models/TypeDefinition.cs`, `Vhdl/Analysis/TypeRegistry.cs`)**: NEW infrastructure for VHDL custom type declarations
     *   `TypeDefinition` model supporting Enumeration, Array, Record, and Subtype kinds
     *   `TypeRegistry` for storing and looking up custom types within architecture scope
     *   Full parsing of type declarations in `VariableSyntetizer.ParseTypeDeclaration()`
@@ -1912,7 +1937,7 @@ are needed beyond what existing classes provide.
     *   Automatic size calculation and default value generation
     *   Signals using custom types are now properly sized and initialized
 
-*   **Progress Reporting System (`Services/ProgressReporter.cs`)**: NEW event-based progress tracking for UI integration
+*   **Progress Reporting System (`Engine/ProgressReporter.cs`)**: NEW event-based progress tracking for UI integration
     *   Singleton `ProgressReporter.Instance` for global access
     *   Events: `ProgressChanged`, `ErrorOccurred`, `Completed`, `CancellationRequested`
     *   Progress tuple output: `(float Progress, string Message)` via `e.Update.ToTuple()`
@@ -1935,18 +1960,18 @@ are needed beyond what existing classes provide.
     *   Graceful `OperationCanceledException` handling prevents crashes
     *   Useful for stopping processing of large VHDL files (e.g., FPGA_KILLER)
 
-*   **Shift/Rotate Operator Support (`Services/Operator.cs`)**: Full implementation of VHDL shift and rotate operators
+*   **Shift/Rotate Operator Support (`Vhdl/Semantics/Operator.cs`)**: Full implementation of VHDL shift and rotate operators
     *   `sll` - Shift Left Logical (fills with '0')
     *   `srl` - Shift Right Logical (fills with '0')
     *   `sla` - Shift Left Arithmetic (fills with rightmost bit)
     *   `sra` - Shift Right Arithmetic (fills with sign bit)
     *   `rol` - Rotate Left
     *   `ror` - Rotate Right
-    *   Added to `PrecedencesLogicOperators` enum in `Models/Constansts.cs`
+    *   Added to `PrecedencesLogicOperators` enum in `Vhdl/Models/Constansts.cs`
     *   Added precedence definitions in `Operator.DefinePrecedence()`
     *   Implemented `SolveShiftOperation()` for vector operations
 
-*   **Constant Declaration Handling (`Services/VariableSyntetizer.cs`)**: Improved constant parsing
+*   **Constant Declaration Handling (`Vhdl/Analysis/VariableSyntetizer.cs`)**: Improved constant parsing
     *   `HasFunctionCallInConstant()` - lookahead detection for function calls in constant initialization
     *   `SkipConstantDeclaration()` - safely skips constants with function call initializations
     *   Simple constants (e.g., `constant X := "0101";`) continue to be parsed normally
@@ -1955,16 +1980,16 @@ are needed beyond what existing classes provide.
 
 #### Memory Leak Fixes
 
-*   **Fixed infinite loop in `SkipTypeDeclaration()` (Services/VariableSyntetizer.cs)**: Array type declarations like `type big_mem_t is array (0 to 199999) of STD_LOGIC;` were causing infinite loops and memory exhaustion. Added:
+*   **Fixed infinite loop in `SkipTypeDeclaration()` (Vhdl/Analysis/VariableSyntetizer.cs)**: Array type declarations like `type big_mem_t is array (0 to 199999) of STD_LOGIC;` were causing infinite loops and memory exhaustion. Added:
     *   `parenDepth` tracking for array bounds
     *   `MAX_ITERATIONS = 10000` safety limit
     *   Only break on `;` when `parenDepth == 0`
 
 *   **Fixed LoggerFactory memory leak (Parser/Repositories/TokenStream.cs)**: Each `TokenStream` instance was creating a new `LoggerFactory`. Changed to static shared instance.
 
-*   **Fixed Regex allocation in Operation class (Services/Operation.cs)**: Each `Operation` instance was creating 4 new `Regex` objects. Changed to static shared compiled instances.
+*   **Fixed Regex allocation in Operation class (Vhdl/Semantics/Operation.cs)**: Each `Operation` instance was creating 4 new `Regex` objects. Changed to static shared compiled instances.
 
-*   **Fixed list allocation in loop (Services/Architecture.cs)**: `List<Variable> comparators` was being allocated on every iteration of `SyntetizeBehaviour()` loop. Moved outside loop and changed to `HashSet<Variable>`.
+*   **Fixed list allocation in loop (Vhdl/Analysis/Architecture.cs)**: `List<Variable> comparators` was being allocated on every iteration of `SyntetizeBehaviour()` loop. Moved outside loop and changed to `HashSet<Variable>`.
 
 #### Critical Bug Fixes
 
@@ -1972,11 +1997,11 @@ are needed beyond what existing classes provide.
 
 *   **Fixed Variable.Size setter (Parser/Models/Variable.cs)**: Changed `if (Value == null)` to `if (_value == null)` to avoid Value getter returning `new()` during object initialization
 
-*   **Fixed STD_LOGIC port sizing (Services/VariableSyntetizer.cs)**: Added default `VectorSize = 1` for STD_LOGIC and BIT types (single-bit signals were showing Size=0)
+*   **Fixed STD_LOGIC port sizing (Vhdl/Analysis/VariableSyntetizer.cs)**: Added default `VectorSize = 1` for STD_LOGIC and BIT types (single-bit signals were showing Size=0)
 
 *   **Fixed architecture end detection (Program.cs)**: Now checks both architecture name AND entity name in `end` statements (supports both `end behavioral;` and `end example;`)
 
-*   **Fixed property initialization order (Services/VariableSyntetizer.cs)**: Set Size before Value in Variable object initializer to prevent Value setter from interfering with Size calculation
+*   **Fixed property initialization order (Vhdl/Analysis/VariableSyntetizer.cs)**: Set Size before Value in Variable object initializer to prevent Value setter from interfering with Size calculation
 
 #### Parser Bug Fixes
 
@@ -1986,31 +2011,31 @@ are needed beyond what existing classes provide.
     *   `LOGIC_OPERATORS`: Changed from `"(and|or|xor|nand|nor|not)"` to `@"^(and|or|xor|nand|nor|not|xnor|abs)$"` - Added anchors to prevent partial matches
     *   `ARITH_OPERATORS`: Changed from `@"(\+|\-|\*\*|\*|\/|mod)"` to `@"^(\+|\-|\*\*|\*|\/|mod)$"` - Added anchors
 
-*   **Fixed unary NOT operator detection (Services/Operation.cs)**: Added proper type check to ensure `**` (power) operator with `PrecedencesArithOperators.UNARY` is not treated as `PrecedencesLogicOperators.NOT`
+*   **Fixed unary NOT operator detection (Vhdl/Semantics/Operation.cs)**: Added proper type check to ensure `**` (power) operator with `PrecedencesArithOperators.UNARY` is not treated as `PrecedencesLogicOperators.NOT`
 
-*   **Fixed ShuntingYard precedence casting (Repositories/ShuntingYard.cs:47)**: Changed from direct cast `(int)operation.Precedence` to `Convert.ToInt32()` to handle enum-to-int conversion when Precedence is stored as `object`
+*   **Fixed ShuntingYard precedence casting (Vhdl/Readers/ShuntingYard.cs:47)**: Changed from direct cast `(int)operation.Precedence` to `Convert.ToInt32()` to handle enum-to-int conversion when Precedence is stored as `object`
 
-*   **Added labeled process detection (Services/Architecture.cs)**: Added support for `label : process(...)` syntax where the label comes before the process keyword
+*   **Added labeled process detection (Vhdl/Analysis/Architecture.cs)**: Added support for `label : process(...)` syntax where the label comes before the process keyword
 
-*   **Fixed variable scope check (Services/VariableSyntetizer.cs)**: Removed erroneous check that prevented local variable declarations in processes
+*   **Fixed variable scope check (Vhdl/Analysis/VariableSyntetizer.cs)**: Removed erroneous check that prevented local variable declarations in processes
 
-*   **Added keyword handling in expressions (Services/Operation.cs)**: Added explicit handling to skip `downto`, `to`, `when`, and `else` keywords during expression synthesis
+*   **Added keyword handling in expressions (Vhdl/Semantics/Operation.cs)**: Added explicit handling to skip `downto`, `to`, `when`, and `else` keywords during expression synthesis
 
 *   **Fixed function/procedure parsing (Program.cs)**: Added `funcProcDepth` tracking to prevent `end FunctionName;` from being mistaken for architecture end
 
-*   **Improved ToInteger safety (Services/StandardFunctions.cs)**: Added checks for empty, 'U', 'X', 'Z' values and proper error handling
+*   **Improved ToInteger safety (Vhdl/Semantics/StandardFunctions.cs)**: Added checks for empty, 'U', 'X', 'Z' values and proper error handling
 
-*   **Fixed `bus` keyword handling (Services/VariableSyntetizer.cs)**: Added support for guarded signal declarations with `bus` keyword (e.g., `signal x : std_logic_vector bus := ...;`)
+*   **Fixed `bus` keyword handling (Vhdl/Analysis/VariableSyntetizer.cs)**: Added support for guarded signal declarations with `bus` keyword (e.g., `signal x : std_logic_vector bus := ...;`)
 
-*   **Fixed custom type signal declarations (Services/VariableSyntetizer.cs)**: Custom types (e.g., `reg_array_t`) are now properly recognized as IDENTIFIERS rather than KEYWORDS during signal declaration parsing
+*   **Fixed custom type signal declarations (Vhdl/Analysis/VariableSyntetizer.cs)**: Custom types (e.g., `reg_array_t`) are now properly recognized as IDENTIFIERS rather than KEYWORDS during signal declaration parsing
 
-*   **Fixed VHDL `null` statement handling (Repositories/CaseStructure.cs)**: Added explicit handling for `null;` no-operation statements in case branches
+*   **Fixed VHDL `null` statement handling (Vhdl/Readers/CaseStructure.cs)**: Added explicit handling for `null;` no-operation statements in case branches
 
-*   **Fixed undeclared identifier handling (Services/Operation.cs)**: Undeclared identifiers now create stub variables instead of throwing exceptions, allowing parsing to continue gracefully
+*   **Fixed undeclared identifier handling (Vhdl/Semantics/Operation.cs)**: Undeclared identifiers now create stub variables instead of throwing exceptions, allowing parsing to continue gracefully
 
-*   **Fixed type mismatch handling (Services/Operator.cs)**: Operations involving stub variables (undeclared identifiers) now skip strict type checking, returning default values
+*   **Fixed type mismatch handling (Vhdl/Semantics/Operator.cs)**: Operations involving stub variables (undeclared identifiers) now skip strict type checking, returning default values
 
-*   **Fixed for-loop range parsing (Repositories/ForLoopStructure.cs)**: `ParseRangeValue()` now handles expressions like `TREE_DEPTH - 1`, not just simple integers
+*   **Fixed for-loop range parsing (Vhdl/Readers/ForLoopStructure.cs)**: `ParseRangeValue()` now handles expressions like `TREE_DEPTH - 1`, not just simple integers
 
 *   **Fixed Variable null-safety (Parser/Models/Variable.cs)**: Added null checks to all operator overloads to prevent NullReferenceException
 
@@ -2023,11 +2048,11 @@ are needed beyond what existing classes provide.
 
 #### New Features
 
-*   **Case statement support in If branches (Repositories/IfStructure.cs)**: Added case handling in `SyntetizeBranchBody()` - case statements can now be nested inside if/elsif/else branches
+*   **Case statement support in If branches (Vhdl/Readers/IfStructure.cs)**: Added case handling in `SyntetizeBranchBody()` - case statements can now be nested inside if/elsif/else branches
 
-*   **Component instantiation skipping (Services/Architecture.cs)**: Added `SkipComponentInstantiation()` method to handle `label : ComponentName [generic map (...)] port map (...);` syntax
+*   **Component instantiation skipping (Vhdl/Analysis/Architecture.cs)**: Added `SkipComponentInstantiation()` method to handle `label : ComponentName [generic map (...)] port map (...);` syntax
 
-*   **Port/Generic expression skipping (Services/VariableSyntetizer.cs)**: Added special handling for ports and generics with complex expressions (e.g., `(NUM_INPUTS * DATA_WIDTH) - 1`) - skips evaluation and uses default size
+*   **Port/Generic expression skipping (Vhdl/Analysis/VariableSyntetizer.cs)**: Added special handling for ports and generics with complex expressions (e.g., `(NUM_INPUTS * DATA_WIDTH) - 1`) - skips evaluation and uses default size
 
 #### Test Results
 
@@ -2424,8 +2449,8 @@ Every fix is additive: default paths unchanged, 121/121 SimulatorBench
 byte-identical.
 
 *   **F-G-11 — VHDL `report` statements execute + surface via API log.**
-    New `Interpreter/Services/ReportBus.cs` (singleton event sink);
-    `Interpreter/Repositories/ReportStatement.cs` implements `ISControl`
+    New `Interpreter/Engine/ReportBus.cs` (singleton event sink);
+    `Interpreter/Vhdl/Readers/ReportStatement.cs` implements `ISControl`
     with parse-time expression capture (tracking `insideString` so a `;`
     inside a string literal doesn't prematurely terminate) and
     runtime rendering via `ReportBus.Emit`. `Process.SyntetizeBehaviour`'s
@@ -2444,7 +2469,7 @@ byte-identical.
     still skips in all six (F-G-16 candidate).
 
 *   **F-G-12 — procedure-call inlining MVP.**
-    `Interpreter/Services/VariableSyntetizer.cs`: rewrote
+    `Interpreter/Vhdl/Analysis/VariableSyntetizer.cs`: rewrote
     `SkipProcedureDeclaration` to capture the parameter list (via the
     existing `TryParseParameterList`) and the body tokens between `begin`
     and a two-token `end procedure` / `end <name>` match. The two-token
@@ -2452,7 +2477,7 @@ byte-identical.
     fragment is followed by more string fragments, not
     `procedure`/`<name>`. Registers a full `FunctionDefinition`
     (Parameters + BodyRaw, `IsPure=false`) in `FunctionRegistry`.
-    `Interpreter/Repositories/ProcedureCallStatement.cs` (pre-existing
+    `Interpreter/Vhdl/Readers/ProcedureCallStatement.cs` (pre-existing
     scaffold, now wired): `Syntetize` captures positional argument
     tokens (respecting string state so `,` and `)` inside a literal
     don't fire arg-boundary logic). `ExecuteAsync` walks `BodyRaw`,
@@ -2562,7 +2587,7 @@ Known limitations tracked as followups:
 Also shipped 2026-07-18 — F-G-16 (assert execution) + report render polish:
 
 *   **F-G-16 — VHDL `assert` execution.** New
-    `Interpreter/Repositories/AssertStatement.cs` mirrors
+    `Interpreter/Vhdl/Readers/AssertStatement.cs` mirrors
     `ReportStatement`'s shape. `Syntetize` captures three optional
     segments: condition tokens (until `report` / `severity` / `;`
     respecting `insideString`), report expression tokens (until
@@ -2602,7 +2627,7 @@ SimulatorBench VCDs across 121 cases.
     the giant malformed range string hung indefinitely. Fix adds
     `case "wait"` / `case "report"` / `case "assert"` to all five
     dispatchers, delegating to new shared static helpers
-    `Interpreter.Services.ParseTrace.SkipWaitStatement` and
+    `Interpreter.Vhdl.Analysis.ParseTrace.SkipWaitStatement` and
     `.SkipToSemicolonInclusive`. `Process.SkipWaitStatement` /
     `Process.SkipToSemicolonInclusive` now delegate to the same helpers.
     Latent bonus fix in the shared helper: the tokenizer splits
@@ -2691,8 +2716,8 @@ practica source was modified for sim-only compatibility.
 
 *   **Constant-array element access (Bench bug #19) — `Parser/Models/Variable.cs`
     + `Interpreter/Models/{Deferred,Dynamic}Index.cs` +
-    `Interpreter/Services/VariableSyntetizer.cs` +
-    `Interpreter/Services/Operation.cs`.** Positional aggregates
+    `Interpreter/Vhdl/Analysis/VariableSyntetizer.cs` +
+    `Interpreter/Vhdl/Semantics/Operation.cs`.** Positional aggregates
     (`("10101010", "10111011", …)`) now parse into a clean concatenated
     bitstring of `ElementSize × ArrayLength` bits; `Variable` carries
     the new `ElementSize` / `ArrayLength` fields; `DeferredIndex` /
@@ -2851,9 +2876,9 @@ until the user re-authorizes. **Zero practica VHDL was modified.**
 Files modified in this continuation (uncommitted, user manages git):
 
 ```
-Interpreter/Services/VariableSyntetizer.cs            §6 item 1 eager-expansion at construction
-Interpreter/Services/Operation.cs                     §6 item 3 no-Size construction of Aggregate_others_X
-Interpreter/Services/SignalScheduler.cs               §6 item 3 ExpandAggregateMarker write-time helper
+Interpreter/Vhdl/Analysis/VariableSyntetizer.cs            §6 item 1 eager-expansion at construction
+Interpreter/Vhdl/Semantics/Operation.cs                     §6 item 3 no-Size construction of Aggregate_others_X
+Interpreter/Engine/SignalScheduler.cs               §6 item 3 ExpandAggregateMarker write-time helper
 SimulatorBench/Cases/133-others-init-readback/        §6 item 1 lock
 SimulatorBench/Cases/134-others-rhs-clocked-reset/    §6 item 3 lock
 SimulatorBench/Cases/135-mul-width-tripwire/          §6 item 5 lock
@@ -2862,7 +2887,7 @@ SimulatorBench/Cases/136-fn-multi-caller-scope/       §6 item 6 lock (no Kmila 
 
 ### Version 1.14.0 (2026-04-19)
 
-*   **`Services/Operator.cs` — xnor fixed.** The evaluator fell through to
+*   **`Vhdl/Semantics/Operator.cs` — xnor fixed.** The evaluator fell through to
     `'U'` because `xnor` wasn't in the case list. Now `a xnor b = '1' when
     a = b else '0'`. Matches the hand-derived `not (a xor b)` form, which
     had been the user's workaround.
@@ -2872,7 +2897,7 @@ SimulatorBench/Cases/136-fn-multi-caller-scope/       §6 item 6 lock (no Kmila 
     `+/−` at `3 × bits`, comparators at `max(1, bits/2)`. `abs`, `not`,
     `*`, `/`, `mod`, `**` stay 0 because they map to DSP / BRAM and are
     accounted for in their own calculators. Removes the TODO stub.
-*   **`Services/SimulationRunner.cs` — tick-0 stimulus + history.**
+*   **`Engine/SimulationRunner.cs` — tick-0 stimulus + history.**
     Two related fixes: (1) dropped the `.Where(s => s.Tick > 0)` filter
     so stimulus at tick 0 reaches the engine; this removes the workaround
     `StimulusBuilder` used to pre-seed tick 0. (2) Threaded a
@@ -2931,10 +2956,10 @@ Full release notes: [`../Documentacion/CHANGELOG_v1.15.md`](../../Documentacion/
 
 Library compilation moved out of the Interpreter into a dedicated sibling module: [`../LibraryCompiler/`](../../LibraryCompiler/README.md). Owns the IEEE builtins (`std_logic_1164.vhd`, `numeric_std.vhd`), exposes a portable host-driven API (`OpenLibrarySource` + `IBlobStore`), and produces compiled artifacts that feed the rest of the pipeline.
 
-The old `Interpreter.Services.IEEELibraryLoader` now delegates to the new module — its public API is unchanged so existing callers keep working.
+The old `Interpreter.Vhdl.Analysis.IEEELibraryLoader` now delegates to the new module — its public API is unchanged so existing callers keep working.
 
 What changed inside `Interpreter/`:
-- **`Services/IEEELibraryLoader.cs`** — rewritten as a thin facade that constructs a default `LibraryCompiler` (no host callbacks, embedded-resource fallback) and forwards `EnsureLoaded()`.
+- **`Vhdl/Analysis/IEEELibraryLoader.cs`** — rewritten as a thin facade that constructs a default `LibraryCompiler` (no host callbacks, embedded-resource fallback) and forwards `EnsureLoaded()`.
 - **`Tests/LibraryCompilerTests.cs`** — 17 new test cases covering the full module surface (resolver / builder / compiler / orchestrator / 3 policy modes / blob stores / project compilation).
 - **`Interpreter.csproj`** — `+ProjectReference LibraryCompiler`.
 
@@ -2973,7 +2998,7 @@ Full release notes: [`../Documentacion/CHANGELOG_v1.17.md`](../../Documentacion/
 
 v1.17 wired the table; v1.18 made it actually fire for typical user expressions.
 
-`Models/DeferredFunction.cs::ShouldDefer` extended from `{rising_edge, falling_edge}` to `{rising_edge, falling_edge, to_integer, conv_integer, to_unsigned, to_signed, resize, shift_left, shift_right, rotate_left, rotate_right}`. Type-name overloads (`unsigned`, `signed`, `std_logic_vector`) deferred separately in v1.19.
+`Vhdl/Models/DeferredFunction.cs::ShouldDefer` extended from `{rising_edge, falling_edge}` to `{rising_edge, falling_edge, to_integer, conv_integer, to_unsigned, to_signed, resize, shift_left, shift_right, rotate_left, rotate_right}`. Type-name overloads (`unsigned`, `signed`, `std_logic_vector`) deferred separately in v1.19.
 
 The runtime path keeps working through `DeferredFunction.Evaluate()` (which still calls `StandardFunctions.EvaluateFunction` internally), so simulation semantics are preserved. The synth path now sees structured calls instead of inline-evaluated literals.
 
@@ -2989,10 +3014,10 @@ A pre-existing parser bug: `to_integer(unsigned(addr))` produced `args == ["unsi
 
 ### Fix — four pieces
 
-1. **`Services/Operation.cs::ParseFunctionCall`** — when walking depth-1 arg tokens, if the current token is a known function name (via `StandardFunctions.IsStandardFunction` or `FunctionRegistry.IsKnown`) and the next token is `(`, recursively call `ParseFunctionCall` to consume the nested call. The recursive call uses its own local `parenDepth`, so paren tracking stays correct.
+1. **`Vhdl/Semantics/Operation.cs::ParseFunctionCall`** — when walking depth-1 arg tokens, if the current token is a known function name (via `StandardFunctions.IsStandardFunction` or `FunctionRegistry.IsKnown`) and the next token is `(`, recursively call `ParseFunctionCall` to consume the nested call. The recursive call uses its own local `parenDepth`, so paren tracking stays correct.
 2. **`Synthesis/ConcurrentAssignSynthesizer.cs::ResolveDeferredArgs`** — added `case DeferredFunction nested` that recursively resolves the nested call's args and lowers it through `IEEEPrimitives.TryLower`. Result: properly wired cell graphs.
-3. **`Models/DeferredFunction.cs::Evaluate`** — recursively evaluates nested DeferredFunctions to their `Variable` results before passing them to `StandardFunctions.EvaluateFunction`.
-4. **`Models/DeferredFunction.cs::ShouldDefer`** — added type-name overloads (`unsigned`, `signed`, `std_logic_vector`, `conv_std_logic_vector`). Deferring these was the original blocker for v1.18; the parser-side recursion finally made it safe.
+3. **`Vhdl/Models/DeferredFunction.cs::Evaluate`** — recursively evaluates nested DeferredFunctions to their `Variable` results before passing them to `StandardFunctions.EvaluateFunction`.
+4. **`Vhdl/Models/DeferredFunction.cs::ShouldDefer`** — added type-name overloads (`unsigned`, `signed`, `std_logic_vector`, `conv_std_logic_vector`). Deferring these was the original blocker for v1.18; the parser-side recursion finally made it safe.
 
 ### Bonus bug killed
 

@@ -1,7 +1,9 @@
-using Interpreter.Models;
-using Interpreter.Services;
 using Parser.Models;
 using Parser.Repositories;
+using Interpreter.Engine;
+using Interpreter.Engine.Models;
+using Interpreter.Vhdl.Analysis;
+using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter;
 
@@ -190,7 +192,7 @@ class Program
                         // Display resource estimation (only if architecture exists)
                         if (entity.Architecture != null)
                         {
-                            var design = Interpreter.Ir.Vhdl.VhdlDesignAdapter.From(entity);
+                            var design = Interpreter.Vhdl.Lowering.VhdlDesignAdapter.From(entity);
                             var usage = Interpreter.Synthesis.ResourceEstimator.Estimate(Interpreter.Synthesis.Synthesizer.Synthesize(design), design);
                             Console.WriteLine($"      Resources: FF={usage.FlipFlops}, LUT={usage.LUTs}, DSP={usage.DSPSlices}, " +
                                             $"BRAM={usage.BRAMBlocks:F1}, IO={usage.IOPins}, CLK={usage.ClockDomains}");
@@ -328,7 +330,7 @@ class Program
             Console.WriteLine();
 
             // The design in its neutral form; its objects are what the run settles and traces.
-            var design = Interpreter.Ir.Vhdl.VhdlDesignAdapter.From(entity);
+            var design = Interpreter.Vhdl.Lowering.VhdlDesignAdapter.From(entity);
 
             // Create delta cycle engine. This developer runner has no stimulus: inputs start at 0 (didactic policy).
             var engine = new DeltaCycleEngine();
@@ -347,7 +349,7 @@ class Program
 
             // Each half cycle lasts 10 ns. The design's own instants between the edges run at their exact
             // time (v3.2.6 A: RunUntilAsync), so a delay is never rounded to the next edge.
-            const ulong StepFs = 10 * (ulong)Interpreter.Models.PhysicalTime.FsPerNs;
+            const ulong StepFs = 10 * (ulong)Interpreter.Vhdl.Models.PhysicalTime.FsPerNs;
             Task EdgeAsync(ulong atFs, char level) =>
                 engine.RunInstantAsync(atFs, () => engine.Deposit(clk!, Interpreter.Ir.IrValue.Logic(level)));
             for (int cycle = 0; cycle < cycles; cycle++)
@@ -369,7 +371,7 @@ class Program
                 if (engine.EndRequest is { } end)
                 {
                     Console.WriteLine();
-                    Console.WriteLine(end.FailureMessage?.Format(Path.GetFileName(vhdlFile)) ?? $"{end.Message} at {Interpreter.Models.PhysicalTime.Readable(end.AtFs)}");
+                    Console.WriteLine(end.FailureMessage?.Format(Path.GetFileName(vhdlFile)) ?? $"{end.Message} at {Interpreter.Vhdl.Models.PhysicalTime.Readable(end.AtFs)}");
                     break;
                 }
             }
@@ -748,7 +750,7 @@ class Program
                 {
                     // Hex literal
                     string hex = valueStr.Substring(2, valueStr.Length - 3);
-                    value = Interpreter.Models.HdlLiteral.HexBits(hex);
+                    value = Interpreter.Vhdl.Models.HdlLiteral.HexBits(hex);
                 }
                 else if (StandardFunctions.IsStandardFunction(registry, valueStr.Split('(')[0].Trim()))
                 {

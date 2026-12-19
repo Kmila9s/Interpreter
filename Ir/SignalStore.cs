@@ -30,7 +30,7 @@ internal sealed class SignalStore
         foreach (var signal in objects)
         {
             var v = cells.Cell(signal);
-            store._values[signal.Index] ??= new StoreCell(v.Value, Vhdl.VhdlTypes.KindOf(v), v.EnumLiterals);
+            store._values[signal.Index] ??= new StoreCell(v.Value, Interpreter.Vhdl.Lowering.VhdlTypes.KindOf(v), v.EnumLiterals);
         }
         return store;
     }
@@ -62,16 +62,16 @@ internal sealed class SignalStore
     /// driver (its value is the resolution with the design's own drivers), anything else at once.
     /// <paramref name="ctx"/> is the run's context (it writes the run's cells).
     /// </summary>
-    public void Write(Values.EvalContext ctx, IrSignal signal, IrValue packed, IrPath? part, Services.SignalScheduler? scheduler)
+    public void Write(Values.EvalContext ctx, IrSignal signal, IrValue packed, IrPath? part, Interpreter.Engine.SignalScheduler? scheduler)
     {
         // A part is written through its target (C4c: the same encoding and checks as an assignment); the whole
         // signal takes the value as its object holds it (Variable.Transform fits it to its shape).
         if (scheduler is not null && signal.PortMode == IrPortMode.InOut)
         {
             if (part is not null) part.Target.DriveExternal(ctx, scheduler, packed);
-            else scheduler.DriveExternal(Cell(signal), Services.Operator.BoxObject(packed, null));
+            else scheduler.DriveExternal(Cell(signal), Interpreter.Vhdl.Semantics.Operator.BoxObject(packed, null));
         }
         else if (part is not null) part.Target.Assign(ctx, packed, 0);
-        else ctx.Write(Cell(signal), Services.Operator.BoxObject(packed, null));
+        else ctx.Write(Cell(signal), Interpreter.Vhdl.Semantics.Operator.BoxObject(packed, null));
     }
 }

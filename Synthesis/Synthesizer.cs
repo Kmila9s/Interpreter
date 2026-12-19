@@ -1,5 +1,5 @@
 using Interpreter.Ir;
-using Interpreter.Services;
+using Interpreter.Vhdl.Analysis;
 
 namespace Interpreter.Synthesis;
 
@@ -31,6 +31,6 @@ public static class Synthesizer
     // A unit outside the hierarchy (another file the build scanned): its interface, by name.
     private static IrDesign? ByName(DesignContext load, IrInstance instance) =>
         load.Entities.GetEntity(instance.Unit) is { } entity
-            ? Ir.Vhdl.VhdlDesignAdapter.Interface(load, entity.Name, entity.Ports, entity.Generics)
+            ? Interpreter.Vhdl.Lowering.VhdlDesignAdapter.Interface(load, entity.Name, entity.Ports, entity.Generics)
             : null;
 }

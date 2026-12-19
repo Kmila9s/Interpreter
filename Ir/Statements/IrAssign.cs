@@ -1,11 +1,12 @@
-using Interpreter.Interfaces;
 using Interpreter.Ir.Expressions;
-using Interpreter.Models;
-using Interpreter.Repositories;
-using Interpreter.Services;
-using Interpreter.Services.Execution;
+using Interpreter.Engine;
+using Interpreter.Engine.Execution;
+using Interpreter.Engine.Models;
+using Interpreter.Vhdl.Models;
+using Interpreter.Vhdl.Readers;
+using Interpreter.Vhdl.Semantics;
 
-namespace Interpreter.Ir;
+namespace Interpreter.Ir.Statements;
 
 /// <summary>The form of an <see cref="IrAssign"/>.</summary>
 public enum IrAssignKind

@@ -1,5 +1,7 @@
-using Interpreter.Models;
-using Interpreter.Services;
+using Interpreter.Engine;
+using Interpreter.Vhdl.Analysis;
+using Interpreter.Vhdl.Models;
+
 
 namespace Interpreter.Ir.Values;
 
@@ -72,14 +74,14 @@ public sealed class EvalContext
 
     /// <summary>
     /// The object whose shape (range, direction, width) <paramref name="v"/> has in this run now: for a slot whose range
-    /// each call gives (<see cref="Models.SubprogramBody.ShapedPerCall"/>), its cell in the innermost call of its body
+    /// each call gives (<see cref="Interpreter.Vhdl.Models.SubprogramBody.ShapedPerCall"/>), its cell in the innermost call of its body
     /// (followed while that is such a slot too); for any other object, the object itself — its declared shape
     /// (a constrained signal formal keeps its own range, whatever its actual's).
     /// </summary>
     internal Parser.Models.Variable ShapeOf(Parser.Models.Variable v)
     {
-        while (v.SlotOwner is Models.SubprogramBody body && (uint)v.SlotIndex < (uint)body.ShapedPerCall.Length
-            && body.ShapedPerCall[v.SlotIndex] && Models.Activation.CellOf(Activation, v) is { } cell) v = cell;
+        while (v.SlotOwner is Interpreter.Vhdl.Models.SubprogramBody body && (uint)v.SlotIndex < (uint)body.ShapedPerCall.Length
+            && body.ShapedPerCall[v.SlotIndex] && Interpreter.Vhdl.Models.Activation.CellOf(Activation, v) is { } cell) v = cell;
         return v;
     }
 
@@ -97,7 +99,7 @@ public sealed class EvalContext
     internal (StoreCell? Cell, Parser.Models.Variable Object) Locate(Parser.Models.Variable v)
     {
         StoreCell? cell = null;
-        while (v.SlotOwner is Models.SubprogramBody && Models.Activation.Step(Activation, v, out var own) is { } next)
+        while (v.SlotOwner is Interpreter.Vhdl.Models.SubprogramBody && Interpreter.Vhdl.Models.Activation.Step(Activation, v, out var own) is { } next)
         {
             cell ??= own;
             v = next;

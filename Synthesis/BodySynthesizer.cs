@@ -1,6 +1,7 @@
 using System.Globalization;
 using Interpreter.Ir;
 using Interpreter.Ir.Expressions;
+using Interpreter.Ir.Statements;
 
 namespace Interpreter.Synthesis;
 
@@ -277,7 +278,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         {
             string name = selectors.Contains('(') || selectors.Contains('.') || selectors.Contains(':')
                 ? $"{Ctx.NetOf(key.Signal).Name}({selectors})"
-                : Models.VectorIndexing.PartName(Ctx.NetOf(key.Signal).Name, int.Parse(selectors, CultureInfo.InvariantCulture));
+                : Interpreter.Vhdl.Models.VectorIndexing.PartName(Ctx.NetOf(key.Signal).Name, int.Parse(selectors, CultureInfo.InvariantCulture));
             var q = Ctx.UniqueNetFor(name, width);
             var d = Ctx.NewInternal(width, Group);
             Ctx.AddCell(CellKind.BUF, [new Pin("A", value.Id)], [new Pin("Y", d.Id)], Group,
@@ -321,7 +322,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         if ((inner & (inner - 1)) != 0) return null;
         int innerBits = System.Numerics.BitOperations.Log2((uint)inner), outerBits = Math.Max(1, (int)Math.Ceiling(Math.Log2(signal.Length)));
         var high = expressions.Fold(outer.Index) is long k
-            ? Ctx.Constant(Interpreter.Models.LogicVector.FromInteger(k, outerBits), outerBits)
+            ? Ctx.Constant(Interpreter.Engine.Models.LogicVector.FromInteger(k, outerBits), outerBits)
             : Low(expressions.Of(outer.Index), outerBits);
         if (innerBits == 0) return (high, signal.Length);
         var sel = Ctx.NewInternal(outerBits + innerBits, Group);

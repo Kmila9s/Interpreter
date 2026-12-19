@@ -1,4 +1,5 @@
 using Interpreter.Ir;
+using Interpreter.Ir.Statements;
 
 namespace Interpreter.Synthesis;
 

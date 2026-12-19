@@ -1,10 +1,10 @@
-using Interpreter.Models;
 using Interpreter.Ir.Expressions;
-using Interpreter.Ir.Vhdl;
-using Interpreter.Repositories;
-using Interpreter.Services.Execution;
+using Interpreter.Engine.Execution;
+using Interpreter.Vhdl.Lowering;
+using Interpreter.Vhdl.Models;
+using Interpreter.Vhdl.Readers;
 
-namespace Interpreter.Ir;
+namespace Interpreter.Ir.Statements;
 
 /// <summary>One alternative of an <see cref="IrCase"/>: its choices (empty for <c>others</c>), its line and statements.</summary>
 /// <param name="Text">The choices as written, joined by <c> | </c> (<c>others</c> for the catch-all).</param>

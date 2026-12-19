@@ -1,7 +1,7 @@
 using Interpreter.Ir.Expressions;
-using Interpreter.Services.Execution;
+using Interpreter.Engine.Execution;
 
-namespace Interpreter.Ir;
+namespace Interpreter.Ir.Statements;
 
 /// <summary><c>return [expression]</c>: ends the innermost subprogram call.</summary>
 public sealed class IrReturn : IrStatement
@@ -23,13 +23,13 @@ public sealed class IrReturn : IrStatement
     {
         if (Value is null) return Flow.Return(null);
         var postfix = Value.Postfix;
-        bool concatenation = postfix.Length > 1 && postfix[^1] is Services.Operator { OperatorName: "&" };
+        bool concatenation = postfix.Length > 1 && postfix[^1] is Interpreter.Vhdl.Semantics.Operator { OperatorName: "&" };
         // An object, or a call whose result has its range (`return to_fixed(…)`, C24b): that range.
         var ctx = x.Context;
         var result = Value.EvaluateResult(ctx);
         object value = ctx.Read(result);
         var shape = ctx.ShapeOf(result);
-        (int, int, bool)? objectRange = postfix is [global::Parser.Models.Variable or Models.DeferredUserFunction] && shape.HasDeclaredRange
+        (int, int, bool)? objectRange = postfix is [global::Parser.Models.Variable or Interpreter.Vhdl.Models.DeferredUserFunction] && shape.HasDeclaredRange
             ? (shape.LeftBound!.Value, shape.RightBound!.Value, shape.IsDownto)
             : null;
         return Flow.Return(concatenation || objectRange is not null ? new ReturnedValue(value, concatenation, objectRange) : value);

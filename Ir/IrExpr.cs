@@ -1,6 +1,8 @@
-using Interpreter.Models;
-using Interpreter.Services;
 using Parser.Models;
+using Interpreter.Engine.Models;
+using Interpreter.Vhdl.Analysis;
+using Interpreter.Vhdl.Models;
+using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Ir;
 
@@ -29,7 +31,7 @@ public sealed class IrExpr
     public int SourceLine { get; }
 
     /// <param name="packages">The load's packages: each operand's arithmetic (numeric_std or std_logic_arith) is fixed from them.</param>
-    internal IrExpr(object[] postfix, string text, int sourceLine, Services.PackageRegistry packages)
+    internal IrExpr(object[] postfix, string text, int sourceLine, Interpreter.Vhdl.Analysis.PackageRegistry packages)
     {
         Postfix = postfix;
         Text = text;
@@ -45,8 +47,8 @@ public sealed class IrExpr
     /// An expression over the already-resolved infix items of a function argument
     /// (operands, deferred reads and calls, literals, operators).
     /// </summary>
-    internal static IrExpr FromInfix(List<object> items, Services.DesignContext design) =>
-        new([.. new Repositories.ShuntingYard(ExpressionCompiler.WithUnarySigns(
+    internal static IrExpr FromInfix(List<object> items, Interpreter.Vhdl.Analysis.DesignContext design) =>
+        new([.. new Interpreter.Vhdl.Readers.ShuntingYard(ExpressionCompiler.WithUnarySigns(
                 [.. items.Select(i => i is Operator ? i : Operand(i))], design)).Result],
             string.Join(" ", items), 0, design.Packages)
         { Infix = items };
@@ -80,7 +82,7 @@ public sealed class IrExpr
         Operator => false,
         Variable v => !v.IsConstant,
         IrExpr nested => nested.ReadsState,
-        Models.DeferredFunction df => df.Arguments.Any(a => a is not string && ReadsStateItem(a)),
+        Interpreter.Vhdl.Models.DeferredFunction df => df.Arguments.Any(a => a is not string && ReadsStateItem(a)),
         int => false,
         _ => true,
     };
@@ -102,7 +104,7 @@ public sealed class IrExpr
     /// </summary>
     /// <exception cref="InvalidOperationException">The expression was not reached through a described design or subprogram.</exception>
     public Expressions.IrNode Root => _root ??= Scope is { } scope
-        ? Vhdl.VhdlExpressionTree.Build(this, scope)
+        ? Interpreter.Vhdl.Lowering.VhdlExpressionTree.Build(this, scope)
         : throw new InvalidOperationException(
             $"internal: the expression \"{Text}\" (line {SourceLine}) is not bound to a design scope; only the expressions of an IrDesign or IrSubprogram can be described");
 
@@ -226,12 +228,12 @@ public sealed class IrExpr
                 Values.OperandForm f;
                 if (item is Variable v)
                     (value, f) = (_operands[k] ??= new Values.OperandCache(_arith![k])).Read(ctx, v);
-                else if (item is Models.DeferredIndex di)
+                else if (item is Interpreter.Vhdl.Models.DeferredIndex di)
                 {
                     ctx.Top = sp;
                     value = di.EvaluateValue(ctx, out f);
                 }
-                else if (item is Models.DynamicIndex dy)
+                else if (item is Interpreter.Vhdl.Models.DynamicIndex dy)
                 {
                     ctx.Top = sp;
                     value = dy.EvaluateValue(ctx, out f);
@@ -243,13 +245,13 @@ public sealed class IrExpr
                     value = nested.EvaluateValue(ctx, null, out f);
                     values = ctx.Values; forms = ctx.Forms;   // a nested evaluation may have grown the stack
                 }
-                else if (item is Models.DeferredFunction call)
+                else if (item is Interpreter.Vhdl.Models.DeferredFunction call)
                 {
                     ctx.Top = sp;
                     value = call.EvaluateValue(ctx, out f);
                     values = ctx.Values; forms = ctx.Forms;   // its expression arguments are evaluated on this stack
                 }
-                else if (item is Models.DeferredUserFunction userCall)
+                else if (item is Interpreter.Vhdl.Models.DeferredUserFunction userCall)
                 {
                     ctx.Top = sp;
                     value = userCall.EvaluateValue(ctx, out f);
@@ -260,7 +262,7 @@ public sealed class IrExpr
                     ctx.Top = sp;
                     var result = item switch
                     {
-                        Models.IDeferredOperand deferred => deferred.Evaluate(ctx),
+                        Interpreter.Vhdl.Models.IDeferredOperand deferred => deferred.Evaluate(ctx),
                         _ => throw new InvalidOperationException(
                             $"internal: the expression \"{Text}\" (line {SourceLine}) holds an item the evaluator does not read ({item?.GetType().Name ?? "null"})"),
                     };
@@ -293,7 +295,7 @@ public sealed class IrExpr
     private Variable LoneOperand(Values.EvalContext ctx) => Postfix[0] switch
     {
         Variable v => v,
-        Models.IDeferredOperand o => o.Evaluate(ctx),
+        Interpreter.Vhdl.Models.IDeferredOperand o => o.Evaluate(ctx),
         IrExpr nested => nested.EvaluateResult(ctx),
         Operator => throw StackEmpty(),
         var other => throw new InvalidOperationException(
