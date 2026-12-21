@@ -79,7 +79,8 @@ public sealed class Activation : Interpreter.Engine.Execution.IIrFrame
     }
 
     // A cell this call owns, packed with its type from the value it holds now.
-    private static Ir.StoreCell Own(Variable cell) => new(cell.Value, Interpreter.Vhdl.Lowering.VhdlTypes.KindOf(cell), cell.EnumLiterals);
+    private static Ir.StoreCell Own(Variable cell) =>
+        new(cell.Value, Interpreter.Vhdl.Lowering.VhdlTypes.KindOf(cell), cell.EnumLiterals, Interpreter.Vhdl.Semantics.VhdlBoxing.Instance);
 
     // Writes value to cell at (the cell's rule: its type's form, Variable.Transform).
     private void Set(int at, object value) => _values[at]!.Value = _cells[at].Transform(value);

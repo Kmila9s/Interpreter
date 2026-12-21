@@ -1,5 +1,6 @@
 
 
+
 namespace Interpreter.Ir;
 
 /// <summary>A port, or a part of one (<c>v(3)</c>, <c>p.lo</c>), that a run drives from outside.</summary>
@@ -51,7 +52,7 @@ public sealed class IrDesign
     public IIrLineMap? LineMap { get; init; }
 
     /// <summary>The parsed object behind each of its signals, numbered: each run's <see cref="SignalStore"/> holds their values by that number.</summary>
-    internal DesignCells Cells { get; init; } = null!;
+    internal IrCells Cells { get; init; } = null!;
 
     /// <summary>
     /// The <c>for</c> parameters of the processes (v3.2.7 C3b): objects of the run like the process variables (each run
@@ -60,7 +61,7 @@ public sealed class IrDesign
     internal IReadOnlyList<IrSignal> LoopParameters { get; init; } = [];
 
     /// <summary>Where the design's objects resolve when its statements are described (v3.2.4 D).</summary>
-    internal IrScope Scope { get; init; } = new();
+    internal IrScope Scope { get; init; } = null!;
 
     private readonly IrRuntime? _runtime;
 
@@ -69,7 +70,7 @@ public sealed class IrDesign
     /// starts, which drivers its processes declare, its elaboration state. Set when the design is lowered.
     /// </summary>
     /// <exception cref="InvalidOperationException">The design was built without its load (a lowering that did not set it).</exception>
-    internal IrRuntime Runtime
+    public IrRuntime Runtime
     {
         get => _runtime ?? throw new InvalidOperationException(
             $"the IR design \"{Name}\" was built without the load it comes from: its lowering must set {nameof(Runtime)}");

@@ -238,7 +238,7 @@ public sealed class SubprogramBody
     internal Ir.IrSubprogram View(Ir.IrScope caller)
     {
         if (_view is not null) return _view;
-        var scope = new Ir.IrScope(caller);
+        var scope = new Interpreter.Vhdl.Lowering.VhdlScope(caller);
         var parameters = Definition.Parameters;
         var formals = _formals.Select((f, i) =>
         {

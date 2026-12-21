@@ -90,7 +90,7 @@ public sealed class DesignContext : Interpreter.Ir.IrRuntime
     /// Which files of a project the design library reads (v3.3.0 C, R1): set by the front-end that made the load (its
     /// language's extensions, never a file Kmila generated); null reads every file it is given.
     /// </summary>
-    internal Func<string, bool>? ReadsSource { get; set; }
+    public Func<string, bool>? ReadsSource { get; set; }
 
     /// <summary>The load's last analysis of its sources, by their names, sizes and write times (<see cref="DesignLibrary.Scan"/>).</summary>
     internal (string Key, DesignLibrary Library)? LastScan { get; set; }

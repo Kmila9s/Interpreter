@@ -2,6 +2,7 @@ using Parser.Models;
 using Interpreter.Engine;
 using Interpreter.Ir;
 using Interpreter.Ir.Values;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Vhdl.Semantics;
 

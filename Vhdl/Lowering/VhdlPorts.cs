@@ -24,7 +24,7 @@ public static class VhdlPorts
     /// </summary>
     public static IrPortRef? Resolve(IrDesign design, string path)
     {
-        var cells = design.Cells;
+        var cells = (DesignCells)design.Cells;
         var ports = PortScopes.GetValue(cells, _ => new AnalysisScope(design.Context, design.Ports.Select(cells.Cell)));
         return AssignmentTarget.Resolve(path, ports) is { } target && cells.SignalOf(target.Base) is { } port
             ? new IrPortRef(port, target.IsPartial ? new IrPath(path, target) : null)

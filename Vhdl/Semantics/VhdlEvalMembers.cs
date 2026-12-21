@@ -1,6 +1,7 @@
 using Interpreter.Ir;
 using Interpreter.Ir.Values;
 using Interpreter.Vhdl.Models;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Vhdl.Semantics;
 
@@ -90,7 +91,7 @@ public static class VhdlEvalMembers
         internal IrValue ReadPacked(Parser.Models.Variable v)
         {
             var (cell, o) = ctx.Locate(v);
-            return cell is not null ? cell.Packed : IrValues.Of(o.Value, o);
+            return cell is not null ? cell.Packed : Interpreter.Vhdl.Lowering.VhdlValues.Of(o.Value, o);
         }
 
         /// <summary>

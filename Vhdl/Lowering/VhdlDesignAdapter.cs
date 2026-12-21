@@ -46,7 +46,7 @@ public static class VhdlDesignAdapter
     public static IrDesign Interface(DesignContext load, string name, IEnumerable<Variable> ports, IEnumerable<Variable> generics)
     {
         var cells = new Dictionary<IrSignal, Variable>();
-        var scope = new IrScope();
+        var scope = new VhdlScope();
         IrSignal Lower(Variable v, IrObjectKind kind)
         {
             var signal = VhdlTypes.SignalOf(v, kind);
@@ -73,7 +73,7 @@ public static class VhdlDesignAdapter
     {
         var arch = entity.Architecture;
         var cells = new Dictionary<IrSignal, Variable>();
-        var scope = new IrScope();
+        var scope = new VhdlScope();
         IrSignal Lower(Variable v, IrObjectKind kind)
         {
             var signal = VhdlTypes.SignalOf(v, kind);

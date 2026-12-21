@@ -1,5 +1,3 @@
-using Parser.Models;
-
 namespace Interpreter.Ir;
 
 /// <summary>
@@ -11,10 +9,10 @@ namespace Interpreter.Ir;
 /// </summary>
 internal sealed class SignalStore
 {
-    private readonly DesignCells _cells;
+    private readonly IrCells _cells;
     private readonly StoreCell?[] _values;
 
-    private SignalStore(DesignCells cells)
+    private SignalStore(IrCells cells)
     {
         _cells = cells;
         _values = new StoreCell?[cells.Count];
@@ -24,41 +22,33 @@ internal sealed class SignalStore
     /// Starts a run of <paramref name="cells"/>: each of <paramref name="objects"/> gets a cell holding
     /// its declared value (the object's own).
     /// </summary>
-    public static SignalStore Start(DesignCells cells, IEnumerable<IrSignal> objects)
+    public static SignalStore Start(IrCells cells, IEnumerable<IrSignal> objects)
     {
         var store = new SignalStore(cells);
-        foreach (var signal in objects)
-        {
-            var v = cells.Cell(signal);
-            store._values[signal.Index] ??= new StoreCell(v.Value, Interpreter.Vhdl.Lowering.VhdlTypes.KindOf(v), v.EnumLiterals);
-        }
+        foreach (var signal in objects) store._values[signal.Index] ??= cells.NewCell(signal);
         return store;
     }
 
     /// <summary>The cell of object <paramref name="index"/> of <paramref name="owner"/>, when this store is that design's run; else null.</summary>
-    public StoreCell? CellOf(DesignCells owner, int index) =>
+    public StoreCell? CellOf(IrCells owner, int index) =>
         ReferenceEquals(owner, _cells) && (uint)index < (uint)_values.Length ? _values[index] : null;
 
     /// <summary>The cell of <paramref name="signal"/> in this run, or null when it is not one of the design's objects (v3.3.1 D).</summary>
     public StoreCell? CellOf(IrSignal signal) =>
         (uint)signal.Index < (uint)_values.Length && ReferenceEquals(_cells.SignalAt(signal.Index), signal) ? _values[signal.Index] : null;
 
-    /// <inheritdoc cref="DesignCells.Objects"/>
-    public IReadOnlyList<IrSignal> Objects => _cells.Objects;
+    /// <summary>The design's objects as its front-end numbers them.</summary>
+    internal IrCells Layout => _cells;
 
-    /// <inheritdoc cref="DesignCells.Cell"/>
-    public Variable Cell(IrSignal signal) => _cells.Cell(signal);
+    /// <inheritdoc cref="IrCells.Objects"/>
+    public IReadOnlyList<IrSignal> Objects => _cells.Objects;
 
     /// <summary>The value <paramref name="signal"/> holds now (read by index: any thread).</summary>
     public IrValue Read(IrSignal signal)
     {
         if (_values[signal.Index] is { } cell) return cell.Packed;
-        var declared = Cell(signal);
-        return IrValues.Of(declared.Value, declared);
+        return _cells.Declared(signal);
     }
-
-    /// <inheritdoc cref="DesignCells.SignalOf"/>
-    public IrSignal? SignalOf(Variable cell) => _cells.SignalOf(cell);
 
     /// <summary>
     /// Writes <paramref name="packed"/> to <paramref name="signal"/> (or to its <paramref name="part"/>)
@@ -69,20 +59,13 @@ internal sealed class SignalStore
     public void Write(Values.EvalContext ctx, IrSignal signal, IrValue packed, IrPath? part, Interpreter.Engine.SignalScheduler? scheduler)
     {
         // A part is written through its target (C4c: the same encoding and checks as an assignment); the whole
-        // signal takes the value as its object holds it (Variable.Transform fits it to its shape).
+        // signal as the front-end fits a value to its shape (IrCells.WriteWhole).
         if (scheduler is not null && signal.PortMode == IrPortMode.InOut)
         {
             if (part is not null) part.Target.DriveExternal(ctx, scheduler, packed);
-            else scheduler.DriveExternal(signal, Interpreter.Vhdl.Semantics.Operator.BoxObject(packed, null));
+            else scheduler.DriveExternal(signal, _cells.Box(packed));
         }
         else if (part is not null) part.Target.Assign(ctx, packed, 0);
-        else
-        {
-            // The whole signal's cell in the run's store, as its object holds the value (Variable.Transform).
-            var o = Cell(signal);
-            object value = Interpreter.Vhdl.Semantics.Operator.BoxObject(packed, null);
-            if ((o.SlotOwner is DesignCells cells ? ctx.Store?.CellOf(cells, o.SlotIndex) : null) is { } cell) cell.Value = o.Transform(value);
-            else o.Value = value;
-        }
+        else _cells.WriteWhole(ctx, signal, packed);
     }
 }

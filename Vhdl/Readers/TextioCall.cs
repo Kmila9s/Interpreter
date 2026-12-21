@@ -187,7 +187,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
             object value = _procedure == "read" ? TextioFiles.Read(ref rest, shape, _sourceLine)
                 : TextioFiles.ReadRadix(ref rest, shape, _procedure == "hread" ? 4 : 3, _sourceLine);
             text.Clear().Append(rest);
-            _target.Assign(ctx, IrValues.Of(value, shape), _sourceLine);
+            _target.Assign(ctx, Interpreter.Vhdl.Lowering.VhdlValues.Of(value, shape), _sourceLine);
             return null;
         }
         if (_procedure == "writeline")

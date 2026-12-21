@@ -5,6 +5,7 @@ using Interpreter.Engine;
 using Interpreter.Vhdl.Analysis;
 using Interpreter.Vhdl.Semantics;
 using Interpreter.Engine.Models;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Vhdl.Models;
 
