@@ -138,7 +138,7 @@ internal sealed class VhdlAssignment : IIrAssignView
                 items.AddRange(branch.Reads);
             }
             // A branch target is the statement's own (one target for every branch).
-            items.AddRange(IrReads.TargetIndexes(Assignment switch
+            items.AddRange(VhdlReads.TargetIndexes(Assignment switch
             {
                 ConditionalAssignment c => c.Destination as AssignmentTarget,
                 SelectedAssignment s => s.Destination as AssignmentTarget,

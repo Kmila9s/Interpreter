@@ -76,7 +76,7 @@ internal sealed class VhdlWaitSensitivity : IIrWaitSensitivity
         {
             if (Activation.PartReadOf(ctx.Activation, v) is { } actual)
             {
-                foreach (var o in IrReads.Objects(actual.Postfix)) Add(all, store.SignalOf(ctx.ObjectOf(o)));
+                foreach (var o in VhdlReads.Objects(actual.Postfix)) Add(all, store.SignalOf(ctx.ObjectOf(o)));
                 (parts ??= [.. _partReads]).Add(actual);
                 continue;
             }

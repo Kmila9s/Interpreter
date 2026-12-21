@@ -1,5 +1,6 @@
 using Interpreter.Ir.Expressions;
 using Interpreter.Engine.Execution;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Ir.Statements;
 
@@ -40,7 +41,7 @@ public abstract class IrStatement
 
     /// <summary>
     /// What the statement itself reads (not its nested statements): objects and compiled expressions,
-    /// walked by <see cref="IrReads"/> for an implicit sensitivity (v3.2.5 D6). Its own expressions by default.
+    /// walked by the front-end (VhdlReads) for an implicit sensitivity (v3.2.5 D6). Its own expressions by default.
     /// </summary>
     internal virtual IEnumerable<object> ReadItems => OwnExpressions;
 

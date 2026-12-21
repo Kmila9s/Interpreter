@@ -1,5 +1,6 @@
 using Interpreter.Vhdl.Models;
 using Interpreter.Vhdl.Semantics;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Vhdl.Analysis;
 
@@ -35,7 +36,7 @@ internal static class UserOperators
             {
                 int end = i + 1 < arity ? bounds[i + 1] : output.Count;
                 var items = output.GetRange(bounds[i], end - bounds[i]);
-                operands[i] = new Ir.IrExpr([.. items], string.Join(" ", items), line, packages);
+                operands[i] = new VhdlExpr([.. items], string.Join(" ", items), line, packages);
             }
             starts.Push(bounds[0]);
             // A sign is the binary operator over a zero (ExpressionCompiler.WithUnarySigns): `-a` is the unary "-" of a.

@@ -123,7 +123,7 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
 
 
     /// <summary>Drives <paramref name="driven"/> from outside the design (the stimulus of an <c>inout</c> port, see <see cref="SignalScheduler.DriveExternal"/>).</summary>
-    public void DriveExternal(EvalContext ctx, SignalScheduler scheduler, Ir.IrValue driven)
+    internal override void DriveExternal(EvalContext ctx, SignalScheduler scheduler, Ir.IrValue driven)
     {
         object value = Operator.BoxObject(driven, null);
         if (TryEncode(ctx, ref value, out var span)) scheduler.DriveExternal(ctx.RunSignalOf(Base), value, span);

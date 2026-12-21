@@ -1,6 +1,3 @@
-using Interpreter.Vhdl.Models;
-
-
 namespace Interpreter.Ir;
 
 /// <summary>
@@ -10,7 +7,7 @@ namespace Interpreter.Ir;
 /// </summary>
 public sealed class IrPath
 {
-    internal IrPath(string text, AssignmentTarget target)
+    internal IrPath(string text, IrTarget target)
     {
         Text = text;
         Target = target;
@@ -20,7 +17,7 @@ public sealed class IrPath
     public string Text { get; }
 
     /// <summary>The write target on the port's value.</summary>
-    internal AssignmentTarget Target { get; }
+    internal IrTarget Target { get; }
 
     /// <inheritdoc/>
     public override string ToString() => Text;

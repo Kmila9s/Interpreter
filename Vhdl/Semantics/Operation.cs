@@ -3,6 +3,7 @@ using Parser.Models;
 using Interpreter.Vhdl.Models;
 using Interpreter.Vhdl.Readers;
 using Interpreter.Vhdl.Analysis;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Vhdl.Semantics;
 
@@ -104,7 +105,7 @@ public class Operation : IAssignment {
     /// its waveform, and the indexes of its target — the read set of a concurrent assignment.
     /// </summary>
     internal IEnumerable<object> ReadItems =>
-        [Expr, .. _laterElements ?? [], .. Waveform?.DelayExpressions ?? [], .. Ir.IrReads.TargetIndexes(Target)];
+        [Expr, .. _laterElements ?? [], .. Waveform?.DelayExpressions ?? [], .. Interpreter.Vhdl.Lowering.VhdlReads.TargetIndexes(Target)];
 
     /// <summary>The value expressions of the waveform elements after the first (none for a plain one).</summary>
     internal IReadOnlyList<IrExpr> LaterElements => _laterElements ?? [];

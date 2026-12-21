@@ -25,6 +25,13 @@ public abstract class IrTarget
     public abstract void Schedule(EvalContext ctx, SignalScheduler scheduler, IReadOnlyList<WaveformElement> elements, int sourceLine,
         DelayMechanism mechanism, long rejectFs);
 
+    /// <summary>
+    /// Drives <paramref name="value"/> on this part of a port from outside the design (a stimulus): the part of the port's
+    /// external driver; only an object's part can be driven so.
+    /// </summary>
+    internal virtual void DriveExternal(EvalContext ctx, SignalScheduler scheduler, IrValue value) =>
+        throw new InvalidOperationException($"internal: a {GetType().Name} cannot be driven from outside the design (only a part of a port can)");
+
     /// <summary>The target as the descriptive IR shows it (<see cref="IrAssign.Target"/>).</summary>
     internal abstract IrAssignTarget Describe(IrScope scope);
 }

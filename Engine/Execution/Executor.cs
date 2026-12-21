@@ -171,7 +171,7 @@ internal sealed class Executor
     public Ir.IrValue[] PartValues(IReadOnlyList<Ir.IrExpr> parts) => InWait(parts, static (x, ps) =>
     {
         var values = new Ir.IrValue[ps.Count];
-        for (int i = 0; i < values.Length; i++) values[i] = ps[i].EvaluateArgument(x.Context, out _);
+        for (int i = 0; i < values.Length; i++) values[i] = ps[i].Value(x.Context, null);
         return values;
     }, []);
 
@@ -185,7 +185,7 @@ internal sealed class Executor
         bool changed = false;
         for (int i = 0; i < values.Length; i++)
         {
-            var now = parts[i].EvaluateArgument(x.Context, out _);
+            var now = parts[i].Value(x.Context, null);
             if (now == values[i]) continue;
             values[i] = now;
             changed = true;

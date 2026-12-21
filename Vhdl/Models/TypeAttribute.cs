@@ -3,6 +3,7 @@ using Parser.Models;
 using Interpreter.Vhdl.Analysis;
 using Interpreter.Engine.Models;
 using static Parser.Models.Constants;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Vhdl.Models;
 

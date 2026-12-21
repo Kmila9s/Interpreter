@@ -1,7 +1,8 @@
 using Parser.Models;
 using Interpreter.Vhdl.Models;
+using Interpreter.Ir;
 
-namespace Interpreter.Ir;
+namespace Interpreter.Vhdl.Lowering;
 
 /// <summary>
 /// v3.2.5 E: the objects a compiled expression reads — its operands, the sources and index
@@ -9,7 +10,7 @@ namespace Interpreter.Ir;
 /// calls, the base of a field read and the elements of an aggregate. The single walk the implicit
 /// sensitivity (<c>wait until</c>) and the static-expression check read.
 /// </summary>
-internal static class IrReads
+internal static class VhdlReads
 {
     /// <summary>Every object <paramref name="items"/> (a postfix form or call arguments) reads, in order (repeats possible).</summary>
     public static IEnumerable<Variable> Objects(IEnumerable<object> items)

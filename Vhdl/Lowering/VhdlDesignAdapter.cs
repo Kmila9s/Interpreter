@@ -109,7 +109,7 @@ public static class VhdlDesignAdapter
         foreach (var local in GenerateBlock.LocalsOf(arch.Tasks)) scope.Declare(local, v => VhdlTypes.SignalOf(v, IrObjectKind.Signal));
         var tasks = GenerateBlock.Flatten(arch.Tasks).Select(t => (Task: t, Body: t is IAssignment ? VhdlStatementLowering.Lower([t]) : null)).ToList();
         var implicitSignals = tasks.SelectMany(t => IrWalk.Descendants(t.Body ?? (t.Task as Process)?.Statements ?? []))
-            .SelectMany(s => IrReads.Objects(s.ReadItems)).OfType<ImplicitSignal>().Distinct().ToList();
+            .SelectMany(s => VhdlReads.Objects(s.ReadItems)).OfType<ImplicitSignal>().Distinct().ToList();
         signals.AddRange(implicitSignals.Select(r => Lower(r, IrObjectKind.Signal)));
         tasks.AddRange(implicitSignals.Select(r => (Task: (object)r.Driver, Body: (IReadOnlyList<IrStatement>?)null)));
 
@@ -153,7 +153,7 @@ public static class VhdlDesignAdapter
     }
 
     /// <summary>The signals read by the actuals of <paramref name="call"/>'s <c>in</c> and <c>inout</c> formals (LRM 11.4).</summary>
-    private static IEnumerable<Variable> InputSignals(ProcedureCallStatement call) => IrReads.Signals(call.InputReads ?? [], call.Scope);
+    private static IEnumerable<Variable> InputSignals(ProcedureCallStatement call) => VhdlReads.Signals(call.InputReads ?? [], call.Scope);
 
     /// <summary>
     /// The concurrent unit <paramref name="task"/> (a process or a concurrent statement); <paramref name="lowered"/>
@@ -203,13 +203,13 @@ public static class VhdlDesignAdapter
                 // pieces (v3.2.5 D5); reading the time (now, 'stable…) it runs every delta.
                 var body = lowered ?? VhdlStatementLowering.Lower([task]);
                 var items = ((IrAssign)body[0]).ReadItems.ToList();
-                bool everyDelta = IrReads.ReadsTime(items);
+                bool everyDelta = VhdlReads.ReadsTime(items);
                 return new IrProcess
                 {
                     SourceLine = assignment.SourceLine,
                     Origin = IrProcessOrigin.Equivalent,
                     SensitivityKind = everyDelta ? IrSensitivityKind.EveryDelta : IrSensitivityKind.Implicit,
-                    Sensitivity = everyDelta ? [] : named(IrReads.Signals(items, objects)),
+                    Sensitivity = everyDelta ? [] : named(VhdlReads.Signals(items, objects)),
                     Body = body,
                 };
             }
