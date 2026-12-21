@@ -145,7 +145,7 @@ public class SignalScheduler
     /// <param name="sourceLine">1-based source line of the statement (0 = unknown).</param>
     /// <param name="span">The part written (start and width in the value string), or null for the whole signal.</param>
     public void Schedule(IrSignal target, object newValue, int sourceLine = 0, (int Start, int Width)? span = null) =>
-        ScheduleWaveform(target, [new AssignedElement(newValue, 0)], sourceLine, span, wholeDriver: false, DelayMechanism.Inertial, -1);
+        ScheduleWaveform(target, [new AssignedElement(newValue, 0)], sourceLine, span, covers: span, DelayMechanism.Inertial, -1);
 
     /// <summary>
     /// Schedules a waveform (<c>v1 after t1, v2 after t2, …</c>) on the
@@ -157,14 +157,19 @@ public class SignalScheduler
     /// deleted too unless they lead, with the new value, up to it.
     /// </summary>
     /// <param name="elements">The values as written (the whole signal's, or a part's characters), packed here as driving values of its type, and their delays.</param>
+    /// <param name="span">The part written, or null for the whole signal.</param>
+    /// <param name="covers">
+    /// The part the owner's driver covers (v3.3.1 I, LRM 14.7.2: the longest static prefix of the target), or null for the
+    /// whole signal: <paramref name="span"/> itself when every index is static.
+    /// </param>
     public void ScheduleWaveform(IrSignal target, IReadOnlyList<AssignedElement> elements, int sourceLine,
-        (int Start, int Width)? span, bool wholeDriver, DelayMechanism mechanism, long rejectFs)
+        (int Start, int Width)? span, (int Start, int Width)? covers, DelayMechanism mechanism, long rejectFs)
     {
         if (elements.Count == 0) return;
         lock (_lock)
         {
             var signal = SignalOf(target);
-            var driver = DriverOf(signal, CurrentOwner ?? AnonymousOwner, span, wholeDriver, sourceLine);
+            var driver = DriverOf(signal, CurrentOwner ?? AnonymousOwner, covers, sourceLine);
             for (int i = 0; i < elements.Count; i++)
             {
                 var e = elements[i];
@@ -193,13 +198,14 @@ public class SignalScheduler
     }
 
     /// <summary>
-    /// Creates <paramref name="owner"/>'s driver of <paramref name="target"/> (its <paramref name="span"/>, or the whole
-    /// signal) before it assigns (v3.2.7 G150, LRM 14.7.2): it drives the signal's initial value until then.
+    /// Creates <paramref name="owner"/>'s driver of <paramref name="target"/> (the part it <paramref name="covers"/>: the
+    /// longest static prefix of its targets, or null for the whole signal) before it assigns (v3.2.7 G150, v3.3.1 I, LRM
+    /// 14.7.2): it drives the signal's initial value until then.
     /// </summary>
     /// <exception cref="SimulationRuntimeException">An unresolved signal gets a second driver (several sources, at <paramref name="line"/>).</exception>
-    internal void DeclareDriver(IrSignal target, object owner, (int Start, int Width)? span, bool wholeDriver, int line)
+    internal void DeclareDriver(IrSignal target, object owner, (int Start, int Width)? covers, int line)
     {
-        lock (_lock) DriverOf(SignalOf(target), owner, span, wholeDriver, line);
+        lock (_lock) DriverOf(SignalOf(target), owner, covers, line);
     }
 
     /// <summary>
@@ -213,7 +219,7 @@ public class SignalScheduler
         lock (_lock)
         {
             var signal = SignalOf(target);
-            var driver = DriverOf(signal, ExternalOwner, span, wholeDriver: false, line: 0);
+            var driver = DriverOf(signal, ExternalOwner, span, line: 0);
             Drive(signal, driver, span, signal.PackAssigned(value));
             Write(signal, Resolved(signal));
         }
@@ -303,7 +309,8 @@ public class SignalScheduler
         return false;
     }
 
-    private static Driver DriverOf(SignalDrivers signal, object owner, (int Start, int Width)? span, bool wholeDriver, int line)
+    // part: what the owner's driver covers (null: the whole signal).
+    private static Driver DriverOf(SignalDrivers signal, object owner, (int Start, int Width)? part, int line)
     {
         Driver? driver = null;
         foreach (var d in signal.Drivers)
@@ -313,7 +320,7 @@ public class SignalScheduler
         bool resolved = signal.Resolved;
         if (driver is null)
         {
-            bool partial = span is not null && !wholeDriver;
+            bool partial = part is not null;
             if (!resolved && signal.Drivers.Count > 0 && (!partial || signal.Drivers.Exists(d => d.Covers is null)))
                 throw SeveralSources(signal, line, owner);
             driver = new Driver { Owner = owner, Value = signal.Initial };
@@ -322,7 +329,7 @@ public class SignalScheduler
         }
         if (driver.Covers is { } covers)
         {
-            if (span is { } s && !wholeDriver)
+            if (part is { } s)
             {
                 if (!resolved && signal.Drivers.Count > 1 && OverlapsAnother(signal, driver, s)) throw SeveralSources(signal, line, owner);
                 for (int i = s.Start; i < s.Start + s.Width && i < covers.Length; i++) covers[i] = true;

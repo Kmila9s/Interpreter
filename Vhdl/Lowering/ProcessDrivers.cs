@@ -62,7 +62,8 @@ internal static class ProcessDrivers
             _walking.Remove(definition);
         }
 
-        // The driver of the signal target writes: its static part, or the whole signal when an index is known only when it runs.
+        // The driver of the signal target writes: its longest static prefix (LRM 14.7.2; the whole signal when the first index is
+        // known only when it runs).
         private void Drive(AssignmentTarget target, Dictionary<Variable, AssignmentTarget> formals, int line)
         {
             if (target.Base.SlotOwner is SubprogramBody)
@@ -72,8 +73,7 @@ internal static class ProcessDrivers
                 return;
             }
             var signal = ctx.RunSignalOf(target.Base);
-            (int Start, int Width)? span = target.IsPartial && target.Path.IsStatic && target.Path.Resolve(ctx) is { } at ? (at.Start, at.Width) : null;
-            scheduler.DeclareDriver(signal, owner, span, wholeDriver: target.IsPartial && span is null, line);
+            scheduler.DeclareDriver(signal, owner, target.IsPartial ? target.Path.StaticPrefixSpan(ctx) : null, line);
         }
     }
 }

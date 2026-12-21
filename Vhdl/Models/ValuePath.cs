@@ -50,6 +50,23 @@ public sealed class ValuePath
 
     private Span? _staticSpan;
 
+    /// <summary>The longest static prefix of a dynamic path (v3.3.1 I): its selectors up to the first dynamic index.</summary>
+    private ValuePath? _staticPrefix;
+
+    /// <summary>
+    /// The span of the longest static prefix of this path (v3.3.1 I, LRM 14.7.2: what a driver of the target covers): the
+    /// path's own span when every index is static, its selectors up to the first dynamic index otherwise; null for the
+    /// whole object (no static selector) or when it cannot be resolved.
+    /// </summary>
+    internal (int Start, int Width)? StaticPrefixSpan(Ir.Values.EvalContext ctx)
+    {
+        var prefix = _isStatic ? this : _staticPrefix ??= new ValuePath(Base, [.. Steps.TakeWhile(IsStaticStep)]);
+        return prefix.Steps.Count > 0 && prefix.Resolve(ctx) is { } at ? (at.Start, at.Width) : null;
+    }
+
+    private static bool IsStaticStep(Step step) =>
+        step is not IndexStep ix || ix.Left.StaticValue is not null && (ix.Right is null || ix.Right.StaticValue is not null);
+
     /// <summary>True when some selector is a record field.</summary>
     public bool HasField => Steps.Any(s => s is FieldStep);
 

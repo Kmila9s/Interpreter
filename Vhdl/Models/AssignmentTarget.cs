@@ -119,7 +119,9 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
             }
         }
         catch (SimulationRuntimeException e) { throw e.At(sourceLine); }
-        scheduler.ScheduleWaveform(signal, encoded, sourceLine, span, wholeDriver: IsPartial && !Path.IsStatic, mechanism, rejectFs);
+        // The driver covers the longest static prefix (LRM 14.7.2): the part itself when every index is static.
+        var covers = IsPartial && !Path.IsStatic ? Path.StaticPrefixSpan(ctx) : span;
+        scheduler.ScheduleWaveform(signal, encoded, sourceLine, span, covers, mechanism, rejectFs);
     }
 
 
