@@ -125,11 +125,13 @@ internal sealed class DesignLibrary
     /// Analyses <paramref name="files"/> in the given order (see <see cref="SourceOrder"/>).
     /// One load asks several times (elaboration, top resolution, companion units of
     /// each file): the load's last scan (<see cref="DesignContext.LastScan"/>, v3.2.7 C1) is
-    /// reused while the file list, sizes and write times are unchanged.
+    /// reused while the file list, sizes, write times and the load's generic packages are unchanged.
     /// </summary>
     public static DesignLibrary Scan(DesignContext context, IReadOnlyList<string> files)
     {
-        string key = string.Join('\n', files.Select(f =>
+        // The generic packages the load knows are part of the key: a scan before they were collected expands their
+        // instances differently (v3.3.1 A4, S5).
+        string key = $"generics={context.GenericPackages.Count}\n" + string.Join('\n', files.Select(f =>
         {
             var info = new FileInfo(f);
             return info.Exists ? $"{f}|{info.Length}|{info.LastWriteTimeUtc.Ticks}" : f;

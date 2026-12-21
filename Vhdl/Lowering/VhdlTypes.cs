@@ -20,6 +20,13 @@ internal static class VhdlTypes
         Type = KindOf(v),
         Width = v.Size,
         Range = v.HasDeclaredRange ? new IrRange(v.LeftBound!.Value, v.RightBound!.Value, v.IsDownto) : null,
+        DeclaredType = new IrType(v.EnumTypeName ?? v.TypeMark, TypeMarks.IsResolved(v))
+        {
+            RecordLeaves = v.Layout is { } layout
+                ? [.. layout.Leaves().Select(l => new IrRecordLeaf(l.Path, l.Field.Name, l.Offset, l.Field.Width,
+                    l.Field.Kind == Parser.Models.FieldKind.Integer, l.Field.Signed))]
+                : null,
+        },
         Signed = TypeMarks.SignednessOf(v.TypeMark) == Signedness.Signed,
         Layout = v.Layout,
         EnumLiterals = v.EnumLiterals,

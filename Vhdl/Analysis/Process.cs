@@ -102,7 +102,7 @@ public partial class Process : ISControl
     {
         var process = new Process(scope, null!) { Label = label };
         process.Tasks.Add(statement);
-        process.SensitiveList.UnionWith(Ir.IrReads.Signals(reads, scope));
+        process.SensitiveList.UnionWith(Interpreter.Vhdl.Lowering.VhdlReads.Signals(reads, scope));
         process.IsEquivalent = true;
         process.Describe();
         process.SourceLine = process.Statements.FirstOrDefault()?.SourceLine ?? 0;
@@ -150,7 +150,7 @@ public partial class Process : ISControl
         // process (all): the signals its statements read (LRM 11.3; GHDL: not those read only inside
         // the subprograms it calls), from the compiled statements (v3.2.5 D6).
         if (SensitiveToAll)
-            SensitiveList.UnionWith(Ir.IrReads.Signals(Ir.IrWalk.Descendants(Statements).SelectMany(s => s.ReadItems), SignalsPorts));
+            SensitiveList.UnionWith(Interpreter.Vhdl.Lowering.VhdlReads.Signals(Ir.IrWalk.Descendants(Statements).SelectMany(s => s.ReadItems), SignalsPorts));
         // R1 (LRM 11.3, G118): a process with a sensitivity list cannot wait, nor call a procedure that does.
         // Rule 26: it runs — suspending at its wait, and at its end waiting for its list — and says so.
         if (_hasSensitivityList && FirstWait is { } site)

@@ -95,6 +95,8 @@ public sealed class IrSignal
     /// <summary>The declared index range, or null when it has none (scalars, unconstrained).</summary>
     public IrRange? Range { get; init; }
 
+    /// <summary>The type as its declaration names it, and whether several drivers resolve (v3.3.1 B).</summary>
+    public IrType DeclaredType { get; init; } = IrType.Unknown;
     /// <summary>True for a vector read as a signed number (VHDL <c>signed</c>).</summary>
     public bool Signed { get; init; }
 

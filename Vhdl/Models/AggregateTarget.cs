@@ -14,7 +14,7 @@ namespace Interpreter.Vhdl.Models;
 public sealed class AggregateTarget : Ir.IrTarget
 {
     /// <summary>The element targets, leftmost first.</summary>
-    public override IReadOnlyList<AssignmentTarget> Elements { get; }
+    public IReadOnlyList<AssignmentTarget> Elements { get; }
 
     private readonly IReadOnlyList<string> _texts;
 

@@ -1,7 +1,10 @@
 using Parser.Models;
 using static Parser.Models.Constants;
 
-namespace Interpreter.Ir.Values;
+using Interpreter.Ir;
+using Interpreter.Ir.Values;
+
+namespace Interpreter.Vhdl.Semantics;
 
 /// <summary>
 /// The value a new <see cref="Variable"/> of type <paramref name="type"/> holds once built with

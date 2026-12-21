@@ -1,8 +1,6 @@
 using Interpreter.Ir;
-using Parser.Models;
 using Interpreter.Engine.Models;
 using Interpreter.Vhdl.Models;
-using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Engine;
 
@@ -44,14 +42,18 @@ public class SignalAttributeHandler
     /// <summary>Enters the instant <paramref name="fs"/> (its delta 0): <c>now</c> and the moment `'stable(T)` measures from (G117).</summary>
     public void EnterTime(ulong fs) => _now = new SimTime(fs, 0);
 
+    // The run's logic system (IrDesign.Logic): what an edge is (v3.3.1 C).
+    private IrLogicSystem? _logic;
+
     /// <summary>
     /// Starts tracking the objects of <paramref name="store"/> (a fresh run: Bug #18 — no state
     /// of a previous run survives): each starts with its current value and no event.
     /// </summary>
-    internal void Attach(SignalStore store)
+    internal void Attach(SignalStore store, IrLogicSystem logic)
     {
         Reset();
         _store = store;
+        _logic = logic;
         foreach (var signal in store.Objects) _previousValues[signal] = store.Read(signal);
     }
 
@@ -94,8 +96,7 @@ public class SignalAttributeHandler
     /// Opt-in per-delta `'event` predicate for the pathological 0→1→0-within-an-instant case:
     /// true iff <paramref name="signal"/> transitioned in the delta just committed.
     /// </summary>
-    internal bool HadEventThisDelta(Ir.Values.EvalContext ctx, Variable signal) =>
-        SignalOf(ctx, signal) is { } s && _deltaTransitionCount.TryGetValue(s, out int c) && c > 0;
+    internal bool EventThisDelta(IrSignal? signal) => signal is not null && _deltaTransitionCount.TryGetValue(signal, out int c) && c > 0;
 
     /// <summary>
     /// Instant boundary: clears `'event` so the next instant's wake-ups see it settle at
@@ -103,63 +104,56 @@ public class SignalAttributeHandler
     /// </summary>
     public void ClearEventsAtInstantEnd() => _active.Clear();
 
-    /// <summary>The signal <paramref name="signal"/> refers to in <paramref name="ctx"/> (its own, or a formal's actual), or null when it is not one of the run's.</summary>
-    private IrSignal? SignalOf(Ir.Values.EvalContext ctx, Variable signal) => _store?.SignalOf(ctx.ObjectOf(signal));
+    /// <summary>The run's signals (null before a run attaches its store).</summary>
+    internal SignalStore? Store => _store;
 
-    /// <summary>signal'event — true iff signal changed value in the current instant.</summary>
-    internal bool GetEvent(Ir.Values.EvalContext ctx, Variable signal) => SignalOf(ctx, signal) is { } s && _active.Contains(s);
+    /// <summary>signal'event — true iff <paramref name="signal"/> changed value in the current instant (false for none).</summary>
+    internal bool Event(IrSignal? signal) => signal is not null && _active.Contains(signal);
 
-    /// <summary>
-    /// signal'last_value — the value the signal held immediately before its most recent
-    /// transition. Falls back to the current value if it has never transitioned.
-    /// </summary>
-    internal object GetLastValue(Ir.Values.EvalContext ctx, Variable signal) => Operator.BoxObject(LastValue(ctx, signal), null);
-
-    /// <summary><see cref="GetLastValue"/>, packed (v3.2.6 R2).</summary>
-    internal IrValue LastValue(Ir.Values.EvalContext ctx, Variable signal) =>
-        SignalOf(ctx, signal) is { } s && _previousValues.TryGetValue(s, out var v) ? v : ctx.ReadPacked(signal);
-
-    /// <summary>signal'stable — no-arg form: true iff no `'event` right now.</summary>
-    internal bool GetStable(Ir.Values.EvalContext ctx, Variable signal) => !GetEvent(ctx, signal);
+    /// <summary>The value <paramref name="signal"/> held immediately before its most recent transition; false when it never changed.</summary>
+    internal bool TryLastValue(IrSignal? signal, out IrValue value)
+    {
+        if (signal is not null && _previousValues.TryGetValue(signal, out value)) return true;
+        value = default;
+        return false;
+    }
 
     /// <summary>
-    /// Tier 4.1: signal'stable(T) — true iff the signal has NOT changed for
+    /// Tier 4.1: signal'stable(T) — true iff <paramref name="signal"/> has NOT changed for
     /// at least <paramref name="elapsedFs"/> femtoseconds: the time since its last
     /// change is more than T, or exactly T and the current delta is not before the
     /// change's (the moments compare as instant, then delta).
     /// </summary>
-    internal bool GetStable(Ir.Values.EvalContext ctx, Variable signal, long elapsedFs)
+    internal bool Stable(IrSignal? signal, long elapsedFs)
     {
-        var last = SignalOf(ctx, signal) is { } s ? _lastChangeMoments.GetValueOrDefault(s) : default;
+        var last = signal is not null ? _lastChangeMoments.GetValueOrDefault(signal) : default;
         if (_now.Fs < last.Fs) return false;
         ulong since = _now.Fs - last.Fs;
         ulong t = (ulong)Math.Max(0, elapsedFs);
         return since > t || (since == t && _now.Delta >= last.Delta);
     }
 
-    /// <summary>signal'active — treated as an alias for 'event today (no driver-transaction model yet).</summary>
-    internal bool GetActive(Ir.Values.EvalContext ctx, Variable signal) => GetEvent(ctx, signal);
-
     /// <summary>
-    /// <c>rising_edge</c>: an event with <c>To_X01(last_value) = '0'</c> and <c>To_X01(value) = '1'</c>
-    /// (IEEE 1164), so <c>U→1</c> and <c>X→1</c> are not rising edges and <c>0→H</c> is.
+    /// True when the change from <paramref name="before"/> to <paramref name="now"/> is a rising (or, with
+    /// <paramref name="rising"/> false, a falling) edge by the run's logic system (IEEE 1164: <c>To_X01</c> of both).
     /// </summary>
-    internal bool IsRisingEdge(Ir.Values.EvalContext ctx, Variable signal) => IsEdge(ctx, signal, '0', '1');
+    internal bool IsEdge(IrValue before, IrValue now, bool rising, string signalName)
+    {
+        var logic = _logic ?? throw new InvalidOperationException(
+            $"internal: the edge of {signalName} was asked before the run attached its logic system (DeltaCycleEngine.Initialize attaches it)");
+        char b = State(before), n = State(now);
+        return rising ? logic.IsRising(b, n) : logic.IsFalling(b, n);
+    }
 
-    /// <summary><c>falling_edge</c>: an event with <c>To_X01(last_value) = '1'</c> and <c>To_X01(value) = '0'</c>.</summary>
-    internal bool IsFallingEdge(Ir.Values.EvalContext ctx, Variable signal) => IsEdge(ctx, signal, '1', '0');
+    // The current value, packed: a one-element logic value reads its state without text (v3.2.5 D2).
+    private static char State(IrValue value) =>
+        value.Kind == IrValueKind.Logic ? value.LogicChar : State((object)value.ToString());
 
-    private bool IsEdge(Ir.Values.EvalContext ctx, Variable signal, char from, char to) =>
-        GetEvent(ctx, signal) && Level(ctx.ReadPacked(signal)) == to && Level(LastValue(ctx, signal)) == from;
-
-    // The current value, packed: a std_logic reads its level without text (v3.2.5 D2).
-    private static char Level(IrValue value) =>
-        value.Kind == IrValueKind.Logic ? StdLogic.ToX01(value.LogicChar) : Level((object)value.ToString());
-
-    private static char Level(object? value)
+    // A value held as text ('1', "1"): its one character, or X (no level) for anything longer.
+    private static char State(object? value)
     {
         string v = value?.ToString()?.Replace("'", "").Replace("\"", "") ?? "";
-        return v.Length == 1 ? StdLogic.ToX01(v[0]) : 'X';
+        return v.Length == 1 ? v[0] : 'X';
     }
 
     /// <summary>Clears per-simulation state. Called from <see cref="Attach"/>.</summary>

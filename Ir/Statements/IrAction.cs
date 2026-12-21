@@ -1,6 +1,5 @@
 using Interpreter.Ir.Expressions;
 using Interpreter.Engine.Execution;
-using Interpreter.Vhdl.Readers;
 
 namespace Interpreter.Ir.Statements;
 
@@ -19,36 +18,30 @@ public enum IrActionKind
     Stop,
 }
 
-/// <summary>A statement that runs in one step: <c>null</c>, <c>report</c>, <c>assert</c>, textio, <c>std.env.stop</c>.</summary>
-public sealed class IrAction(ISimpleStatement statement) : IrStatement
+/// <summary>What an <see cref="IrAction"/> runs: the front-end's own step (VHDL's report, assert, textio…).</summary>
+public interface IIrAction
 {
-    /// <summary>The compiled statement.</summary>
-    internal ISimpleStatement Statement { get; } = statement;
+    /// <summary>Runs the step; returns the end of the simulation it asks for (a stop, a failure), else null.</summary>
+    Interpreter.Engine.Models.SimulationEnd? Run(Values.EvalContext ctx);
+}
+
+/// <summary>
+/// A statement that runs in one step: <c>null</c>, <c>report</c>, <c>assert</c>, textio, <c>std.env.stop</c> (v3.3.1 F: what it
+/// is, its text, condition and reads come from the front-end when it lowers the statement; its step is an <see cref="IIrAction"/>).
+/// </summary>
+public sealed class IrAction(IrActionKind kind, string text, IIrAction step, Func<IrExpr?>? condition = null, Func<IEnumerable<object>>? reads = null) : IrStatement
+{
+    /// <summary>What it runs.</summary>
+    internal IIrAction Step { get; } = step;
 
     /// <summary>What it does.</summary>
-    public IrActionKind Kind => Statement switch
-    {
-        NullStatement => IrActionKind.Null,
-        ReportStatement => IrActionKind.Report,
-        AssertStatement => IrActionKind.Assert,
-        TextioCall => IrActionKind.Textio,
-        EndSimulationStatement => IrActionKind.Stop,
-        _ => throw new InvalidOperationException($"internal: the action {Statement.GetType().Name} (line {SourceLine}) has no IR kind"),
-    };
+    public IrActionKind Kind { get; } = kind;
 
     /// <summary>An <c>assert</c>'s condition, or null.</summary>
-    public IrNode? Condition => (Statement as AssertStatement)?.Condition?.RootIn(BoundScope);
+    public IrNode? Condition => condition?.Invoke()?.RootIn(BoundScope);
 
     /// <inheritdoc />
-    public override string Text => Statement switch
-    {
-        NullStatement => "null",
-        ReportStatement r => $"report {r.RawExpression}",
-        AssertStatement a => $"assert {a.ConditionString}",
-        TextioCall t => t.Procedure,
-        EndSimulationStatement e => $"std.env.{e.Procedure}",
-        _ => Statement.GetType().Name,
-    };
+    public override string Text { get; } = text;
 
     /// <inheritdoc />
     public override T Accept<T>(IIrStatementVisitor<T> visitor) => visitor.Visit(this);
@@ -56,14 +49,8 @@ public sealed class IrAction(ISimpleStatement statement) : IrStatement
     internal override IEnumerable<IrNode> Nodes() => Condition is { } c ? [c] : [];
 
     /// <summary>What the statement reads: an assertion's condition and message, a report's message, the value a textio call writes (v3.2.5 D6).</summary>
-    internal override IEnumerable<object> ReadItems => Statement switch
-    {
-        AssertStatement a => a.ReadItems,
-        ReportStatement r => r.ReadItems,
-        TextioCall t => t.ReadItems,
-        _ => [],
-    };
+    internal override IEnumerable<object> ReadItems => reads?.Invoke() ?? [];
 
     internal override Flow Execute(Executor x) =>
-        Statement.Run(x.Context) is { } end ? Flow.End(end.Line > 0 ? end : end with { Line = SourceLine }) : Flow.Next;
+        Step.Run(x.Context) is { } end ? Flow.End(end.Line > 0 ? end : end with { Line = SourceLine }) : Flow.Next;
 }

@@ -5,6 +5,8 @@ using Parser.Repositories;
 using Interpreter.Vhdl.Analysis;
 using Interpreter.Vhdl.Models;
 using static Parser.Models.Constants.TYPE;
+using Interpreter.Vhdl.Lowering;
+using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Vhdl.Readers;
 
@@ -25,6 +27,10 @@ namespace Interpreter.Vhdl.Readers;
 /// </summary>
 public class ProcedureCallStatement : ISControl
 {
+    /// <summary>The parsed call behind a lowered VHDL <paramref name="statement"/>, or null (v3.3.1 F).</summary>
+    internal static ProcedureCallStatement? Of(Interpreter.Ir.Statements.IrCall statement) =>
+        (statement.Procedure as Interpreter.Vhdl.Lowering.VhdlProcedureCall)?.Call;
+
     private readonly AnalysisScope _variables;
     private readonly TokenStream _streamer;
     private int _line;
@@ -56,7 +62,7 @@ public class ProcedureCallStatement : ISControl
 
     /// <summary>
     /// The objects the actuals of the <c>in</c>/<c>inout</c> formals read, from their compiled form
-    /// (v3.2.5 E): a signal actual itself, a value actual's reads (<see cref="Ir.IrReads"/>); null
+    /// (v3.2.5 E): a signal actual itself, a value actual's reads (<see cref="Interpreter.Vhdl.Lowering.VhdlReads"/>); null
     /// when the procedure has no body here (the actuals are then only text).
     /// </summary>
     internal IEnumerable<Variable>? InputReads =>
@@ -64,7 +70,7 @@ public class ProcedureCallStatement : ISControl
             ? definition.Parameters.Select((formal, i) => (formal, i))
                 .Where(f => f.formal.Mode != Interpreter.Vhdl.Models.ParameterMode.Out && f.i < _valueActuals.Length)
                 .SelectMany(f => _signalActuals[f.i] is { } signal ? [signal]
-                    : _valueActuals[f.i] is { } value ? Ir.IrReads.Objects(value.Postfix) : [])
+                    : _valueActuals[f.i] is { } value ? Interpreter.Vhdl.Lowering.VhdlReads.Objects(value.Postfix) : [])
             : null;
 
     /// <summary>The objects visible to the call.</summary>

@@ -3,6 +3,7 @@ using Interpreter.Engine.Execution;
 using Interpreter.Engine.Models;
 using Interpreter.Ir.Statements;
 using Interpreter.Vhdl.Models;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Engine;
 
@@ -451,10 +452,10 @@ public class DeltaCycleEngine : IDisposable
             throw new InvalidOperationException(
                 $"design '{design.Name}' has no architecture: nothing to simulate (add an architecture, or simulate a unit that has one)");
         Simulation = simulation ?? new SimulationContext();
-        _context = InitialValueSeeder.Start(design, seed ?? RunSeed.Declared, Simulation, Strict);
+        _context = design.Runtime.StartRun(design, seed ?? RunSeed.Declared, Simulation, Strict);
         _store = _context.Store!;
-        Simulation.Signals.Attach(_store);
-        _signalScheduler.Attach(_store);
+        Simulation.Signals.Attach(_store, design.Logic);
+        _signalScheduler.Attach(_store, design.Logic);
 
         // F-G-08 (2026-07-15): opt-out of history recording via env var to
         // dodge lock-per-signal-change overhead on large designs. Behavioural
@@ -483,7 +484,7 @@ public class DeltaCycleEngine : IDisposable
         {
             var state = new ProcessState(unit, _context, _signalScheduler, _conditionTaken);
             // Its drivers exist from elaboration (G150): one that has not assigned yet drives the initial value.
-            ProcessDrivers.Declare(state, unit.Body, _context, _signalScheduler);
+            design.Runtime.DeclareDrivers(state, unit.Body, _context, _signalScheduler);
             if (state.WaitDriven)
             {
                 ScheduleProcessWake(state, atFs: 0);
@@ -574,7 +575,7 @@ public class DeltaCycleEngine : IDisposable
                 // v3.2.4 J: when, and which signals kept changing (where the loop is).
                 var looping = _lastDeltaChanges.Take(8).Select(s => s.Name).ToList();
                 throw new DeltaLimitExceededException(
-                    $"Delta cycle limit ({MAX_DELTA_CYCLES}) exceeded at {PhysicalTime.Readable(_nowFs)}: " +
+                    $"Delta cycle limit ({MAX_DELTA_CYCLES}) exceeded at {Interpreter.Ir.IrTime.Readable(_nowFs)}: " +
                     (looping.Count == 0 ? "no signal changed in the last delta (a process keeps waking)" :
                         $"{string.Join(", ", looping)}{(_lastDeltaChanges.Count > looping.Count ? $" and {_lastDeltaChanges.Count - looping.Count} more" : "")} still change every delta") +
                     ". Possible combinational loop in design: break it with a register or a delay (after).");
@@ -744,13 +745,12 @@ public class DeltaCycleEngine : IDisposable
         var lines = new Dictionary<IrSignal, int>(changedWithLines.Count);
         // Phase B: the new values, for the per-frame event a live replay subscribes to.
         var values = OnFrameEmitted != null ? new Dictionary<IrSignal, IrValue>(changedWithLines.Count) : null;
-        foreach (var (cell, line) in changedWithLines)
+        foreach (var (signal, line) in changedWithLines)
         {
-            if (_store.SignalOf(cell) is not { } signal) continue;
             var value = _store.Read(signal);
             _signalHistory.RecordChange(signal, timeMoment, value, line);
             lines[signal] = line;
-            oldValues[signal] = oldValuesThisDelta.GetValueOrDefault(cell);
+            oldValues[signal] = oldValuesThisDelta.GetValueOrDefault(signal);
             if (values != null) values[signal] = value;
         }
         Simulation.Signals.OnDeltaCommit(oldValues, timeMoment);

@@ -8,7 +8,7 @@ namespace Interpreter.Vhdl.Readers;
 /// control alone (<c>null</c>, <c>report</c>, <c>assert</c>, a textio call, <c>std.env.stop</c>):
 /// the IR wraps it as one action (v3.2.3).
 /// </summary>
-public interface ISimpleStatement
+public interface ISimpleStatement : Interpreter.Ir.Statements.IIrAction
 {
     /// <summary>Runs the statement; returns the end of the simulation it asks for (<c>std.env.stop</c>, <c>severity failure</c>), else null.</summary>
     SimulationEnd? Run(Ir.Values.EvalContext ctx);

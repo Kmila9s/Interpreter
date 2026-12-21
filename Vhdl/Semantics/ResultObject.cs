@@ -1,7 +1,10 @@
 using Parser.Models;
 using Interpreter.Vhdl.Semantics;
 
-namespace Interpreter.Ir.Values;
+using Interpreter.Ir;
+using Interpreter.Ir.Values;
+
+namespace Interpreter.Vhdl.Semantics;
 
 /// <summary>
 /// The <see cref="Variable"/> an evaluation hands to callers that still read one (plan v325CD A4;

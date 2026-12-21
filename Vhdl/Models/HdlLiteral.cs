@@ -12,7 +12,7 @@ public static class HdlLiteral
 {
     /// <summary>
     /// The integer an evaluated value holds: a boxed <c>int</c>/<c>long</c> or its text
-    /// (<see cref="TryParseInt"/>); false for anything else.
+    /// (<see cref="Ir.IrCodec.TryParseInt"/>); false for anything else.
     /// </summary>
     public static bool TryInteger(object? value, out long n)
     {
@@ -20,28 +20,9 @@ public static class HdlLiteral
         {
             case int i: n = i; return true;
             case long l: n = l; return true;
-            case string s: return TryParseInt(s.Trim(), out n);
+            case string s: return Ir.IrCodec.TryParseInt(s.Trim(), out n);
             default: n = 0; return false;
         }
-    }
-
-    /// <summary>
-    /// Parses an integer written as text: decimal, or a hex literal (<c>0x…</c>,
-    /// <c>x…</c>); false when the text is not numeric. Decimal comes first (G65:
-    /// <c>"10"</c> is ten, not the bits <c>1 0</c>); a vector's bits are read by
-    /// <see cref="LogicVector.TryToInteger"/>, which knows the value is a vector.
-    /// </summary>
-    public static bool TryParseInt(string? s, out long value)
-    {
-        value = 0;
-        if (string.IsNullOrEmpty(s)) return false;
-        if (long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
-            return true;
-        ReadOnlySpan<char> h = s;
-        if (h.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) h = h[2..];
-        else if (h.StartsWith("x", StringComparison.OrdinalIgnoreCase)) h = h[1..];
-        else return false;
-        return long.TryParse(h, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
     }
 
     /// <summary>

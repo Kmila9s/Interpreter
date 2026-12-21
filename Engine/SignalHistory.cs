@@ -1,8 +1,6 @@
 using System.Globalization;
 using Interpreter.Ir;
-using Parser.Models;
 using Interpreter.Engine.Models;
-using Interpreter.Vhdl.Models;
 
 namespace Interpreter.Engine;
 
@@ -578,12 +576,13 @@ public class SignalHistory
     /// </summary>
     private static void AppendColumns(System.Text.StringBuilder sb, List<VcdColumn> columns, IrSignal signal, IrValue? lastValue)
     {
-        if (signal.Layout is { } layout)
+        if (signal.DeclaredType.RecordLeaves is { } leaves)
         {
             var open = new List<string>();
             sb.AppendLine(CultureInfo.InvariantCulture, $"$scope module {signal.Name} $end");
-            foreach (var (path, offset, field) in layout.Leaves())
+            foreach (var f in leaves)
             {
+                string path = f.Path;
                 var scopes = path.Split('.')[..^1];
                 int keep = 0;
                 while (keep < open.Count && keep < scopes.Length && open[keep] == scopes[keep]) keep++;
@@ -594,11 +593,10 @@ public class SignalHistory
                     sb.AppendLine(CultureInfo.InvariantCulture, $"$scope module {scopes[c]} $end");
                     open.Add(scopes[c]);
                 }
-                var f = field;
-                var bits = (offset, f.Width);
-                if (f.Kind == FieldKind.Integer)
+                var bits = (f.Offset, f.Width);
+                if (f.IsInteger)
                     AddColumn(sb, columns, signal, "integer", 32, f.Name, bits,
-                        v => IntegerVcdValue(FieldCodec.IntegerOf(v is string text ? FieldCodec.DecodeValue(f, text) : null)));
+                        v => IntegerVcdValue(v is string text ? IrCodec.IntegerOfBits(text, f.Signed) : 0));
                 else
                     AddColumn(sb, columns, signal, f.Width == 1 ? "wire" : "reg", f.Width, f.Name, bits,
                         v => FormatVcdValue((string?)v, f.Width));
@@ -613,7 +611,7 @@ public class SignalHistory
         }
         if (signal.Type == IrTypeKind.Integer)
         {
-            AddColumn(sb, columns, signal, "integer", 32, signal.Name, null, v => IntegerVcdValue(FieldCodec.IntegerOf((IrValue?)v)));
+            AddColumn(sb, columns, signal, "integer", 32, signal.Name, null, v => IntegerVcdValue(IrCodec.IntegerOf((IrValue?)v)));
             return;
         }
         if (signal.EnumLiterals is { } literals)
@@ -621,7 +619,7 @@ public class SignalHistory
             // Enumeration: the literal's index in binary (GHDL does not dump enums).
             int bits = Math.Max(signal.Width, 1);
             AddColumn(sb, columns, signal, bits == 1 ? "wire" : "reg", bits, signal.Name, null,
-                v => FormatVcdValue(FieldCodec.IntegerBits(FieldCodec.EnumIndex(literals, TextOf((IrValue?)v)), bits), bits));
+                v => FormatVcdValue(LogicVector.FromInteger(IrCodec.EnumIndex(literals, TextOf((IrValue?)v)), bits), bits));
             return;
         }
         int width = GetSignalWidth(signal, TextOf(lastValue));
@@ -647,7 +645,7 @@ public class SignalHistory
     /// <summary>An integer value as GHDL dumps it: shortest binary, 32-bit two's complement when negative.</summary>
     private static string IntegerVcdValue(long n)
     {
-        string bits = n < 0 ? FieldCodec.IntegerBits(n, 32) : Convert.ToString(n, 2);
+        string bits = n < 0 ? LogicVector.FromInteger(n, 32) : Convert.ToString(n, 2);
         return $"b{bits} ";
     }
 
@@ -702,9 +700,9 @@ public class SignalHistory
         if (valueStr == null)
             return width == 1 ? "x" : $"b{new string('x', width)} ";
 
-        // The nine std_logic values are written as they are (upper case, like GHDL);
+        // The nine logic states are written as they are (upper case, like GHDL);
         // anything else is unknown.
-        static char Bit(char c) => StdLogic.IsValue(c) ? StdLogic.Norm(c) : 'X';
+        static char Bit(char c) => IrLogic.IsState(c) ? IrLogic.Norm(c) : 'X';
         if (width == 1)
             return valueStr.Length == 1 ? Bit(valueStr[0]).ToString()
                 // A boolean is dumped as one bit, like GHDL (false → 0, true → 1).

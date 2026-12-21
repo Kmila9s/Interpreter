@@ -9,7 +9,7 @@ namespace Interpreter.Vhdl.Semantics;
 /// <summary>
 /// Represents an operator.
 /// </summary>
-public partial class Operator {
+public partial class Operator : Interpreter.Ir.Expressions.IIrUnaryKernel, Interpreter.Ir.Expressions.IIrBinaryKernel {
     /// <summary>
     /// Gets the type of the operator.
     /// </summary>

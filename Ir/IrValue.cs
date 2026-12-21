@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Numerics;
 using Interpreter.Engine.Models;
-using Interpreter.Vhdl.Models;
 
 namespace Interpreter.Ir;
 
@@ -37,7 +36,7 @@ public enum IrValueKind : byte
 /// </summary>
 public readonly struct IrValue : IEquatable<IrValue>
 {
-    private readonly long _scalar;     // Logic: StdLogic index; Integer/Time: value; Boolean: 0/1; Enum: position
+    private readonly long _scalar;     // Logic: IrLogic index; Integer/Time: value; Boolean: 0/1; Enum: position
     private readonly double _real;
     private readonly object? _ref;     // Vector: LogicVector; Integer beyond 64 bits: BigInteger; Enum: IReadOnlyList<string>; Text: string
 
@@ -56,8 +55,8 @@ public readonly struct IrValue : IEquatable<IrValue>
     /// <exception cref="ArgumentException">The character is not a std_logic value.</exception>
     public static IrValue Logic(char c)
     {
-        int i = StdLogic.Values.IndexOf(c);
-        if (i < 0) throw new ArgumentException($"'{c}' is not a std_logic value (one of {StdLogic.Values})", nameof(c));
+        int i = IrLogic.IndexOf(c);
+        if (i < 0) throw new ArgumentException($"'{c}' is not a logic state (one of {IrLogic.States}, upper case)", nameof(c));
         return new(IrValueKind.Logic, i);
     }
 
@@ -93,11 +92,11 @@ public readonly struct IrValue : IEquatable<IrValue>
     /// <summary>A value kept as its exact text.</summary>
     public static IrValue Text(string text) => new(IrValueKind.Text, reference: text ?? throw new ArgumentNullException(nameof(text)));
 
-    /// <summary>The StdLogic index of a <see cref="IrValueKind.Logic"/> value.</summary>
+    /// <summary>The IrLogic index of a <see cref="IrValueKind.Logic"/> value.</summary>
     public byte LogicIndex => Kind == IrValueKind.Logic ? (byte)_scalar : throw Wrong(IrValueKind.Logic);
 
     /// <summary>The character of a <see cref="IrValueKind.Logic"/> value.</summary>
-    public char LogicChar => StdLogic.Values[LogicIndex];
+    public char LogicChar => IrLogic.States[LogicIndex];
 
     /// <summary>The vector of a <see cref="IrValueKind.Vector"/> value.</summary>
     public LogicVector Bits => Kind == IrValueKind.Vector ? (LogicVector)_ref! : throw Wrong(IrValueKind.Vector);
@@ -138,7 +137,7 @@ public readonly struct IrValue : IEquatable<IrValue>
     public override string ToString() => Kind switch
     {
         IrValueKind.None => string.Empty,
-        IrValueKind.Logic => StdLogic.Values[(int)_scalar].ToString(),
+        IrValueKind.Logic => IrLogic.States[(int)_scalar].ToString(),
         IrValueKind.Vector => _ref!.ToString()!,
         IrValueKind.Integer => _ref is BigInteger b ? b.ToString(CultureInfo.InvariantCulture) : _scalar.ToString(CultureInfo.InvariantCulture),
         IrValueKind.Boolean => (_scalar != 0).ToString(),

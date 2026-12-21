@@ -56,7 +56,7 @@ internal sealed class BranchTarget<TBranch> where TBranch : notnull
     public void Set(string text)
     {
         Text = text.Trim();
-        Destination = Ir.IrTarget.Resolve(Text, _scope, 0);
+        Destination = Interpreter.Vhdl.Models.AssignmentTarget.ResolveAny(Text, _scope, 0);
     }
 
     /// <summary>

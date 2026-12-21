@@ -6,6 +6,7 @@ using Parser.Services;
 using Interpreter.Vhdl.Models;
 using Interpreter.Vhdl.Readers;
 using Interpreter.Vhdl.Semantics;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Vhdl.Analysis;
 
@@ -72,7 +73,7 @@ internal sealed class ExpressionCompiler
         CheckOperandTypes(postfix);
         foreach (var name in _undeclared)
             Variables.Diagnostics.AddConformance("BROKEN-NAME", name, $"no declaration for \"{name}\"", "reads 'U' for it", SourceLine, broken: true);
-        return new IrExpr(postfix, _text, SourceLine, Variables.Design.Packages);
+        return new VhdlExpr(postfix, _text, SourceLine, Variables.Design.Packages);
     }
 
     /// <summary>
@@ -993,7 +994,7 @@ internal sealed class ExpressionCompiler
                 if ((token.Contains('.') || variable?.Layout != null || variable?.ElementShape?.Layout != null)
                     && TryParseFieldPath() is { } fieldArg)
                 {
-                    argBuffer.Add(IrExpr.FromInfix([fieldArg], Variables.Design));
+                    argBuffer.Add(VhdlExpr.FromInfix([fieldArg], Variables.Design));
                     continue;
                 }
 
@@ -1098,7 +1099,7 @@ internal sealed class ExpressionCompiler
         if (items.Count == 1) return items[0];
         // Preserve the buffered list under a defensive copy so subsequent
         // ParseFunctionCall reuse of the shared buffer doesn't mutate us.
-        return IrExpr.FromInfix(new List<object>(items), Variables.Design);
+        return VhdlExpr.FromInfix(new List<object>(items), Variables.Design);
     }
 
     /// <summary>

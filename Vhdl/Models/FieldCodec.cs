@@ -49,9 +49,9 @@ public static class FieldCodec
     /// <summary>Encodes <paramref name="value"/> as the <see cref="FieldSlot.Width"/> characters of <paramref name="field"/>.</summary>
     public static string Encode(FieldSlot field, object? value) => field.Kind switch
     {
-        FieldKind.Integer => IntegerBits(IntegerOf(value), field.Width),
+        FieldKind.Integer => IntegerBits(Ir.IrCodec.IntegerOf(value), field.Width),
         FieldKind.Boolean => Truth.Of(value) ? "1" : "0",
-        FieldKind.Enum => IntegerBits(EnumIndex(field.Shape.EnumLiterals, value), field.Width),
+        FieldKind.Enum => IntegerBits(Ir.IrCodec.EnumIndex(field.Shape.EnumLiterals, value), field.Width),
         FieldKind.Real => RealBits(value switch
         {
             double d => d,
@@ -101,9 +101,9 @@ public static class FieldCodec
     /// <summary>The value <see cref="Decode"/> would hold, without building a <see cref="Variable"/> (per-sample views).</summary>
     public static object DecodeValue(FieldSlot field, string bits) => field.Kind switch
     {
-        FieldKind.Integer => IntegerFrom(bits, field.Signed),
+        FieldKind.Integer => Ir.IrCodec.IntegerOfBits(bits, field.Signed),
         FieldKind.Boolean => bits == "1",
-        FieldKind.Enum => IntegerFrom(bits, signed: false) is var index
+        FieldKind.Enum => Ir.IrCodec.IntegerOfBits(bits, signed: false) is var index
                           && field.Shape.EnumLiterals is { } literals && index >= 0 && index < literals.Count
             ? literals[(int)index]
             : bits,
@@ -140,47 +140,8 @@ public static class FieldCodec
     public static string? Slice(object? recordValue, int offset, int width) =>
         recordValue?.ToString() is { } all && all.Length >= offset + width ? all.Substring(offset, width) : null;
 
-    /// <summary>Integer value of an evaluated operand (decimal text, number or boolean-free object).</summary>
-    public static long IntegerOf(object? value) => value switch
-    {
-        null => 0,
-        int i => i,
-        long l => l,
-        bool b => b ? 1 : 0,
-        IConvertible c when value is not string => Convert.ToInt64(c, CultureInfo.InvariantCulture),
-        _ => long.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long n) ? n : 0,
-    };
-
-    /// <summary>
-    /// The integer of a packed value (v3.2.6 R3): its own for an integer or a time (fs), 0/1 for a boolean, a
-    /// real rounded, anything else its text read as <see cref="IntegerOf(object?)"/> does (0 when none).
-    /// </summary>
-    public static long IntegerOf(Ir.IrValue? value) => value switch
-    {
-        null or { Kind: Ir.IrValueKind.None } => 0,
-        { Kind: Ir.IrValueKind.Integer, IsBig: false } or { Kind: Ir.IrValueKind.Time } => value.Value.Int64,
-        { Kind: Ir.IrValueKind.Boolean } => value.Value.Bool ? 1 : 0,
-        { Kind: Ir.IrValueKind.Real } => Convert.ToInt64(value.Value.Double, CultureInfo.InvariantCulture),
-        _ => IntegerOf(value.Value.ToString()),
-    };
-
     /// <summary><paramref name="value"/> as <paramref name="width"/> binary characters (two's complement, truncated).</summary>
     public static string IntegerBits(long value, int width) => LogicVector.FromInteger(value, width);
-
-    /// <summary>The integer of a field's bits (0 for a metavalue).</summary>
-    private static long IntegerFrom(string bits, bool signed) =>
-        bits.All(c => c is '0' or '1') && LogicVector.TryToInteger(bits, signed ? Signedness.Signed : Signedness.Unsigned, out var v)
-            ? (long)v : 0;
-
-    /// <summary>Position of the literal <paramref name="value"/> in <paramref name="literals"/> (a raw number passes through), or 0.</summary>
-    public static long EnumIndex(IReadOnlyList<string>? literals, object? value)
-    {
-        string text = value?.ToString() ?? string.Empty;
-        literals ??= [];
-        for (int i = 0; i < literals.Count; i++)
-            if (literals[i].Equals(text, StringComparison.OrdinalIgnoreCase)) return i;
-        return HdlLiteral.TryParseInt(text, out long raw) ? raw : 0;
-    }
 
     /// <summary>
     /// Bits of a logic/vector value: literals lose their quotes.

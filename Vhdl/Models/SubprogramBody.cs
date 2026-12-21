@@ -149,7 +149,7 @@ public sealed class SubprogramBody
             unregister(); // not a body: the next call reports the error again
             throw;
         }
-        body.Loops = [.. Ir.IrWalk.Descendants(body.Statements).OfType<Interpreter.Ir.Statements.IrLoop>().Select(l => l.Range?.LoopVar).OfType<Variable>()];
+        body.Loops = [.. Ir.IrWalk.Descendants(body.Statements).OfType<Interpreter.Ir.Statements.IrLoop>().Select(Interpreter.Vhdl.Lowering.VhdlForRange.ParameterOf).OfType<Variable>()];
         body.LocalRanges = [.. locals.Select((local, i) => (local, i)).Where(l => l.local.CallRange is not null)
             .Select(l => CompileRange(l.i, l.local.CallRange!, scope, definition))
             .OfType<(int, Ir.IrExpr, Ir.IrExpr, bool, Ir.IrExpr?)>()];
@@ -238,7 +238,7 @@ public sealed class SubprogramBody
     internal Ir.IrSubprogram View(Ir.IrScope caller)
     {
         if (_view is not null) return _view;
-        var scope = new Ir.IrScope(caller);
+        var scope = new Interpreter.Vhdl.Lowering.VhdlScope(caller);
         var parameters = Definition.Parameters;
         var formals = _formals.Select((f, i) =>
         {

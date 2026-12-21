@@ -1,7 +1,10 @@
 using Parser.Models;
 using static Parser.Models.Constants;
 
-namespace Interpreter.Ir.Values;
+using Interpreter.Ir;
+using Interpreter.Ir.Values;
+
+namespace Interpreter.Vhdl.Semantics;
 
 /// <summary>
 /// What the evaluator knows about an operand besides its value (v3.2.5 C): the data type, type
@@ -11,7 +14,7 @@ namespace Interpreter.Ir.Values;
 /// once it is compiled, a result's form follows the operator's rules.
 /// </summary>
 /// <param name="Boxed">The CLR shape the engine's boxed value has where the value alone does not tell (temporary, plan v325CD A4).</param>
-public sealed record OperandForm(DATATYPES Type, string? TypeMark, int Size, bool IsStub, string Name, IReadOnlyList<string>? EnumLiterals, BoxedShape Boxed = BoxedShape.Default)
+public sealed record OperandForm(DATATYPES Type, string? TypeMark, int Size, bool IsStub, string Name, IReadOnlyList<string>? EnumLiterals, BoxedShape Boxed = BoxedShape.Default) : IrForm
 {
     /// <summary>
     /// How a vector of this form without a numeric type mark reads as a number — the package
@@ -28,7 +31,7 @@ public sealed record OperandForm(DATATYPES Type, string? TypeMark, int Size, boo
         new(v.Type, v.TypeMark, ctx.ShapeOf(v).Size, v.IsStub, v.Name, v.EnumLiterals, BoxedShapes.Of(ctx.Read(v))) { Arith = arith };
 
     /// <summary>The language-neutral kind of a value of this form (how its boxed value converts to an <see cref="IrValue"/>).</summary>
-    public IrTypeKind Kind => EnumLiterals is not null ? IrTypeKind.Enum
+    public override IrTypeKind Kind => EnumLiterals is not null ? IrTypeKind.Enum
         : string.Equals(TypeMark, "real", StringComparison.OrdinalIgnoreCase) ? IrTypeKind.Real
         : Interpreter.Vhdl.Lowering.VhdlTypes.KindOf(Type);
 }

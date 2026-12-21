@@ -14,17 +14,13 @@ public static class PhysicalTime
     public const string TypeMark = "time";
 
     /// <summary>Femtoseconds in a nanosecond.</summary>
-    public const long FsPerNs = 1_000_000;
+    public const long FsPerNs = Ir.IrTime.FsPerNs;
 
     /// <summary>Femtoseconds in a picosecond.</summary>
-    public const long FsPerPs = 1_000;
+    public const long FsPerPs = Ir.IrTime.FsPerPs;
 
-    /// <summary>Time units in femtoseconds.</summary>
-    public static readonly IReadOnlyDictionary<string, long> UnitFs = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase)
-    {
-        ["fs"] = 1, ["ps"] = FsPerPs, ["ns"] = FsPerNs, ["us"] = 1_000_000_000, ["ms"] = 1_000_000_000_000,
-        ["sec"] = 1_000_000_000_000_000, ["min"] = 60_000_000_000_000_000, ["hr"] = 3_600_000_000_000_000_000,
-    };
+    /// <summary>Time units in femtoseconds (the single table: <see cref="Ir.IrTime.UnitFs"/>).</summary>
+    public static IReadOnlyDictionary<string, long> UnitFs => Ir.IrTime.UnitFs;
 
     /// <summary>True when <paramref name="token"/> is a time unit.</summary>
     public static bool IsUnit(string token) => UnitFs.ContainsKey(token);
@@ -53,25 +49,10 @@ public static class PhysicalTime
     /// <paramref name="fs"/> in the largest unit that holds it exactly (<c>4 ns</c>,
     /// <c>500 ps</c>, <c>3 fs</c>; <c>0 fs</c>): the instant in a message for the user.
     /// </summary>
-    public static string Readable(ulong fs) => fs == 0 ? "0 fs" : InLargestUnit(fs, UnitFs["hr"], " ");
+    public static string Readable(ulong fs) => Ir.IrTime.Readable(fs);
 
-    /// <summary>
-    /// An instant as GHDL prints it in its messages (<c>@20ns</c>, <c>@1500ps</c>, <c>@0ms</c>):
-    /// the largest unit up to seconds that divides it exactly, without a space.
-    /// </summary>
-    public static string Ghdl(ulong fs) => fs == 0 ? "0ms" : InLargestUnit(fs, UnitFs["sec"], "");
-
-    private static readonly (string Unit, long Scale)[] UnitsDescending =
-        [.. UnitFs.OrderByDescending(u => u.Value).Select(u => (u.Key, u.Value))];
-
-    /// <summary>A non-zero <paramref name="fs"/> in the largest unit up to <paramref name="maxScale"/> that divides it exactly.</summary>
-    private static string InLargestUnit(ulong fs, long maxScale, string separator)
-    {
-        foreach (var (unit, scale) in UnitsDescending)
-            if (scale <= maxScale && fs % (ulong)scale == 0)
-                return $"{(fs / (ulong)scale).ToString(CultureInfo.InvariantCulture)}{separator}{unit}";
-        return $"{fs.ToString(CultureInfo.InvariantCulture)}{separator}fs";
-    }
+    /// <summary>An instant as GHDL prints it in its messages (<see cref="Ir.IrTime.Ghdl"/>).</summary>
+    public static string Ghdl(ulong fs) => Ir.IrTime.Ghdl(fs);
 
     /// <summary><c>time'image</c>: GHDL prints the value in its primary unit (<c>15000000 fs</c>).</summary>
     public static string Image(long fs) => $"{fs.ToString(CultureInfo.InvariantCulture)} fs";

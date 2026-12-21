@@ -1,5 +1,7 @@
 using Parser.Models;
 using Interpreter.Vhdl.Analysis;
+using Interpreter.Vhdl.Semantics;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Vhdl.Models;
 
@@ -82,7 +84,7 @@ public abstract class CompiledChoice
     /// <summary>A range bound: an integer, a constant, or an expression over constants.</summary>
     private static long? Bound(string text, AnalysisScope scope)
     {
-        if (HdlLiteral.TryParseInt(text, out long n)) return n;
+        if (Ir.IrCodec.TryParseInt(text, out long n)) return n;
         return StaticExpression.TryEvaluate(text, StaticExpression.ConstantsIn(scope.Design.Packages, scope), out long folded) ? folded : null;
     }
 

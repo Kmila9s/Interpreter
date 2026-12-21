@@ -4,8 +4,10 @@ using Parser.Models;
 using Interpreter.Engine.Models;
 using Interpreter.Ir.Statements;
 using Interpreter.Vhdl.Models;
+using Interpreter.Vhdl.Semantics;
+using Interpreter.Engine;
 
-namespace Interpreter.Engine;
+namespace Interpreter.Vhdl.Lowering;
 
 /// <summary>
 /// The drivers a process has from elaboration (v3.2.7 G150, LRM 14.7.2): one for each signal — or static part of
@@ -32,23 +34,24 @@ internal static class ProcessDrivers
             foreach (var statement in IrWalk.Descendants(body))
             {
                 if (statement is IrAssign { IsVariable: false, Destination: { } destination } assign)
-                    foreach (var element in destination.Elements) Drive(element, formals, assign.SourceLine);
-                else if (statement is IrCall call && call.Call.Definition is { HasBody: true } definition)
+                    foreach (var element in AssignmentTarget.ElementsOf(destination)) Drive(element, formals, assign.SourceLine);
+                else if (statement is IrCall call && Interpreter.Vhdl.Readers.ProcedureCallStatement.Of(call) is { Definition: { HasBody: true } definition })
                     Call(call, definition, formals);
             }
         }
 
-        private void Call(IrCall call, FunctionDefinition definition, Dictionary<Variable, AssignmentTarget> formals)
+        private void Call(IrCall statement, FunctionDefinition definition, Dictionary<Variable, AssignmentTarget> formals)
         {
-            var body = SubprogramBody.For(definition, call.Call.Scope);
+            var call = Interpreter.Vhdl.Readers.ProcedureCallStatement.Of(statement)!;
+            var body = SubprogramBody.For(definition, call.Scope);
             var inner = new Dictionary<Variable, AssignmentTarget>(ReferenceEqualityComparer.Instance);
             for (int i = 0; i < definition.Parameters.Count && i < body.Formals.Count; i++)
             {
                 var formal = definition.Parameters[i];
                 if (!formal.IsSignal || formal.Mode == ParameterMode.In) continue;
                 // The actual: a whole signal, or a part of one (`p(q(3))`); a formal of the caller stands for its own actual.
-                AssignmentTarget? actual = call.Call.PartTarget(i)
-                    ?? (call.Call.ActualObject(i) is { } signal ? AssignmentTarget.Whole(signal) : null);
+                AssignmentTarget? actual = call.PartTarget(i)
+                    ?? (call.ActualObject(i) is { } signal ? AssignmentTarget.Whole(signal) : null);
                 if (actual is null) continue;
                 if (formals.TryGetValue(actual.Base, out var outer)) actual = outer;
                 Drive(actual, formals, call.SourceLine);
@@ -59,7 +62,8 @@ internal static class ProcessDrivers
             _walking.Remove(definition);
         }
 
-        // The driver of the signal target writes: its static part, or the whole signal when an index is known only when it runs.
+        // The driver of the signal target writes: its longest static prefix (LRM 14.7.2; the whole signal when the first index is
+        // known only when it runs).
         private void Drive(AssignmentTarget target, Dictionary<Variable, AssignmentTarget> formals, int line)
         {
             if (target.Base.SlotOwner is SubprogramBody)
@@ -68,9 +72,8 @@ internal static class ProcessDrivers
                 if (formals.TryGetValue(target.Base, out var actual)) Drive(actual, formals, line);
                 return;
             }
-            var signal = ctx.ObjectOf(target.Base);
-            (int Start, int Width)? span = target.IsPartial && target.Path.IsStatic && target.Path.Resolve(ctx) is { } at ? (at.Start, at.Width) : null;
-            scheduler.DeclareDriver(signal, owner, span, wholeDriver: target.IsPartial && span is null, line);
+            var signal = ctx.RunSignalOf(target.Base);
+            scheduler.DeclareDriver(signal, owner, target.IsPartial ? target.Path.StaticPrefixSpan(ctx) : null, line);
         }
     }
 }

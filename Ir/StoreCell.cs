@@ -9,17 +9,17 @@ namespace Interpreter.Ir;
 /// the other form on demand, once per write. The object form goes when every reader takes packed
 /// values (residue of D9).
 /// </summary>
-internal sealed class StoreCell(object value, IrTypeKind kind, IReadOnlyList<string>? enumLiterals)
+internal sealed class StoreCell(object value, IrTypeKind kind, IReadOnlyList<string>? enumLiterals, IIrBoxing boxing)
 {
     private object? _value = value;
     private IrValue _packed;
     private bool _packedValid;
 
     /// <inheritdoc />
-    /// <remarks>Read after a packed <see cref="Write"/>, the value is boxed as the evaluator boxes a result (<see cref="Interpreter.Vhdl.Semantics.Operator.Box"/>).</remarks>
+    /// <remarks>Read after a packed <see cref="Write"/>, the value is boxed as the front-end's evaluator boxes a result (<see cref="IIrBoxing.Box"/>).</remarks>
     public object Value
     {
-        get => _value ??= Interpreter.Vhdl.Semantics.Operator.BoxObject(_packed, null);
+        get => _value ??= boxing.Box(_packed);
         set { _value = value; _packedValid = false; }
     }
 

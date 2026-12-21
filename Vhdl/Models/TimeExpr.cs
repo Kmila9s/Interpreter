@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Parser.Models;
 using Interpreter.Vhdl.Analysis;
 using Interpreter.Engine.Models;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Vhdl.Models;
 
@@ -14,7 +15,7 @@ namespace Interpreter.Vhdl.Models;
 /// (the separate evaluator of v3.2.2 computed in doubles and rounded), and <c>time × real</c> rounds
 /// to the femtosecond (G131).
 /// </summary>
-public sealed partial class TimeExpr
+public sealed partial class TimeExpr : Interpreter.Ir.Statements.IIrTimeout
 {
     private readonly Ir.IrExpr _expr;
 
@@ -54,7 +55,7 @@ public sealed partial class TimeExpr
     {
         fs = 0;
         Ir.IrValue value;
-        Ir.Values.OperandForm form;
+        Interpreter.Vhdl.Semantics.OperandForm form;
         try { value = _expr.EvaluateArgument(ctx, out form); }
         // Cannot be evaluated now (e.g. an object without a value yet): false is the contract; the callers raise the error with the delay text and line.
         catch (SimulationRuntimeException) { return false; }

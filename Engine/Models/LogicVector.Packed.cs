@@ -1,11 +1,10 @@
 using System.Numerics;
-using Parser.Models;
-using Interpreter.Vhdl.Models;
+using Interpreter.Ir;
 
 namespace Interpreter.Engine.Models;
 
 /// <summary>
-/// A packed, immutable vector of IEEE 1164 values (v3.2.5): two bit planes in the Verilog
+/// A packed, immutable vector of logic states (<see cref="IrLogic"/>, v3.2.5): two bit planes in the Verilog
 /// <c>aval/bval</c> form for the four common states (<c>0</c> = 00, <c>1</c> = 10, <c>Z</c> = 01,
 /// <c>X</c> = 11), and a table with one value per element only while some element is <c>U</c>,
 /// <c>W</c>, <c>L</c>, <c>H</c> or <c>-</c> (it is dropped as soon as none is). Element 0 is the
@@ -15,12 +14,12 @@ namespace Interpreter.Engine.Models;
 /// </summary>
 public sealed partial class LogicVector : IEquatable<LogicVector>
 {
-    // Index of each value in StdLogic.Values ("UX01ZWLH-").
+    // Index of each value in IrLogic.States ("UX01ZWLH-").
     private const byte U = 0, X = 1, Zero = 2, One = 3, Z = 4, W = 5, L = 6, H = 7, DontCare = 8;
 
     private readonly ulong[] _aval;
     private readonly ulong[] _bval;
-    private readonly byte[]? _table;   // one StdLogic index per element (element 0 first), or null
+    private readonly byte[]? _table;   // one IrLogic index per element (element 0 first), or null
 
     /// <summary>The number of elements.</summary>
     public int Width { get; }
@@ -41,7 +40,7 @@ public sealed partial class LogicVector : IEquatable<LogicVector>
         }
     }
 
-    /// <summary>The StdLogic index (<c>UX01ZWLH-</c>) of element <paramref name="k"/> (0 = rightmost).</summary>
+    /// <summary>The IrLogic index (<c>UX01ZWLH-</c>) of element <paramref name="k"/> (0 = rightmost).</summary>
     public byte IndexAt(int k)
     {
         if ((uint)k >= (uint)Width) throw new ArgumentOutOfRangeException(nameof(k), $"element {k} of a {Width}-element vector");
@@ -52,7 +51,7 @@ public sealed partial class LogicVector : IEquatable<LogicVector>
     }
 
     /// <summary>The value of element <paramref name="k"/> as its character (0 = rightmost).</summary>
-    public char At(int k) => StdLogic.Values[IndexAt(k)];
+    public char At(int k) => IrLogic.States[IndexAt(k)];
 
     /// <summary>
     /// The vector written <paramref name="text"/> (left to right, upper-case <c>UX01ZWLH-</c>);
@@ -67,7 +66,7 @@ public sealed partial class LogicVector : IEquatable<LogicVector>
         var indices = new byte[n];
         for (int k = 0; k < n; k++)
         {
-            int i = StdLogic.Values.IndexOf(text[n - 1 - k]);
+            int i = IrLogic.IndexOf(text[n - 1 - k]);
             if (i < 0) return false;
             indices[k] = (byte)i;
         }
@@ -79,9 +78,9 @@ public sealed partial class LogicVector : IEquatable<LogicVector>
     /// <exception cref="FormatException">A character is not one of the nine upper-case values.</exception>
     public static LogicVector Parse(string text) =>
         TryParse(text, out var v) ? v
-        : throw new FormatException($"'{text}' is not a std_logic vector: each character must be one of {StdLogic.Values}");
+        : throw new FormatException($"'{text}' is not a std_logic vector: each character must be one of {IrLogic.States}");
 
-    /// <summary>A vector of the given StdLogic indices (element 0 first); the array is not kept.</summary>
+    /// <summary>A vector of the given IrLogic indices (element 0 first); the array is not kept.</summary>
     public static LogicVector FromIndices(ReadOnlySpan<byte> indices)
     {
         int n = indices.Length, words = Math.Max(1, (n + 63) >> 6);
@@ -91,7 +90,7 @@ public sealed partial class LogicVector : IEquatable<LogicVector>
         for (int k = 0; k < n; k++)
         {
             byte i = indices[k];
-            if (i > DontCare) throw new ArgumentOutOfRangeException(nameof(indices), $"element {k}: {i} is not a StdLogic index (0..8)");
+            if (i > DontCare) throw new ArgumentOutOfRangeException(nameof(indices), $"element {k}: {i} is not a logic state index (0..8, IrLogic.States)");
             ulong mask = 1UL << (k & 63);
             switch (i)
             {
@@ -130,7 +129,7 @@ public sealed partial class LogicVector : IEquatable<LogicVector>
     /// The integer the vector stands for, signed (two's complement) or unsigned; <c>H</c>/<c>L</c>
     /// read as <c>1</c>/<c>0</c>; false when an element is a metavalue (<c>U X Z W -</c>).
     /// </summary>
-    public bool TryToInteger(Signedness signedness, out BigInteger value)
+    public bool TryToInteger(bool signed, out BigInteger value)
     {
         value = BigInteger.Zero;
         if (_table is null)
@@ -142,32 +141,32 @@ public sealed partial class LogicVector : IEquatable<LogicVector>
         {
             for (int k = Width - 1; k >= 0; k--)
             {
-                char b = StdLogic.ToX01(StdLogic.Values[_table[k]]);
+                char b = IrLogic.Level(IrLogic.States[_table[k]]);
                 if (b == 'X') return false;
                 value = (value << 1) | (b == '1' ? BigInteger.One : BigInteger.Zero);
             }
         }
-        if (signedness == Signedness.Signed && Width > 0 && StdLogic.ToX01(At(Width - 1)) == '1')
+        if (signed && Width > 0 && IrLogic.Level(At(Width - 1)) == '1')
             value -= BigInteger.One << Width;
         return true;
     }
 
-    /// <summary>The element-wise <paramref name="op"/> (an IEEE 1164 table) of two vectors of the same width.</summary>
+    /// <summary>The element-wise <paramref name="op"/> (a logic system's table) of two vectors of the same width.</summary>
     /// <exception cref="ArgumentException">The widths differ.</exception>
     public static LogicVector Zip(LogicVector a, LogicVector b, Func<char, char, char> op)
     {
         if (a.Width != b.Width)
             throw new ArgumentException($"element-wise operation on vectors of different widths ({a.Width} and {b.Width})");
         var r = new byte[a.Width];
-        for (int k = 0; k < r.Length; k++) r[k] = (byte)StdLogic.Values.IndexOf(op(a.At(k), b.At(k)));
+        for (int k = 0; k < r.Length; k++) r[k] = (byte)IrLogic.IndexOf(op(a.At(k), b.At(k)));
         return FromIndices(r);
     }
 
-    /// <summary>The element-wise <paramref name="op"/> (an IEEE 1164 table) of one vector.</summary>
+    /// <summary>The element-wise <paramref name="op"/> (a logic system's table) of one vector.</summary>
     public LogicVector Map(Func<char, char> op)
     {
         var r = new byte[Width];
-        for (int k = 0; k < r.Length; k++) r[k] = (byte)StdLogic.Values.IndexOf(op(At(k)));
+        for (int k = 0; k < r.Length; k++) r[k] = (byte)IrLogic.IndexOf(op(At(k)));
         return FromIndices(r);
     }
 

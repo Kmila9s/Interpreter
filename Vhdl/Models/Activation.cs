@@ -1,5 +1,6 @@
 using Parser.Models;
 using Interpreter.Engine.Models;
+using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Vhdl.Models;
 
@@ -13,11 +14,8 @@ namespace Interpreter.Vhdl.Models;
 /// (<see cref="CellOf"/>); leaving makes the previous one innermost again (the caller's, in a
 /// recursion), so every level has its own values.
 /// </summary>
-public sealed class Activation
+public sealed class Activation : Interpreter.Engine.Execution.IIrFrame
 {
-    /// <summary>Nesting limit of calls (a runaway recursion is an error, not a crash).</summary>
-    internal const int MaxDepth = 1000;
-
     private readonly Variable[] _cells;
     // The value of each cell the call owns (v3.2.7 C4d): packed, like the run's objects (null for a signal formal's actual
     // or a slot of an outer call, whose value is theirs). The cell itself keeps the shape this call gives it.
@@ -81,13 +79,20 @@ public sealed class Activation
     }
 
     // A cell this call owns, packed with its type from the value it holds now.
-    private static Ir.StoreCell Own(Variable cell) => new(cell.Value, Interpreter.Vhdl.Lowering.VhdlTypes.KindOf(cell), cell.EnumLiterals);
+    private static Ir.StoreCell Own(Variable cell) =>
+        new(cell.Value, Interpreter.Vhdl.Lowering.VhdlTypes.KindOf(cell), cell.EnumLiterals, Interpreter.Vhdl.Semantics.VhdlBoxing.Instance);
 
     // Writes value to cell at (the cell's rule: its type's form, Variable.Transform).
     private void Set(int at, object value) => _values[at]!.Value = _cells[at].Transform(value);
 
     /// <summary>The body this call runs.</summary>
     public SubprogramBody Body { get; }
+
+    IReadOnlyList<Ir.Statements.IrStatement> Interpreter.Engine.Execution.IIrFrame.Statements => Body.Statements;
+
+    string Interpreter.Engine.Execution.IIrFrame.Name => Body.Definition.Name;
+
+    string? Interpreter.Engine.Execution.IIrFrame.SourceFile => Body.Definition.SourceFile;
 
     /// <summary>
     /// A call of <paramref name="body"/>: <paramref name="formalCells"/> holds the cell of each formal
@@ -182,7 +187,7 @@ public sealed class Activation
     }
 
     /// <summary>Resumes the call after a <c>wait</c>: it is the innermost activation of <paramref name="ctx"/> again.</summary>
-    internal void Reinstate(Ir.Values.EvalContext ctx)
+    public void Reinstate(Ir.Values.EvalContext ctx)
     {
         // The parts of signals first, read in the caller's scope (outer calls are already reinstated).
         foreach (var (formal, actual) in _refreshed) Set(formal, actual.Evaluate(ctx));
@@ -204,7 +209,7 @@ public sealed class Activation
     /// The call ends because of an error: the caller's activation is innermost again,
     /// with no copy-out (the error ends the statement that made the call).
     /// </summary>
-    internal void Unbind(Ir.Values.EvalContext ctx)
+    public void Unbind(Ir.Values.EvalContext ctx)
     {
         ctx.Activation = _outer;
     }

@@ -1,4 +1,4 @@
-using Interpreter.Vhdl.Analysis;
+
 
 
 namespace Interpreter.Ir;
@@ -33,6 +33,8 @@ public sealed class IrDesign
     /// front-end that reads values for it (stimuli, initial values; v3.2.5 D3).
     /// </summary>
     public required string Language { get; init; }
+    /// <summary>The language's logic system: how drivers resolve and what an edge is (v3.3.1 C; VHDL's is IEEE 1164).</summary>
+    public required IrLogicSystem Logic { get; init; }
 
     /// <summary>The body's name (the VHDL architecture); null for a design described by its interface only.</summary>
     public string? BodyName { get; init; }
@@ -47,10 +49,10 @@ public sealed class IrDesign
     public IReadOnlyList<IrProcess> Processes { get; init; } = [];
 
     /// <summary>Where the lines of an elaborated design come from (G82); null for a design as written.</summary>
-    public ElaborationLineMap? LineMap { get; init; }
+    public IIrLineMap? LineMap { get; init; }
 
     /// <summary>The parsed object behind each of its signals, numbered: each run's <see cref="SignalStore"/> holds their values by that number.</summary>
-    internal DesignCells Cells { get; init; } = null!;
+    internal IrCells Cells { get; init; } = null!;
 
     /// <summary>
     /// The <c>for</c> parameters of the processes (v3.2.7 C3b): objects of the run like the process variables (each run
@@ -59,28 +61,27 @@ public sealed class IrDesign
     internal IReadOnlyList<IrSignal> LoopParameters { get; init; } = [];
 
     /// <summary>Where the design's objects resolve when its statements are described (v3.2.4 D).</summary>
-    internal IrScope Scope { get; init; } = new();
+    internal IrScope Scope { get; init; } = null!;
 
-    private readonly DesignContext? _context;
+    private readonly IrRuntime? _runtime;
 
     /// <summary>
-    /// The load this design comes from (v3.2.7 C1): its registries. A run, synthesis or the flow of this design
-    /// reads them here (v3.2.7 C3c2: passed explicitly); set when the design is lowered. Internal since v3.3.0 B:
-    /// outside the engine and the VHDL front-end a design is read through the IR only.
+    /// The front-end's runtime for the load this design comes from (v3.2.7 C1; neutral since v3.3.1 G3): how a run of it
+    /// starts, which drivers its processes declare, its elaboration state. Set when the design is lowered.
     /// </summary>
     /// <exception cref="InvalidOperationException">The design was built without its load (a lowering that did not set it).</exception>
-    internal DesignContext Context
+    public IrRuntime Runtime
     {
-        get => _context ?? throw new InvalidOperationException(
-            $"the IR design \"{Name}\" was built without the load it comes from: its lowering must set {nameof(Context)}");
-        init => _context = value;
+        get => _runtime ?? throw new InvalidOperationException(
+            $"the IR design \"{Name}\" was built without the load it comes from: its lowering must set {nameof(Runtime)}");
+        init => _runtime = value;
     }
 
     /// <summary>
     /// How many texts the load this design comes from has compiled so far (declarations, statements, expressions):
     /// a run that compiles nothing keeps it unchanged (the compile-once guard, v3.2.2).
     /// </summary>
-    public long CompileCount => Context.Parser.Profile.CompileCount;
+    public long CompileCount => Runtime.CompileCount;
 
     /// <summary>The ports and the body objects: what a run registers, settles and traces.</summary>
     public IEnumerable<IrSignal> Objects => Ports.Concat(Signals);

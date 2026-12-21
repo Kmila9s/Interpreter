@@ -1,8 +1,10 @@
 using Parser.Models;
 using Interpreter.Engine.Models;
 using static Parser.Models.Constants;
+using Interpreter.Vhdl.Semantics;
+using Interpreter.Engine;
 
-namespace Interpreter.Engine;
+namespace Interpreter.Vhdl.Lowering;
 
 /// <summary>
 /// Applies an <see cref="InitialValuePolicy"/> before a run: the single place that decides how
@@ -10,7 +12,7 @@ namespace Interpreter.Engine;
 /// object at the value its declaration gave it (the explicit one or <c>T'left</c>);
 /// <see cref="InitialValuePolicy.Didactic"/> seeds them, and every undriven port, at 0.
 /// </summary>
-public static class InitialValueSeeder
+internal static class InitialValueSeeder
 {
     /// <summary>
     /// Seeds <paramref name="objects"/> under <paramref name="policy"/>; objects in
@@ -37,7 +39,7 @@ public static class InitialValueSeeder
         var objects = design.Objects.Concat(design.Processes.SelectMany(p => p.Variables)).ToList();
         // The processes' loop parameters have cells too (v3.2.7 C3b), never seeded: a loop writes them before reading.
         var store = Ir.SignalStore.Start(design.Cells, objects.Concat(design.LoopParameters));
-        var ctx = new Ir.Values.EvalContext(design.Context, simulation, store, strict);
+        var ctx = new Ir.Values.EvalContext(design.Runtime, simulation, store, strict);
         Interpreter.Vhdl.Models.TextioFiles.StartRun(ctx);
         Apply(ctx, seed.Policy, objects.Select(store.Cell), new HashSet<Variable>(seed.Driven.Select(store.Cell)));
         foreach (var (signal, value, part) in seed.Initials) store.Write(ctx, signal, value, part, scheduler: null);

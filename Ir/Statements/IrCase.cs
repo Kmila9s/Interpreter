@@ -1,8 +1,5 @@
 using Interpreter.Ir.Expressions;
 using Interpreter.Engine.Execution;
-using Interpreter.Vhdl.Lowering;
-using Interpreter.Vhdl.Models;
-using Interpreter.Vhdl.Readers;
 
 namespace Interpreter.Ir.Statements;
 
@@ -10,60 +7,54 @@ namespace Interpreter.Ir.Statements;
 /// <param name="Text">The choices as written, joined by <c> | </c> (<c>others</c> for the catch-all).</param>
 public sealed record IrCaseAlternative(IReadOnlyList<IrChoice> Choices, bool IsOthers, int Line, IReadOnlyList<IrStatement> Body, string Text);
 
+/// <summary>
+/// How a <c>case</c> picks its branch and how it reads (v3.3.1 F): the front-end evaluates the selector and matches its
+/// choices (by value or as text, matching or not) and describes them; the branches are the IR's.
+/// </summary>
+internal interface IIrCaseSelection
+{
+    /// <summary>The branch the selector picks now (-1: none, or no selector).</summary>
+    int Pick(Values.EvalContext ctx);
+    /// <summary>The source line of branch <paramref name="index"/> (where a taken condition is shown).</summary>
+    int BranchLine(int index);
+    /// <summary>The selector, described.</summary>
+    IrNode Selector(IrScope scope);
+    /// <summary>The selector as written, or null when it cannot be read back.</summary>
+    string? SelectorText { get; }
+    /// <summary>True for a matching <c>case?</c>.</summary>
+    bool Matching { get; }
+    /// <summary>Each branch's choices (described), whether it is <c>others</c>, its line and its choices as written.</summary>
+    IReadOnlyList<(IReadOnlyList<IrChoice> Choices, bool IsOthers, int Line, string Text)> Alternatives(IrScope scope);
+    /// <summary>The statement's head as written (<c>case sel</c>).</summary>
+    string Text { get; }
+    /// <summary>What the selection reads.</summary>
+    IEnumerable<object> ReadItems { get; }
+}
+
 /// <summary><c>case</c>: runs the branch whose choices hold the selector's value.</summary>
 public sealed class IrCase : IrStatement
 {
-    /// <summary>The compiled selector and choices (one selection rule, <c>CompiledChoice.Select</c>).</summary>
-    internal CaseStructure Selection { get; init; } = null!;
+    /// <summary>The selection: selector and choices, as the front-end matches and describes them.</summary>
+    internal IIrCaseSelection Selection { get; init; } = null!;
 
     /// <summary>Each branch's statements, aligned with the selection's branches.</summary>
     internal IReadOnlyList<IReadOnlyList<IrStatement>> BranchBodies { get; init; } = [];
 
     /// <summary>The selector: an object, its slice, or an expression.</summary>
-    public IrNode Selector
-    {
-        get
-        {
-            var scope = BoundScope;
-            if (Selection.Selector is { } obj)
-            {
-                var whole = VhdlExpressionTree.ObjectOf(obj, scope);
-                return Selection.HasSelectorSlice
-                    ? new IrSlice(whole, VhdlExpressionTree.Number(Selection.SelectorSliceHigh), VhdlExpressionTree.Number(Selection.SelectorSliceLow),
-                        Selection.SelectorSliceHigh >= Selection.SelectorSliceLow, IrTypeKind.LogicVector,
-                        Math.Abs(Selection.SelectorSliceHigh - Selection.SelectorSliceLow) + 1)
-                    : whole;
-            }
-            return Selection.CompiledSelectorExpression?.RootIn(scope)
-                ?? new IrOpaque(Selection.SelectorExpression, "the selector expression did not compile");
-        }
-    }
+    public IrNode Selector => Selection.Selector(BoundScope);
 
     /// <summary>The selector as written: an object with its slice (<c>op(3 downto 0)</c>) or an expression; null when it cannot be read back.</summary>
-    public string? SelectorText =>
-        !string.IsNullOrWhiteSpace(Selection.SelectorName ?? Selection.Selector?.Name)
-            ? (Selection.SelectorName is { Length: > 0 } name ? name : Selection.Selector!.Name).Trim()
-              + (Selection.HasSelectorSlice ? $"({Selection.SelectorSliceHigh} downto {Selection.SelectorSliceLow})" : "")
-            : string.IsNullOrWhiteSpace(Selection.SelectorExpression) ? null : Selection.SelectorExpression.Trim();
+    public string? SelectorText => Selection.SelectorText;
 
     /// <summary>True for <c>case?</c> (matching: <c>-</c> in a choice matches anything).</summary>
-    public bool Matching => Selection.IsMatching;
+    public bool Matching => Selection.Matching;
 
     /// <summary>The alternatives, in order.</summary>
-    public IReadOnlyList<IrCaseAlternative> Alternatives
-    {
-        get
-        {
-            var scope = BoundScope;
-            return [.. Selection.Branches.Select((b, i) => new IrCaseAlternative(
-                b.IsOthers ? [IrChoiceOthers.Instance] : [.. b.Compiled.Select(c => c.View(scope))],
-                b.IsOthers, b.ConditionLine, BranchBodies[i],
-                b.IsOthers ? "others" : string.Join(" | ", b.Choices.Select(c => c.Trim()).Where(c => c.Length > 0))))];
-        }
-    }
+    public IReadOnlyList<IrCaseAlternative> Alternatives =>
+        [.. Selection.Alternatives(BoundScope).Select((a, i) => new IrCaseAlternative(a.Choices, a.IsOthers, a.Line, BranchBodies[i], a.Text))];
 
     /// <inheritdoc />
-    public override string Text => $"case {(Selection.Selector is { } s ? s.Name : Selection.SelectorExpression)}{(Matching ? "?" : "")}";
+    public override string Text => Selection.Text;
 
     /// <inheritdoc />
     public override T Accept<T>(IIrStatementVisitor<T> visitor) => visitor.Visit(this);
@@ -72,52 +63,14 @@ public sealed class IrCase : IrStatement
 
     internal override IEnumerable<IrNode> Nodes() => [Selector];
 
-    // The last selector value and the branch it picked (v3.2.5 D6): the choices are matched as text only
-    // when the selector changes value. Immutable, swapped whole (two runs may share a compiled design).
-    private sealed record Memo(IrValue Selector, int Picked);
-    private Memo? _memo;
-    private bool? _static;
-
-    // The branch the selector picks now (-1: none, or no selector).
-    private int Picked(Values.EvalContext ctx)
-    {
-        // A choice naming an object that changes, or a slice of the selector: matched every time, as text.
-        _static ??= Selection.Branches.All(b => b.Compiled.All(c => c.IsStatic)) && !Selection.HasSelectorSlice;
-        if (_static != true || !TrySelectorValue(ctx, out var selector))
-            return Selection.SelectorValue(ctx) is { } text ? Selection.SelectBranch(ctx, text) : -1;
-        if (_memo is { } memo && memo.Selector == selector) return memo.Picked;
-        // The selector's text, from the value just read (an expression is evaluated once).
-        int picked = Selection.SelectBranch(ctx, CaseChoice.Clean(selector.ToString()));
-        _memo = new Memo(selector, picked);
-        return picked;
-    }
-
-    // The selector's value now, packed: its expression's, or its object's.
-    private bool TrySelectorValue(Values.EvalContext ctx, out IrValue value)
-    {
-        if (Selection.HasExpressionSelector && Selection.CompiledSelectorExpression is { } expression)
-        {
-            value = expression.EvaluateArgument(ctx, out _);
-            return true;
-        }
-        if (Selection.Selector is { } selector)
-        {
-            value = ctx.ReadPacked(selector);
-            return true;
-        }
-        value = default;
-        return false;
-    }
-
     /// <summary>What the statement reads: its selector (v3.2.5 D6).</summary>
-    internal override IEnumerable<object> ReadItems =>
-        Selection.CompiledSelectorExpression is { } selector ? [selector] : Selection.Selector is { } named ? [named] : [];
+    internal override IEnumerable<object> ReadItems => Selection.ReadItems;
 
     internal override Flow Execute(Executor x)
     {
-        int picked = Picked(x.Context);
+        int picked = Selection.Pick(x.Context);
         if (picked < 0) return Flow.Next;
-        x.ConditionTaken(Selection.Branches[picked].ConditionLine);
+        x.ConditionTaken(Selection.BranchLine(picked));
         x.PushBlock(BranchBodies[picked]);
         return Flow.Next;
     }

@@ -1,5 +1,6 @@
 using Parser.Models;
 using Interpreter.Vhdl.Analysis;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Vhdl.Models;
 
@@ -59,5 +60,5 @@ internal static class ElaborationValue
 
     /// <summary>The first object of <paramref name="postfix"/> whose value changes while simulating (a signal, a variable, a port).</summary>
     private static Variable? ChangingObject(IEnumerable<object> postfix) =>
-        Ir.IrReads.Objects(postfix).FirstOrDefault(v => v is { IsConstant: false, IsStub: false } and not (UnresolvedCallResult or StaticAttributeValue));
+        Interpreter.Vhdl.Lowering.VhdlReads.Objects(postfix).FirstOrDefault(v => v is { IsConstant: false, IsStub: false } and not (UnresolvedCallResult or StaticAttributeValue));
 }

@@ -67,7 +67,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
     {
         IrOp.Div or IrOp.Mod or IrOp.Rem when r == 0 => null,
         IrOp.Pow when r is < 0 or >= 63 => null,
-        IrOp.Pow => Interpreter.Engine.Models.LogicVector.Apply(symbol, l, r) is var p && p >= long.MinValue && p <= long.MaxValue ? (long)p : null,
+        IrOp.Pow => Interpreter.Vhdl.Semantics.NumericStd.Apply(symbol, l, r) is var p && p >= long.MinValue && p <= long.MaxValue ? (long)p : null,
         IrOp.Add or IrOp.Sub or IrOp.Mul or IrOp.Div or IrOp.Mod or IrOp.Rem => Interpreter.Vhdl.Models.IntegerArithmetic.Apply(symbol, l, r),
         _ => null,
     };

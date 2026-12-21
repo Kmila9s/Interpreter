@@ -3,6 +3,7 @@ using Parser.Models;
 using Interpreter.Vhdl.Models;
 using Interpreter.Vhdl.Readers;
 using Interpreter.Vhdl.Analysis;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Vhdl.Semantics;
 
@@ -104,7 +105,7 @@ public class Operation : IAssignment {
     /// its waveform, and the indexes of its target — the read set of a concurrent assignment.
     /// </summary>
     internal IEnumerable<object> ReadItems =>
-        [Expr, .. _laterElements ?? [], .. Waveform?.DelayExpressions ?? [], .. Ir.IrReads.TargetIndexes(Target)];
+        [Expr, .. _laterElements ?? [], .. Waveform?.DelayExpressions ?? [], .. Interpreter.Vhdl.Lowering.VhdlReads.TargetIndexes(Target)];
 
     /// <summary>The value expressions of the waveform elements after the first (none for a plain one).</summary>
     internal IReadOnlyList<IrExpr> LaterElements => _laterElements ?? [];
@@ -146,11 +147,11 @@ public class Operation : IAssignment {
         _rhs = rhs;
         IsVariableAssignment = assignOp == ":=";
         string targetName = lhs[..^TargetSelectors(lhs).Length].Trim();
-        Destination = Ir.IrTarget.Resolve(lhs, this.Variables, SourceLine)
+        Destination = Interpreter.Vhdl.Models.AssignmentTarget.ResolveAny(lhs, this.Variables, SourceLine)
             ?? throw new Parser.Models.ParserException($"no declaration for \"{targetName}\" (the target of '{RawData.Trim()}')", SourceLine, 0, targetName);
         if (Target?.Path.FieldError is { } fieldError)
             throw new Parser.Models.ParserException(fieldError, SourceLine, 0, lhs);
-        Result = Destination.Elements[0].Base;
+        Result = Interpreter.Vhdl.Models.AssignmentTarget.ElementsOf(Destination)[0].Base;
         RawData = rhs;
         if (!IsVariableAssignment)
         {
@@ -228,7 +229,7 @@ public class Operation : IAssignment {
     /// aggregate target, or nothing for a condition.
     /// </summary>
     public IEnumerable<Variable> WrittenObjects =>
-        Destination.Elements.Select(e => e.Base);
+        Interpreter.Vhdl.Models.AssignmentTarget.ElementsOf(Destination).Select(e => e.Base);
 
     /// <summary>
     /// G55: an aggregate target takes a value of exactly its total width when

@@ -107,7 +107,7 @@ public static partial class StandardFunctions
                 if (args.Length >= 2)
                 {
                     var (v, f) = ValueOf(ctx, args[0]);
-                    return LogicVector.Resize(Bits(v), IntOf(ctx, args[1]), Operator.SignednessOf(f));
+                    return NumericStd.Resize(Bits(v), IntOf(ctx, args[1]), Operator.SignednessOf(f));
                 }
                 return "";
 
@@ -118,7 +118,7 @@ public static partial class StandardFunctions
                 if (args.Length >= 2)
                 {
                     var (v, f) = ValueOf(ctx, args[0]);
-                    return LogicVector.Shift(Bits(v), functionName, IntOf(ctx, args[1]), Operator.SignednessOf(f));
+                    return NumericStd.Shift(Bits(v), functionName, IntOf(ctx, args[1]), Operator.SignednessOf(f));
                 }
                 return "";
 
@@ -135,7 +135,7 @@ public static partial class StandardFunctions
                     var (v, f) = ValueOf(ctx, args[0]);
                     int width = IntOf(ctx, args[1]);
                     return f.Type == DATATYPES.STD_LOGIC_VECTOR
-                        ? LogicVector.Resize(Bits(v), width, Operator.SignednessOf(f))
+                        ? NumericStd.Resize(Bits(v), width, Operator.SignednessOf(f))
                         : LogicVector.FromInteger(Operator.TryInteger(v, out var n) ? n : 0, width);
                 }
                 return args.Length >= 1 ? Str(args[0]) : "";
@@ -148,7 +148,7 @@ public static partial class StandardFunctions
                 if (args.Length >= 2)
                 {
                     var (v, f) = ValueOf(ctx, args[0]);
-                    return LogicVector.Shift(Bits(v), functionName.Equals("shl", StringComparison.OrdinalIgnoreCase) ? "shift_left" : "shift_right",
+                    return NumericStd.Shift(Bits(v), functionName.Equals("shl", StringComparison.OrdinalIgnoreCase) ? "shift_left" : "shift_right",
                         IntOf(ctx, args[1]), Operator.SignednessOf(f));
                 }
                 return "";
@@ -156,7 +156,7 @@ public static partial class StandardFunctions
             case "ext":
             case "sxt":
                 return args.Length >= 2
-                    ? LogicVector.Resize(Bits(ValueOf(ctx, args[0]).Value), IntOf(ctx, args[1]),
+                    ? NumericStd.Resize(Bits(ValueOf(ctx, args[0]).Value), IntOf(ctx, args[1]),
                         functionName.Equals("sxt", StringComparison.OrdinalIgnoreCase) ? Signedness.Signed : Signedness.Unsigned)
                     : "";
 
@@ -241,10 +241,10 @@ public static partial class StandardFunctions
     {
         var (v, f) = arg;
         if (f.Type != DATATYPES.STD_LOGIC_VECTOR)
-            return Operator.TryInteger(v, out var n) ? LogicVector.ToInt32(n) : 0;
+            return Operator.TryInteger(v, out var n) ? NumericStd.ToInt32(n) : 0;
         string bits = Bits(v);
         if (bits.Length == 0) return 0;
-        if (LogicVector.TryToInteger(bits, Operator.SignednessOf(f), out var value)) return LogicVector.ToInt32(value);
+        if (LogicVector.TryToInteger(bits, Operator.SignednessOf(f) == Signedness.Signed, out var value)) return NumericStd.ToInt32(value);
         if (synopsys)
             ctx.Simulation.Reports.Emit("CONV_INTEGER: There is an 'U'|'X'|'W'|'Z'|'-' in an arithmetic operand, and it has been converted to 0.", "assertion warning", file: "std_logic_arith-body.vhdl");
         else
@@ -273,9 +273,9 @@ public static partial class StandardFunctions
         var (v, f) = ValueOf(ctx, a);
         if (v.Kind == IrValueKind.Integer && !v.IsBig && f.Boxed == BoxedShape.Default && v.Int64 is >= int.MinValue and <= int.MaxValue)
             return (int)v.Int64;
-        if (f.Type == DATATYPES.STD_LOGIC_VECTOR && LogicVector.TryToInteger(Bits(v), Signedness.Unsigned, out var bits))
-            return LogicVector.ToInt32(bits);
-        return Operator.TryInteger(v, out var n) ? LogicVector.ToInt32(n) : 0;
+        if (f.Type == DATATYPES.STD_LOGIC_VECTOR && LogicVector.TryToInteger(Bits(v), false, out var bits))
+            return NumericStd.ToInt32(bits);
+        return Operator.TryInteger(v, out var n) ? NumericStd.ToInt32(n) : 0;
     }
 
     // A real argument (its form's mark, or real text), for minimum/maximum's result type.

@@ -114,6 +114,17 @@ public class PackageRegistry
         return Visible(name, from, p => p.Types.TryGet(name, out var t) ? t : null, out visible) ?? PackageType(name);
     }
 
+    /// <summary>
+    /// True when a package declares the scalar subtype <paramref name="name"/> (<see cref="PackageDefinition.ScalarSubtypes"/>)
+    /// but none that <paramref name="from"/> sees does (v3.3.1 H, C8: GHDL says «no declaration for»; rule 26: it runs).
+    /// </summary>
+    public bool ScalarSubtypeNotVisible(string name, Visibility? from)
+    {
+        if (from is null || string.IsNullOrWhiteSpace(name)) return false;
+        Visible(name, from, p => p.ScalarSubtypes.Contains(name) ? p.Name : null, out bool visible);
+        return !visible;
+    }
+
     /// <summary>A type of the design, else of a package as <paramref name="from"/> sees it (<see cref="PackageType(string, Visibility?, out bool)"/>).</summary>
     public TypeDefinition? LookupType(string name, Visibility? from) =>
         _designTypes.TryGetValue(name, out var t) ? t : PackageType(name, from, out _);
@@ -124,7 +135,7 @@ public class PackageRegistry
 
     /// <summary>The regions that declare <paramref name="name"/> (packages; for a subprogram, also a subprogram's own region), for a notice.</summary>
     public IEnumerable<string?> RegionsDeclaring(string name) =>
-        _packages.Values.Where(p => p.Types.TryGet(name, out _) || p.Constants.Find(name) is not null)
+        _packages.Values.Where(p => p.Types.TryGet(name, out _) || p.ScalarSubtypes.Contains(name) || p.Constants.Find(name) is not null)
             .Select(p => (string?)p.Name)
             .Concat(OverloadTable.All(name).Select(f => f.Region));
 
@@ -528,6 +539,13 @@ public class PackageDefinition
     /// Gets the types defined in this package.
     /// </summary>
     public TypeRegistry Types { get; } = new();
+
+    /// <summary>
+    /// The scalar subtypes this package declares (<c>subtype small is integer range 0 to 15;</c>), by name only (v3.3.1 H,
+    /// C8): an object of one reads as its base type, as before; the name is kept so a unit that uses it without seeing the
+    /// package is told so, like GHDL.
+    /// </summary>
+    public HashSet<string> ScalarSubtypes { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Gets the function names defined in this package (for backwards compatibility).

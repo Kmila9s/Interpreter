@@ -5,6 +5,7 @@ using Interpreter.Engine;
 using Interpreter.Engine.Models;
 using Interpreter.Vhdl.Analysis;
 using Interpreter.Vhdl.Models;
+using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Vhdl.Readers;
 
@@ -20,14 +21,14 @@ namespace Interpreter.Vhdl.Readers;
 public sealed class TextioCall : ISControl, ISimpleStatement
 {
     /// <summary>
-    /// The text accumulated in <paramref name="line"/> in this run (<see cref="Interpreter.Engine.SimulationContext.LineTexts"/>),
+    /// The text accumulated in <paramref name="line"/> in this run (<see cref="Interpreter.Vhdl.Models.TextioRunState.LineTexts"/>),
     /// kept by what holds its value now (v3.2.7 G148): for a local of a subprogram, the cell of the current call (each
     /// call starts with an empty line, as GHDL's null access); for an object of the design, its run cell.
     /// </summary>
     private static StringBuilder TextOf(Ir.Values.EvalContext ctx, Variable line)
     {
         var (cell, o) = ctx.Locate(line);   // one walk of the calls running now (v3.2.8 S4)
-        return ctx.Simulation.LineTexts.GetOrCreateValue((object?)cell ?? o);
+        return ctx.Simulation.FrontEnd<Interpreter.Vhdl.Models.TextioRunState>().LineTexts.GetOrCreateValue((object?)cell ?? o);
     }
 
     private readonly string _procedure;
@@ -186,7 +187,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
             object value = _procedure == "read" ? TextioFiles.Read(ref rest, shape, _sourceLine)
                 : TextioFiles.ReadRadix(ref rest, shape, _procedure == "hread" ? 4 : 3, _sourceLine);
             text.Clear().Append(rest);
-            _target.Assign(ctx, IrValues.Of(value, shape), _sourceLine);
+            _target.Assign(ctx, Interpreter.Vhdl.Lowering.VhdlValues.Of(value, shape), _sourceLine);
             return null;
         }
         if (_procedure == "writeline")

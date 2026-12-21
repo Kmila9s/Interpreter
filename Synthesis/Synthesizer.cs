@@ -1,5 +1,6 @@
 using Interpreter.Ir;
 using Interpreter.Vhdl.Analysis;
+using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Synthesis;
 

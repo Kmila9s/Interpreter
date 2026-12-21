@@ -1,6 +1,9 @@
 using Parser.Models;
 
-namespace Interpreter.Ir.Values;
+using Interpreter.Ir;
+using Interpreter.Ir.Values;
+
+namespace Interpreter.Vhdl.Semantics;
 
 /// <summary>
 /// The last read of one <see cref="Variable"/> operand of an expression (plan v325CD A2): an object of

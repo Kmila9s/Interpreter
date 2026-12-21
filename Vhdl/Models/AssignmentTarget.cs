@@ -5,6 +5,7 @@ using Interpreter.Engine;
 using Interpreter.Vhdl.Analysis;
 using Interpreter.Vhdl.Semantics;
 using Interpreter.Engine.Models;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Vhdl.Models;
 
@@ -34,7 +35,23 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
     private AssignmentTarget(ValuePath path) => Path = path;
 
     /// <inheritdoc/>
-    public override IReadOnlyList<AssignmentTarget> Elements => [this];
+    public IReadOnlyList<AssignmentTarget> Elements => [this];
+
+    /// <summary>The object targets <paramref name="target"/> writes, leftmost first: itself, or each element of an aggregate.</summary>
+    public static IReadOnlyList<AssignmentTarget> ElementsOf(Ir.IrTarget target) => target switch
+    {
+        AssignmentTarget single => single.Elements,
+        AggregateTarget aggregate => aggregate.Elements,
+        _ => throw new InvalidOperationException($"internal: the target {target.GetType().Name} is not a VHDL target"),
+    };
+
+    /// <summary>
+    /// Resolves <paramref name="lhs"/> against <paramref name="scope"/>: an aggregate of declared targets, or a
+    /// declared object with its selectors; null when it is neither.
+    /// </summary>
+    /// <exception cref="ValidationException">An element of an aggregate is undeclared, or a named choice is not a static index.</exception>
+    public static Ir.IrTarget? ResolveAny(string lhs, Interpreter.Vhdl.Analysis.AnalysisScope scope, int sourceLine) =>
+        (Ir.IrTarget?)AggregateTarget.TryParse(lhs, scope, sourceLine) ?? Resolve(lhs, scope);
 
     /// <inheritdoc/>
     internal override Interpreter.Ir.Statements.IrAssignTarget Describe(Ir.IrScope scope) =>
@@ -89,7 +106,7 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
             part.Schedule(ctx, scheduler, elements, sourceLine, mechanism, rejectFs);
             return;
         }
-        var signal = ctx.ObjectOf(Base);
+        var signal = ctx.RunSignalOf(Base);
         (int Start, int Width)? span = null;
         var encoded = new AssignedElement[elements.Count];
         try
@@ -102,15 +119,17 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
             }
         }
         catch (SimulationRuntimeException e) { throw e.At(sourceLine); }
-        scheduler.ScheduleWaveform(signal, encoded, sourceLine, span, wholeDriver: IsPartial && !Path.IsStatic, mechanism, rejectFs);
+        // The driver covers the longest static prefix (LRM 14.7.2): the part itself when every index is static.
+        var covers = IsPartial && !Path.IsStatic ? Path.StaticPrefixSpan(ctx) : span;
+        scheduler.ScheduleWaveform(signal, encoded, sourceLine, span, covers, mechanism, rejectFs);
     }
 
 
     /// <summary>Drives <paramref name="driven"/> from outside the design (the stimulus of an <c>inout</c> port, see <see cref="SignalScheduler.DriveExternal"/>).</summary>
-    public void DriveExternal(EvalContext ctx, SignalScheduler scheduler, Ir.IrValue driven)
+    internal override void DriveExternal(EvalContext ctx, SignalScheduler scheduler, Ir.IrValue driven)
     {
         object value = Operator.BoxObject(driven, null);
-        if (TryEncode(ctx, ref value, out var span)) scheduler.DriveExternal(ctx.ObjectOf(Base), value, span);
+        if (TryEncode(ctx, ref value, out var span)) scheduler.DriveExternal(ctx.RunSignalOf(Base), value, span);
     }
 
     /// <summary>

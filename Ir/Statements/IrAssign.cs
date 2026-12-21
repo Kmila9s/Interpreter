@@ -1,10 +1,6 @@
 using Interpreter.Ir.Expressions;
 using Interpreter.Engine;
 using Interpreter.Engine.Execution;
-using Interpreter.Engine.Models;
-using Interpreter.Vhdl.Models;
-using Interpreter.Vhdl.Readers;
-using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Ir.Statements;
 
@@ -42,135 +38,83 @@ public sealed record IrAggregateTarget(IReadOnlyList<IrObjectTarget> Elements) :
 /// </summary>
 public sealed record IrAssignAlternative(IrNode Value, IrNode? Condition, IReadOnlyList<IrChoice> Choices, bool IsDefault);
 
+/// <summary>
+/// One branch of an assignment: what it writes (or why it does not compile, raised when it runs), its condition, whether
+/// it is the default, and what it reads (for the read set).
+/// </summary>
+internal sealed record IrAssignBranch(IrWrite? Write, System.Runtime.ExceptionServices.ExceptionDispatchInfo? Failure, IrExpr? Condition,
+    bool IsDefault, IEnumerable<object> Reads);
+
+/// <summary>
+/// An assignment as the front-end reads, chooses and describes it (v3.3.1 F): its branches, compiled once, the branch
+/// that applies now, and what the descriptive IR shows. The IR runs the branch it picks.
+/// </summary>
+internal interface IIrAssignView
+{
+    /// <summary>The branches, in order (one for a simple assignment).</summary>
+    IReadOnlyList<IrAssignBranch> Branches { get; }
+    /// <summary>The branch that applies now (the first whose condition holds, the selector's choice, the only one), or -1.</summary>
+    int Pick(Values.EvalContext ctx);
+    /// <summary>Plain, conditional or selected.</summary>
+    IrAssignKind Kind { get; }
+    /// <summary>True for a variable assignment.</summary>
+    bool IsVariable { get; }
+    /// <summary>The target as written.</summary>
+    string TargetText { get; }
+    /// <summary>The resolved target every branch writes; null when it could not be resolved.</summary>
+    IrTarget? Destination { get; }
+    /// <summary>What is written, described in <paramref name="scope"/>.</summary>
+    IrAssignTarget Target(IrScope scope);
+    /// <summary>The selector as written, or null.</summary>
+    string? SelectorText { get; }
+    /// <summary>The selector, described, or null.</summary>
+    IrNode? Selector(IrScope scope);
+    /// <summary>The alternatives, described.</summary>
+    IReadOnlyList<IrAssignAlternative> Alternatives(IrScope scope);
+    /// <summary>The statement as written.</summary>
+    string Text { get; }
+    /// <summary>What it reads: the selector, conditions, values, waveforms and target indexes (LRM 11.6).</summary>
+    IEnumerable<object> ReadItems { get; }
+}
+
 /// <summary>A signal or variable assignment: plain, conditional or selected.</summary>
 public sealed class IrAssign : IrStatement
 {
-    /// <summary>
-    /// An assignment of the parser, with what it runs compiled now (v3.2.5 D5): the assignment of each
-    /// branch — never compiled while running —, its condition or the selector's choices.
-    /// </summary>
-    public IrAssign(IAssignment assignment)
-    {
-        Assignment = assignment;
-        _branches = assignment switch
-        {
-            Operation op => [new Branch(IrWrite.From(op), null, null, true, op.ReadItems)],
-            ConditionalAssignment c => [.. c.Branches.Select(b => Prepare(() => c.Prepared(b), b.Condition, b.IsDefault))],
-            SelectedAssignment s => [.. s.CompiledChoices().Select(ch => Prepare(() => s.Prepared(ch), null, ch.IsOthers))],
-            _ => throw new InvalidOperationException($"internal: assignment {assignment.GetType().Name} has no IR execution"),
-        };
-    }
+    /// <summary>An assignment read by the front-end (<see cref="IIrAssignView"/>).</summary>
+    internal IrAssign(IIrAssignView view) => View = view;
 
-    /// <summary>The parsed assignment (its data and description).</summary>
-    internal IAssignment Assignment { get; }
-
-    /// <summary>
-    /// One branch: what it writes (or why it does not compile, raised when it runs), its condition, whether it is the
-    /// default, and what it reads (for the read set).
-    /// </summary>
-    private sealed record Branch(IrWrite? Write, System.Runtime.ExceptionServices.ExceptionDispatchInfo? Failure, IrExpr? Condition, bool IsDefault, IEnumerable<object> Reads);
-
-    private readonly Branch[] _branches;
-
-    // A branch whose assignment does not compile keeps the failure: the run stops with it when the branch runs, as before.
-    private static Branch Prepare(Func<Operation> prepared, IrExpr? condition, bool isDefault)
-    {
-        try
-        {
-            var op = prepared();
-            return new Branch(IrWrite.From(op), null, condition, isDefault, op.ReadItems);
-        }
-        catch (Exception e) { return new Branch(null, System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e), condition, isDefault, []); }
-    }
+    /// <summary>The front-end's reading of the assignment.</summary>
+    internal IIrAssignView View { get; }
 
     /// <summary>Plain, conditional or selected.</summary>
-    public IrAssignKind Kind => Assignment switch
-    {
-        ConditionalAssignment => IrAssignKind.Conditional,
-        SelectedAssignment => IrAssignKind.Selected,
-        _ => IrAssignKind.Simple,
-    };
+    public IrAssignKind Kind => View.Kind;
 
     /// <summary>True for a variable assignment (<c>:=</c>), false for a signal assignment (<c>&lt;=</c>).</summary>
-    public bool IsVariable => Assignment switch
-    {
-        Operation op => op.IsVariableAssignment,
-        ConditionalAssignment c => c.IsVariableAssignment,
-        SelectedAssignment s => s.IsVariableAssignment,
-        _ => false,
-    };
+    public bool IsVariable => View.IsVariable;
 
     /// <summary>What is written.</summary>
-    public IrAssignTarget Target =>
-        // A target the parser could not resolve here (an object declared in a generate's own region):
-        // described by its text; readers that need the object say so.
-        Destination?.Describe(BoundScope)
-        ?? new IrObjectTarget(null, TargetText, new IrOpaque(TargetText,
-            $"the target of \"{(Assignment is Operation op ? op.RawData : TargetText)}\" (line {SourceLine}) is not resolved to a declared object"));
+    public IrAssignTarget Target => View.Target(BoundScope);
 
     /// <summary>The resolved target every branch writes; null when the parser could not resolve it.</summary>
-    internal IrTarget? Destination => Assignment switch
-    {
-        Operation op => op.Destination,
-        ConditionalAssignment c => c.Destination,
-        SelectedAssignment s => s.Destination,
-        _ => throw new InvalidOperationException($"internal: assignment {Assignment.GetType().Name} has no IR target"),
-    };
+    internal IrTarget? Destination => View.Destination;
 
     /// <summary>The target as written (<c>y</c>, <c>q(3)</c>, <c>(a, b)</c>).</summary>
-    public string TargetText => Assignment switch
-    {
-        Operation op => op.TargetText,
-        ConditionalAssignment c => c.TargetName,
-        SelectedAssignment s => s.TargetName,
-        _ => string.Empty,
-    };
+    public string TargetText => View.TargetText;
 
     /// <summary>The selector of a selected assignment as written, or null.</summary>
-    public string? SelectorText => (Assignment as SelectedAssignment)?.SelectorExpression;
+    public string? SelectorText => View.SelectorText;
 
     /// <summary>The selector of a selected assignment, or null.</summary>
-    public IrNode? Selector => Assignment is SelectedAssignment s
-        ? s.CompiledSelector?.RootIn(BoundScope) ?? new IrOpaque(s.SelectorExpression, "the selector expression did not compile")
-        : null;
+    public IrNode? Selector => View.Selector(BoundScope);
 
     /// <summary>True for a matching selected assignment (<c>select?</c>); Kmila reads none yet.</summary>
     public bool Matching => false;
 
     /// <summary>The alternatives in order: one for a simple assignment.</summary>
-    public IReadOnlyList<IrAssignAlternative> Alternatives
-    {
-        get
-        {
-            var scope = BoundScope;
-            IrNode ValueOf(Operation? op, string text) =>
-                op?.Expr.RootIn(scope) ?? new IrOpaque(text, "the value did not compile (it is compiled again when the assignment runs)");
-            return Assignment switch
-            {
-                Operation op => [new IrAssignAlternative(op.Expr.RootIn(scope), null, [], true)],
-                ConditionalAssignment c => [.. c.Branches.Select(b => new IrAssignAlternative(
-                    ValueOf(c.AssignmentOf(b), b.ValueExpression),
-                    b.IsDefault ? null : b.Condition?.RootIn(scope) ?? new IrOpaque(b.ConditionExpression ?? string.Empty, "the condition did not compile"),
-                    [], b.IsDefault))],
-                SelectedAssignment s => [.. s.CompiledChoices().Select(ch => new IrAssignAlternative(
-                    ValueOf(s.AssignmentOf(ch), ch.ValueExpression), null,
-                    ch.IsOthers ? [IrChoiceOthers.Instance] : [.. ch.Compiled.Select(cc => cc.View(scope))],
-                    ch.IsOthers))],
-                _ => throw new InvalidOperationException($"internal: assignment {Assignment.GetType().Name} has no IR alternatives"),
-            };
-        }
-    }
+    public IReadOnlyList<IrAssignAlternative> Alternatives => View.Alternatives(BoundScope);
 
     /// <inheritdoc />
-    public override string Text => Assignment switch
-    {
-        Operation op => op.RawData.Trim(),
-        ConditionalAssignment c => $"{c.TargetName} {(c.IsVariableAssignment ? ":=" : "<=")} " + string.Join(" else ",
-            c.Branches.Select(b => b.IsDefault || b.ConditionExpression is null ? b.ValueExpression : $"{b.ValueExpression} when {b.ConditionExpression}")),
-        SelectedAssignment s => $"with {s.SelectorExpression} select {s.TargetName} {(s.IsVariableAssignment ? ":=" : "<=")} " + string.Join(", ",
-            s.Choices.Select(ch => $"{ch.ValueExpression} when {(ch.IsOthers ? "others" : string.Join(" | ", ch.Choices))}")),
-        _ => Assignment.GetType().Name,
-    };
+    public override string Text => View.Text;
 
     /// <inheritdoc />
     public override T Accept<T>(IIrStatementVisitor<T> visitor) => visitor.Visit(this);
@@ -199,7 +143,9 @@ public sealed class IrAssign : IrStatement
     /// </summary>
     public void Run(Values.EvalContext ctx, SignalScheduler? scheduler)
     {
-        if (Choose(ctx) is not { } branch) return;
+        int picked = View.Pick(ctx);
+        if (picked < 0) return;
+        var branch = View.Branches[picked];
         branch.Failure?.Throw();
         branch.Write!.Run(ctx, scheduler);
     }
@@ -208,51 +154,5 @@ public sealed class IrAssign : IrStatement
     /// What the assignment reads, compiled (v3.2.5 D5): the selector and conditions, and each branch's
     /// value, waveform and target indexes — the read set of a concurrent assignment (LRM 11.6).
     /// </summary>
-    internal override IEnumerable<object> ReadItems
-    {
-        get
-        {
-            var items = new List<object>();
-            if (Assignment is SelectedAssignment { CompiledSelector: { } selector }) items.Add(selector);
-            foreach (var branch in _branches)
-            {
-                if (branch.Condition is { } condition) items.Add(condition);
-                items.AddRange(branch.Reads);
-            }
-            // A branch target is the statement's own (one target for every branch).
-            items.AddRange(IrReads.TargetIndexes(Assignment switch
-            {
-                ConditionalAssignment c => c.Destination as AssignmentTarget,
-                SelectedAssignment s => s.Destination as AssignmentTarget,
-                _ => null,
-            }));
-            return items;
-        }
-    }
-
-    // The branch that runs now, or null when none applies.
-    private Branch? Choose(Values.EvalContext ctx)
-    {
-        switch (Assignment)
-        {
-            case Operation:
-                return _branches[0];
-            case ConditionalAssignment c:
-                if (!c.TargetDeclared) return null;
-                foreach (var branch in _branches)
-                    if (branch.IsDefault || branch.Condition is { } condition && condition.Holds(ctx))
-                        return branch;
-                return null;
-            case SelectedAssignment s:
-                if (!s.TargetDeclared || string.IsNullOrEmpty(s.SelectorExpression) || _branches.Length == 0) return null;
-                var selector = s.CompiledSelector
-                    ?? throw new SimulationRuntimeException($"the selector \"{s.SelectorExpression}\" of the selected assignment to \"{s.TargetName}\" did not compile", SourceLine);
-                string value = selector.EvaluateArgument(ctx, out _).ToString();   // packed (C4b); the same text as the boxed value
-                // Numeric selectors compare by value ("0001" matches 1), else by text (CompiledChoice.Select).
-                int picked = CompiledChoice.Select(ctx, s.CompiledChoices(), c => c.IsOthers, c => c.Compiled, value, matching: false, numeric: true);
-                return picked >= 0 ? _branches[picked] : null;
-            default:
-                return null;
-        }
-    }
+    internal override IEnumerable<object> ReadItems => View.ReadItems;
 }
