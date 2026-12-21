@@ -11,7 +11,7 @@ namespace Interpreter.Vhdl.Analysis;
 /// the lines after a marker are lines N, N+1, … of that file. Errors located in
 /// the flattened text are moved back to the file and line the user wrote.
 /// </summary>
-public sealed class ElaborationLineMap
+public sealed class ElaborationLineMap : Interpreter.Ir.IIrLineMap
 {
     private const string Prefix = "--@@ ";
 

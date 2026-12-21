@@ -31,18 +31,7 @@ public static class HdlLiteral
     /// <c>"10"</c> is ten, not the bits <c>1 0</c>); a vector's bits are read by
     /// <see cref="LogicVector.TryToInteger"/>, which knows the value is a vector.
     /// </summary>
-    public static bool TryParseInt(string? s, out long value)
-    {
-        value = 0;
-        if (string.IsNullOrEmpty(s)) return false;
-        if (long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
-            return true;
-        ReadOnlySpan<char> h = s;
-        if (h.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) h = h[2..];
-        else if (h.StartsWith("x", StringComparison.OrdinalIgnoreCase)) h = h[1..];
-        else return false;
-        return long.TryParse(h, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
-    }
+    public static bool TryParseInt(string? s, out long value) => Ir.IrCodec.TryParseInt(s, out value);
 
     /// <summary>
     /// Bits written by a literal: <c>x"0F"</c> → <c>00001111</c>, <c>o"7"</c> →

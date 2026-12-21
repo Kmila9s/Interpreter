@@ -1,4 +1,3 @@
-using Interpreter.Vhdl.Analysis;
 
 
 namespace Interpreter.Ir;
@@ -49,7 +48,7 @@ public sealed class IrDesign
     public IReadOnlyList<IrProcess> Processes { get; init; } = [];
 
     /// <summary>Where the lines of an elaborated design come from (G82); null for a design as written.</summary>
-    public ElaborationLineMap? LineMap { get; init; }
+    public IIrLineMap? LineMap { get; init; }
 
     /// <summary>The parsed object behind each of its signals, numbered: each run's <see cref="SignalStore"/> holds their values by that number.</summary>
     internal DesignCells Cells { get; init; } = null!;

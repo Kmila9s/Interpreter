@@ -575,7 +575,7 @@ public class DeltaCycleEngine : IDisposable
                 // v3.2.4 J: when, and which signals kept changing (where the loop is).
                 var looping = _lastDeltaChanges.Take(8).Select(s => s.Name).ToList();
                 throw new DeltaLimitExceededException(
-                    $"Delta cycle limit ({MAX_DELTA_CYCLES}) exceeded at {PhysicalTime.Readable(_nowFs)}: " +
+                    $"Delta cycle limit ({MAX_DELTA_CYCLES}) exceeded at {Interpreter.Ir.IrTime.Readable(_nowFs)}: " +
                     (looping.Count == 0 ? "no signal changed in the last delta (a process keeps waking)" :
                         $"{string.Join(", ", looping)}{(_lastDeltaChanges.Count > looping.Count ? $" and {_lastDeltaChanges.Count - looping.Count} more" : "")} still change every delta") +
                     ". Possible combinational loop in design: break it with a register or a delay (after).");

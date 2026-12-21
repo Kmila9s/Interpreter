@@ -53,8 +53,9 @@ public static class TextioFiles
     internal static void StartRun(Ir.Values.EvalContext ctx)
     {
         var run = ctx.Simulation;
-        run.OpenFiles.Clear();
-        run.WrittenFiles.Clear();
+        var state = run.FrontEnd<TextioRunState>();
+        state.OpenFiles.Clear();
+        state.WrittenFiles.Clear();
         foreach (var (file, open) in ctx.Design.TextioDeclared) Open(run, file, open.Path, open.Mode, 0);
     }
 
@@ -64,12 +65,13 @@ public static class TextioFiles
 
     private static void Open(Interpreter.Engine.SimulationContext run, Variable file, string path, Mode mode, int line)
     {
-        if (line > 0 && run.OpenFiles.TryGetValue(file, out var open))
+        var state = run.FrontEnd<TextioRunState>();
+        if (line > 0 && state.OpenFiles.TryGetValue(file, out var open))
             throw new SimulationRuntimeException($"file_open: file \"{file.Name}\" is already open (on \"{open.Path}\"); close it first with file_close", line);
         var f = new OpenFile { Path = path, Mode = mode };
         if (mode != Mode.Read)
         {
-            var written = run.WrittenFiles;
+            var written = state.WrittenFiles;
             f.WrittenTo = WritePath(path);
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(f.WrittenTo)!);
             if (mode == Mode.Write || !written.ContainsKey(path)) File.WriteAllText(f.WrittenTo, string.Empty);
@@ -77,11 +79,11 @@ public static class TextioFiles
                 run.Reports.Emit($"kmila: file \"{path}\" of \"{file.Name}\" is written to {f.WrittenTo} (outside the project)", severity: null, line);
             written[path] = f.WrittenTo;
         }
-        run.OpenFiles.AddOrUpdate(file, f);
+        state.OpenFiles.AddOrUpdate(file, f);
     }
 
     /// <summary><c>file_close(f)</c>: closing a file that is not open does nothing (LRM 5.5.2).</summary>
-    internal static void Close(Ir.Values.EvalContext ctx, Variable file) => ctx.Simulation.OpenFiles.Remove(file);
+    internal static void Close(Ir.Values.EvalContext ctx, Variable file) => ctx.Simulation.FrontEnd<TextioRunState>().OpenFiles.Remove(file);
 
     // Where a written file goes: its name under OutputDirectory (a rooted name or one that climbs out keeps only its file name).
     private static string WritePath(string path)
@@ -93,14 +95,14 @@ public static class TextioFiles
 
     private static OpenFile Opened(Ir.Values.EvalContext ctx, Variable file, int line, Mode want)
     {
-        if (!ctx.Simulation.OpenFiles.TryGetValue(file, out var f))
+        if (!ctx.Simulation.FrontEnd<TextioRunState>().OpenFiles.TryGetValue(file, out var f))
             throw new SimulationRuntimeException($"file \"{file.Name}\" is not open", line);
         if ((want == Mode.Read) != (f.Mode == Mode.Read))
             throw new SimulationRuntimeException(
                 $"file \"{file.Name}\" is open for {(f.Mode == Mode.Read ? "reading" : "writing")} (\"{f.Path}\"); it cannot be {(want == Mode.Read ? "read" : "written")}", line);
         if (want == Mode.Read && f.Lines is null)
         {
-            string full = ctx.Simulation.WrittenFiles.TryGetValue(f.Path, out var written) ? written
+            string full = ctx.Simulation.FrontEnd<TextioRunState>().WrittenFiles.TryGetValue(f.Path, out var written) ? written
                 : System.IO.Path.IsPathRooted(f.Path) ? f.Path
                 : System.IO.Path.Combine(ctx.Design.TextioDirectory ?? Directory.GetCurrentDirectory(), f.Path);
             if (!File.Exists(full)) throw new SimulationRuntimeException($"cannot open file \"{f.Path}\" (looked for {full})", line);
@@ -192,4 +194,20 @@ public static class TextioFiles
 
     private static SimulationRuntimeException ReadError(Variable target, int line) =>
         new($"read: no value of the type of \"{target.Name}\" in the line", line);
+}
+
+/// <summary>
+/// The <c>std.textio</c> state of one run (v3.3.1 G1b, out of <see cref="Interpreter.Engine.SimulationContext"/>): the files
+/// open now, the files written and the text of each <c>line</c>.
+/// </summary>
+internal sealed class TextioRunState
+{
+    /// <summary>The files open now (by their file object).</summary>
+    public System.Runtime.CompilerServices.ConditionalWeakTable<Variable, TextioFiles.OpenFile> OpenFiles { get; } = new();
+
+    /// <summary>The files this run wrote (by the name the design gave), so a later read finds them.</summary>
+    public Dictionary<string, string> WrittenFiles { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The text accumulated in each <c>line</c> variable, by what holds its value (a call's cell, a run cell).</summary>
+    public System.Runtime.CompilerServices.ConditionalWeakTable<object, System.Text.StringBuilder> LineTexts { get; } = new();
 }

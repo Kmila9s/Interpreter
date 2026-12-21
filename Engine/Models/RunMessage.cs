@@ -1,5 +1,4 @@
 using System.Globalization;
-using Interpreter.Vhdl.Models;
 
 namespace Interpreter.Engine.Models;
 
@@ -27,7 +26,7 @@ public sealed record RunMessage(string Text, string? Severity, ulong AtFs, int L
         string where = System.IO.Path.GetFileName(File ?? designFile);
         if (Line > 0) where += ":" + Line.ToString(CultureInfo.InvariantCulture);
         if (Line > 0 && Column > 0) where += ":" + Column.ToString(CultureInfo.InvariantCulture);
-        return $"{where}:@{PhysicalTime.Ghdl(AtFs)}:({Severity}): {Text}";
+        return $"{where}:@{Interpreter.Ir.IrTime.Ghdl(AtFs)}:({Severity}): {Text}";
     }
 
     /// <summary>
@@ -37,7 +36,7 @@ public sealed record RunMessage(string Text, string? Severity, ulong AtFs, int L
     /// failure (G145: located at the statement that was running; <c>file:@t:</c> only when no statement was). Never the stack:
     /// the host logs the exception.
     /// </summary>
-    public static string Describe(Exception ex, string designFile, ulong atFs, Interpreter.Vhdl.Analysis.ElaborationLineMap? lines = null)
+    public static string Describe(Exception ex, string designFile, ulong atFs, Interpreter.Ir.IIrLineMap? lines = null)
     {
         var located = lines?.Locate(ex) ?? ex;
         return located switch
