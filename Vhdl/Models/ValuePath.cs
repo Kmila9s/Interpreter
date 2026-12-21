@@ -1,5 +1,6 @@
 using Parser.Models;
 using Interpreter.Vhdl.Analysis;
+using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Vhdl.Models;
 

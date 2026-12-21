@@ -1,6 +1,7 @@
 using Parser.Models;
 using Interpreter.Engine;
 using static Parser.Models.Constants;
+using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Vhdl.Models;
 

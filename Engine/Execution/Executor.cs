@@ -93,17 +93,20 @@ internal sealed class Executor
     /// <summary>Runs <paramref name="frame"/> next (a loop).</summary>
     public void Push(Frame frame) => _frames.Push(frame);
 
+    /// <summary>Nesting limit of calls (a runaway recursion is an error, not a crash).</summary>
+    internal const int MaxCallDepth = 1000;
+
     /// <summary>Enters <paramref name="activation"/> and runs its body next (a procedure call).</summary>
-    public void PushCall(Activation activation, int line)
+    public void PushCall(IIrFrame activation, int line)
     {
-        if (Context.Depth >= Activation.MaxDepth)
+        if (Context.Depth >= MaxCallDepth)
             throw new SimulationRuntimeException(
-                $"subprogram calls nested deeper than {Activation.MaxDepth} (\"{activation.Body.Definition.Name}\")", line);
+                $"subprogram calls nested deeper than {MaxCallDepth} (\"{activation.Name}\")", line);
         Context.Depth++;
         activation.Enter(Context);
-        var call = new CallFrame { Body = activation.Body.Statements, Activation = activation, Line = line };
+        var call = new CallFrame { Body = activation.Statements, Frame = activation, Line = line };
         _frames.Push(call);
-        if (_callSite is null && activation.Body.Definition.SourceFile is not null) SetCallSite(call);
+        if (_callSite is null && activation.SourceFile is not null) SetCallSite(call);
     }
 
     /// <summary>
@@ -131,7 +134,7 @@ internal sealed class Executor
         if (!anyCall) return;
         var frames = _frames.ToArray(); // top first
         for (int i = frames.Length - 1; i >= 0; i--)
-            if (frames[i] is CallFrame call) call.Activation.Reinstate(Context);
+            if (frames[i] is CallFrame call) call.Frame.Reinstate(Context);
     }
 
     /// <summary>
@@ -141,7 +144,7 @@ internal sealed class Executor
     public RunOutcome Run()
     {
         int saved = Context.Depth;
-        var current = Context.Activation;   // the activations this run enters are this process's; the caller's come back after
+        var current = Context.Frame;   // the activations this run enters are this process's; the caller's come back after
         foreach (var frame in _frames)
         {
             if (frame is CallFrame) Context.Depth++;
@@ -155,7 +158,7 @@ internal sealed class Executor
         finally
         {
             Context.Depth = saved;
-            Context.Activation = current;
+            Context.Frame = current;
             if (Scheduler is not null) Scheduler.CallSiteLine = null; // the next process reports its own lines
         }
     }
@@ -199,7 +202,7 @@ internal sealed class Executor
     /// </summary>
     private T InWait<TState, T>(TState state, Func<Executor, TState, T> read, T ended)
     {
-        var current = Context.Activation;
+        var current = Context.Frame;
         try
         {
             Reinstate(); // a wait inside a procedure reads its formals: its calls' cells first
@@ -208,7 +211,7 @@ internal sealed class Executor
         catch (FunctionEndedRun e) { Ended = e.End; return ended; }
         catch (SimulationRuntimeException e) when (!e.Located) { throw Locate(e); } // the wait may be in a body of another file
         catch (Exception e) when (IsKmilaFailure(e)) { throw Internal(e); }
-        finally { Context.Activation = current; }
+        finally { Context.Frame = current; }
     }
 
     /// <summary>
@@ -216,11 +219,11 @@ internal sealed class Executor
     /// stack, and returns the value (null when the body ends without one). A <c>wait</c> in it
     /// (or in a procedure it calls) is an error, as in VHDL.
     /// </summary>
-    public static object? RunFunction(Ir.Values.EvalContext ctx, Activation activation, int line)
+    public static object? RunFunction(Ir.Values.EvalContext ctx, IIrFrame activation, int line)
     {
         var x = new Executor(ctx, scheduler: null, conditionTaken: null);
         int saved = ctx.Depth;
-        var current = ctx.Activation;
+        var current = ctx.Frame;
         try
         {
             x.PushCall(activation, line);
@@ -228,12 +231,12 @@ internal sealed class Executor
             if (outcome == RunOutcome.Ended) throw new FunctionEndedRun(x.Ended!);
             if (outcome == RunOutcome.Suspended)
                 throw new InvalidOperationException(
-                    $"internal: function \"{activation.Body.Definition.Name}\" suspended at the wait at line {x.SuspendedOn!.SourceLine}; " +
+                    $"internal: function \"{activation.Name}\" suspended at the wait at line {x.SuspendedOn!.SourceLine}; " +
                     "analysis (VhdlWaitRules, R2) rejects a function that reaches a wait, so this one was missed");
             return x._returned;
         }
         catch { x.Unwind(); throw; }
-        finally { ctx.Depth = saved; ctx.Activation = current; }
+        finally { ctx.Depth = saved; ctx.Frame = current; }
     }
 
     /// <summary>
@@ -271,7 +274,7 @@ internal sealed class Executor
             var top = _frames.Peek();
             if (top.Pc > 0 && top.Pc <= top.Body.Count) { line = top.Body[top.Pc - 1].SourceLine; text = top.Body[top.Pc - 1].Text; }
             foreach (var frame in _frames) // top first: the innermost call holds the failing statement
-                if (frame is CallFrame call) { file = call.Activation.Body.Definition.SourceFile; break; }
+                if (frame is CallFrame call) { file = call.Frame.SourceFile; break; }
         }
         return new InternalRunException(failure, line, text, file, _owner);
     }
@@ -294,7 +297,7 @@ internal sealed class Executor
             CallFrame? call = null;
             foreach (var frame in _frames) // top first: the innermost call holds the failing statement
                 if (frame is CallFrame c) { call = c; break; }
-            located = located.LocatedIn(call?.Activation.Body.Definition.SourceFile);
+            located = located.LocatedIn(call?.Frame.SourceFile);
         }
         if (ReferenceEquals(located, error)) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
         return located;
@@ -366,7 +369,7 @@ internal sealed class Executor
         {
             Context.Depth--;
             if (ReferenceEquals(call, _callSite)) SetCallSite(null);
-            call.Activation.Leave(Context, call.Line); // back to the caller's cells, copy-out
+            call.Frame.Leave(Context, call.Line); // back to the caller's cells, copy-out
         }
         return frame;
     }
@@ -376,7 +379,7 @@ internal sealed class Executor
     {
         while (_frames.Count > 0)
             if (_frames.Pop() is CallFrame call)
-                call.Activation.Unbind(Context);
+                call.Frame.Unbind(Context);
         SetCallSite(null);
     }
 }

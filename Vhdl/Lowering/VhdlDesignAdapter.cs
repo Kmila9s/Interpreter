@@ -57,7 +57,7 @@ public static class VhdlDesignAdapter
         var portList = ports.Where(p => p is not null).Select(p => Lower(p, IrObjectKind.Port)).ToList();
         return new IrDesign
         {
-            Context = load,
+            Runtime = load,
             Language = LanguageId,
             Logic = Interpreter.Vhdl.Semantics.Std1164.Instance,
             Name = name,
@@ -87,7 +87,7 @@ public static class VhdlDesignAdapter
         if (arch is null)
             return new IrDesign
             {
-                Context = entity.Design,
+                Runtime = entity.Design,
                 Language = LanguageId,
                 Logic = Interpreter.Vhdl.Semantics.Std1164.Instance,
                 Name = entity.Name,
@@ -134,7 +134,7 @@ public static class VhdlDesignAdapter
 
         return new IrDesign
         {
-            Context = entity.Design,
+            Runtime = entity.Design,
             Language = LanguageId,
             Logic = Interpreter.Vhdl.Semantics.Std1164.Instance,
             Name = entity.Name,

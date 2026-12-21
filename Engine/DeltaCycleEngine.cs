@@ -3,6 +3,7 @@ using Interpreter.Engine.Execution;
 using Interpreter.Engine.Models;
 using Interpreter.Ir.Statements;
 using Interpreter.Vhdl.Models;
+using Interpreter.Vhdl.Lowering;
 
 namespace Interpreter.Engine;
 
@@ -451,7 +452,7 @@ public class DeltaCycleEngine : IDisposable
             throw new InvalidOperationException(
                 $"design '{design.Name}' has no architecture: nothing to simulate (add an architecture, or simulate a unit that has one)");
         Simulation = simulation ?? new SimulationContext();
-        _context = InitialValueSeeder.Start(design, seed ?? RunSeed.Declared, Simulation, Strict);
+        _context = design.Runtime.StartRun(design, seed ?? RunSeed.Declared, Simulation, Strict);
         _store = _context.Store!;
         Simulation.Signals.Attach(_store, design.Logic);
         _signalScheduler.Attach(_store, design.Logic);
@@ -483,7 +484,7 @@ public class DeltaCycleEngine : IDisposable
         {
             var state = new ProcessState(unit, _context, _signalScheduler, _conditionTaken);
             // Its drivers exist from elaboration (G150): one that has not assigned yet drives the initial value.
-            ProcessDrivers.Declare(state, unit.Body, _context, _signalScheduler);
+            design.Runtime.DeclareDrivers(state, unit.Body, _context, _signalScheduler);
             if (state.WaitDriven)
             {
                 ScheduleProcessWake(state, atFs: 0);

@@ -50,7 +50,7 @@ internal sealed class LoopFrame : Frame
 /// <summary>A procedure or function call: the activation it runs in.</summary>
 internal sealed class CallFrame : Frame
 {
-    public required Activation Activation { get; init; }
+    public required IIrFrame Frame { get; init; }
 
     /// <summary>The call's source line (copy-out errors report it).</summary>
     public required int Line { get; init; }

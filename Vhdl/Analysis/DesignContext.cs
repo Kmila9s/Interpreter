@@ -9,7 +9,7 @@ namespace Interpreter.Vhdl.Analysis;
 /// <see cref="AnalysisScope"/> in the analysis, <see cref="Ir.IrDesign.Context"/> afterwards, the run's
 /// <see cref="Ir.Values.EvalContext"/>) — so two loads never share or clear each other's state.
 /// </summary>
-public sealed class DesignContext
+public sealed class DesignContext : Interpreter.Ir.IrRuntime
 {
     /// <summary>A new, empty context; its parser's notices go to its own <see cref="Diagnostics"/>.</summary>
     public DesignContext()
@@ -68,7 +68,7 @@ public sealed class DesignContext
     /// design is read, and the readers of the files the design declares open (an initializer may read one), shared by
     /// the load's evaluations as GHDL's elaboration does. A run has its own (<see cref="SimulationContext"/>).
     /// </summary>
-    internal SimulationContext Elaboration => LazyInitializer.EnsureInitialized(ref _elaboration);
+    internal override SimulationContext Elaboration => LazyInitializer.EnsureInitialized(ref _elaboration);
     private SimulationContext? _elaboration;
 
     /// <summary>
@@ -94,4 +94,16 @@ public sealed class DesignContext
 
     /// <summary>The load's last analysis of its sources, by their names, sizes and write times (<see cref="DesignLibrary.Scan"/>).</summary>
     internal (string Key, DesignLibrary Library)? LastScan { get; set; }
+
+    /// <inheritdoc />
+    public override long CompileCount => Parser.Profile.CompileCount;
+
+    /// <inheritdoc />
+    internal override Interpreter.Ir.Values.EvalContext StartRun(Interpreter.Ir.IrDesign design, Interpreter.Engine.RunSeed seed,
+        SimulationContext simulation, bool strict) => Interpreter.Vhdl.Lowering.InitialValueSeeder.Start(design, seed, simulation, strict);
+
+    /// <inheritdoc />
+    internal override void DeclareDrivers(object owner, IReadOnlyList<Interpreter.Ir.Statements.IrStatement> body,
+        Interpreter.Ir.Values.EvalContext ctx, Interpreter.Engine.SignalScheduler scheduler) =>
+        Interpreter.Vhdl.Lowering.ProcessDrivers.Declare(owner, body, ctx, scheduler);
 }

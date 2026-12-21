@@ -4,8 +4,10 @@ using Parser.Models;
 using Interpreter.Engine.Models;
 using Interpreter.Ir.Statements;
 using Interpreter.Vhdl.Models;
+using Interpreter.Vhdl.Semantics;
+using Interpreter.Engine;
 
-namespace Interpreter.Engine;
+namespace Interpreter.Vhdl.Lowering;
 
 /// <summary>
 /// The drivers a process has from elaboration (v3.2.7 G150, LRM 14.7.2): one for each signal — or static part of

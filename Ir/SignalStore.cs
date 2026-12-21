@@ -76,6 +76,13 @@ internal sealed class SignalStore
             else scheduler.DriveExternal(signal, Interpreter.Vhdl.Semantics.Operator.BoxObject(packed, null));
         }
         else if (part is not null) part.Target.Assign(ctx, packed, 0);
-        else ctx.Write(Cell(signal), Interpreter.Vhdl.Semantics.Operator.BoxObject(packed, null));
+        else
+        {
+            // The whole signal's cell in the run's store, as its object holds the value (Variable.Transform).
+            var o = Cell(signal);
+            object value = Interpreter.Vhdl.Semantics.Operator.BoxObject(packed, null);
+            if ((o.SlotOwner is DesignCells cells ? ctx.Store?.CellOf(cells, o.SlotIndex) : null) is { } cell) cell.Value = o.Transform(value);
+            else o.Value = value;
+        }
     }
 }

@@ -5,6 +5,7 @@ using Interpreter.Engine;
 using Interpreter.Engine.Models;
 using Interpreter.Vhdl.Analysis;
 using Interpreter.Vhdl.Models;
+using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Vhdl.Readers;
 

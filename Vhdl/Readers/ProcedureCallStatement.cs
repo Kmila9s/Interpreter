@@ -6,6 +6,7 @@ using Interpreter.Vhdl.Analysis;
 using Interpreter.Vhdl.Models;
 using static Parser.Models.Constants.TYPE;
 using Interpreter.Vhdl.Lowering;
+using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Vhdl.Readers;
 

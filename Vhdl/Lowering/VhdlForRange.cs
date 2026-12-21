@@ -5,6 +5,7 @@ using Interpreter.Ir.Expressions;
 using Interpreter.Ir.Statements;
 using Interpreter.Ir.Values;
 using Interpreter.Vhdl.Readers;
+using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Vhdl.Lowering;
 

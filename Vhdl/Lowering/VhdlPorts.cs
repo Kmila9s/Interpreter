@@ -1,6 +1,7 @@
 using Interpreter.Vhdl.Analysis;
 using Interpreter.Vhdl.Models;
 using Interpreter.Ir;
+using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Vhdl.Lowering;
 

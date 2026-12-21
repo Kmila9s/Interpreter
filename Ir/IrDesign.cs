@@ -63,26 +63,25 @@ public sealed class IrDesign
     /// <summary>Where the design's objects resolve when its statements are described (v3.2.4 D).</summary>
     internal IrScope Scope { get; init; } = new();
 
-    private readonly DesignContext? _context;
+    private readonly IrRuntime? _runtime;
 
     /// <summary>
-    /// The load this design comes from (v3.2.7 C1): its registries. A run, synthesis or the flow of this design
-    /// reads them here (v3.2.7 C3c2: passed explicitly); set when the design is lowered. Internal since v3.3.0 B:
-    /// outside the engine and the VHDL front-end a design is read through the IR only.
+    /// The front-end's runtime for the load this design comes from (v3.2.7 C1; neutral since v3.3.1 G3): how a run of it
+    /// starts, which drivers its processes declare, its elaboration state. Set when the design is lowered.
     /// </summary>
     /// <exception cref="InvalidOperationException">The design was built without its load (a lowering that did not set it).</exception>
-    internal DesignContext Context
+    internal IrRuntime Runtime
     {
-        get => _context ?? throw new InvalidOperationException(
-            $"the IR design \"{Name}\" was built without the load it comes from: its lowering must set {nameof(Context)}");
-        init => _context = value;
+        get => _runtime ?? throw new InvalidOperationException(
+            $"the IR design \"{Name}\" was built without the load it comes from: its lowering must set {nameof(Runtime)}");
+        init => _runtime = value;
     }
 
     /// <summary>
     /// How many texts the load this design comes from has compiled so far (declarations, statements, expressions):
     /// a run that compiles nothing keeps it unchanged (the compile-once guard, v3.2.2).
     /// </summary>
-    public long CompileCount => Context.Parser.Profile.CompileCount;
+    public long CompileCount => Runtime.CompileCount;
 
     /// <summary>The ports and the body objects: what a run registers, settles and traces.</summary>
     public IEnumerable<IrSignal> Objects => Ports.Concat(Signals);
