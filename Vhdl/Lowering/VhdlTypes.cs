@@ -20,6 +20,7 @@ internal static class VhdlTypes
         Type = KindOf(v),
         Width = v.Size,
         Range = v.HasDeclaredRange ? new IrRange(v.LeftBound!.Value, v.RightBound!.Value, v.IsDownto) : null,
+        DeclaredType = new IrType(v.EnumTypeName ?? v.TypeMark, TypeMarks.IsResolved(v)),
         Signed = TypeMarks.SignednessOf(v.TypeMark) == Signedness.Signed,
         Layout = v.Layout,
         EnumLiterals = v.EnumLiterals,

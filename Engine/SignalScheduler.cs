@@ -72,8 +72,8 @@ public class SignalScheduler
         /// <summary>The cell that holds the signal's value in the attached run (<see cref="Attach"/>); null for an object outside a run's store.</summary>
         public StoreCell? Cell;
         public readonly List<Driver> Drivers = [];
-        /// <summary>True for a resolved type (std_logic…): looked up once, at the first driver.</summary>
-        public bool? Resolved;
+        /// <summary>True for a resolved type (std_logic…): its IR object's declared type (v3.3.1 B).</summary>
+        public required bool Resolved;
         /// <summary>The signal's value before any driver existed: a new driver's initial driving value.</summary>
         public IrValue Initial;
         /// <summary>The signal's type: how a driving value packs.</summary>
@@ -239,6 +239,10 @@ public class SignalScheduler
             {
                 Signal = target,
                 Cell = target.SlotOwner is DesignCells cells ? _store?.CellOf(cells, target.SlotIndex) : null,
+                // The IR object's declared type; an object outside the run's store (a generate copy's signal, until v3.3.1 D
+                // gives it a cell) still asks its parsed type.
+                Resolved = target.SlotOwner is DesignCells owner && owner.SignalOf(target) is { } ir
+                    ? ir.DeclaredType.Resolved : TypeMarks.IsResolved(target),
                 Kind = Interpreter.Vhdl.Lowering.VhdlTypes.KindOf(target),
             };
             signal.Initial = signal.Current;
@@ -312,7 +316,7 @@ public class SignalScheduler
             if (ReferenceEquals(d.Owner, owner)) { driver = d; break; }
         // Drivers are per scalar subelement (LRM 14.7.2): processes may drive disjoint elements of an
         // unresolved signal (`y(i)` in each copy of a for-generate, G130); two drivers of one element are the error.
-        bool resolved = signal.Resolved ??= TypeMarks.IsResolved(signal.Signal);
+        bool resolved = signal.Resolved;
         if (driver is null)
         {
             bool partial = span is not null && !wholeDriver;
