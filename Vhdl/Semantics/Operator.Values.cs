@@ -253,7 +253,7 @@ public partial class Operator
         if (_op is "sll" or "srl" or "sla" or "sra" or "rol" or "ror")
         {
             TryInteger(r, out var n);
-            return LogicVector.Shift(StripLiteralQuotes(Text(l)), OperatorName, (long)n, SignednessOf(lf));
+            return NumericStd.Shift(StripLiteralQuotes(Text(l)), OperatorName, (long)n, SignednessOf(lf));
         }
         string clean1 = StripLiteralQuotes(Text(l)), clean2 = StripLiteralQuotes(Text(r));
         int size1 = lf.Size > 0 ? lf.Size : clean1.Length, size2 = rf.Size > 0 ? rf.Size : clean2.Length;
@@ -301,7 +301,7 @@ public partial class Operator
         {
             if (lf.IsStub || rf.IsStub) return 0;
             string lb = StripLiteralQuotes(Text(l)), rb = StripLiteralQuotes(Text(r));
-            int width = LogicVector.ResultWidth(op, leftVec ? Math.Max(1, lb.Length) : null, rightVec ? Math.Max(1, rb.Length) : null);
+            int width = Interpreter.Ir.Expressions.IrOps.ArithmeticWidth(Interpreter.Vhdl.Lowering.VhdlOperators.Of(op), leftVec ? Math.Max(1, lb.Length) : null, rightVec ? Math.Max(1, rb.Length) : null);
             if (HasMeta(l, lf) || HasMeta(r, rf))
             {
                 if (!IsNumericStd(lf) && !IsNumericStd(rf))
@@ -309,7 +309,7 @@ public partial class Operator
                 return new string('X', width);
             }
             if (!TryNumber(l, lf, out var a) || !TryNumber(r, rf, out var b)) return new string('X', width);
-            return LogicVector.FromInteger(LogicVector.Apply(op, a, b), width);
+            return LogicVector.FromInteger(NumericStd.Apply(op, a, b), width);
         }
         if (lf.IsStub || rf.IsStub) return 0;
         if (lf.Type is not (DATATYPES.INTEGER or DATATYPES.NATURAL) || rf.Type is not (DATATYPES.INTEGER or DATATYPES.NATURAL))
@@ -325,8 +325,8 @@ public partial class Operator
         }
         TryInteger(l, out var x);
         TryInteger(r, out var y);
-        var result = LogicVector.Apply(op, x, y);
-        return time ? (object)(long)result : LogicVector.ToInt32(result);
+        var result = NumericStd.Apply(op, x, y);
+        return time ? (object)(long)result : NumericStd.ToInt32(result);
     }
 
     // ── The unary operator ─────────────────────────────────
@@ -351,9 +351,9 @@ public partial class Operator
         {
             if (vf.Type == DATATYPES.STD_LOGIC_VECTOR)
                 return StdLogic.IsX(s) ? new string('X', s.Length)
-                    : LogicVector.TryToInteger(s, SignednessOf(vf), out var n) ? LogicVector.FromInteger(BigInteger.Abs(n), s.Length) : s;
+                    : LogicVector.TryToInteger(s, SignednessOf(vf) == Signedness.Signed, out var n) ? LogicVector.FromInteger(BigInteger.Abs(n), s.Length) : s;
             if (vf.Kind == IrTypeKind.Real || !IsIntegral(v)) return Math.Abs(Double(v));   // abs of a real (C20)
-            return TryInteger(v, out var m) ? LogicVector.ToInt32(BigInteger.Abs(m))
+            return TryInteger(v, out var m) ? NumericStd.ToInt32(BigInteger.Abs(m))
                 : throw new SimulationRuntimeException($"abs is not defined for {Shown(vf, v)}");
         }
         if (s.Length == 0) return '1';
@@ -395,7 +395,7 @@ public partial class Operator
     /// <summary>The number a packed operand stands for: a vector by its signedness, an integer by its value.</summary>
     internal static bool TryNumber(IrValue v, OperandForm f, out BigInteger value) =>
         f.Type == DATATYPES.STD_LOGIC_VECTOR
-            ? LogicVector.TryToInteger(StripLiteralQuotes(Text(v)), SignednessOf(f), out value)
+            ? LogicVector.TryToInteger(StripLiteralQuotes(Text(v)), SignednessOf(f) == Signedness.Signed, out value)
             : TryInteger(v, out value);
 
     private static bool IsIntegral(IrValue v) => v.Kind is IrValueKind.Integer or IrValueKind.Time

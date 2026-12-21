@@ -169,7 +169,7 @@ public static class FieldCodec
 
     /// <summary>The integer of a field's bits (0 for a metavalue).</summary>
     private static long IntegerFrom(string bits, bool signed) =>
-        bits.All(c => c is '0' or '1') && LogicVector.TryToInteger(bits, signed ? Signedness.Signed : Signedness.Unsigned, out var v)
+        bits.All(c => c is '0' or '1') && LogicVector.TryToInteger(bits, signed, out var v)
             ? (long)v : 0;
 
     /// <summary>Position of the literal <paramref name="value"/> in <paramref name="literals"/> (a raw number passes through), or 0.</summary>

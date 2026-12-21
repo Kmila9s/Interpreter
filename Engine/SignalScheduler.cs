@@ -226,10 +226,13 @@ public class SignalScheduler
     private SignalStore? _store;
 
     /// <summary>Makes this scheduler write the resolved values of the design's signals to <paramref name="store"/>'s cells (a run's).</summary>
-    internal void Attach(SignalStore store)
+    internal void Attach(SignalStore store, IrLogicSystem logic)
     {
-        lock (_lock) _store = store;
+        lock (_lock) { _store = store; _logic = logic; }
     }
+
+    // The run's logic system (IrDesign.Logic): how the drivers of a resolved signal resolve (v3.3.1 C).
+    private IrLogicSystem? _logic;
 
     private SignalDrivers SignalOf(Variable target)
     {
@@ -452,12 +455,15 @@ public class SignalScheduler
         return (changed, oldValues);
     }
 
+    private IrLogicSystem Logic(SignalDrivers signal) => _logic ?? throw new InvalidOperationException(
+        $"internal: the drivers of {signal.Signal.Name} were resolved before the run attached its logic system (DeltaCycleEngine.Initialize attaches it)");
+
     /// <summary>
     /// The effective value of <paramref name="signal"/>: its only driver's value
     /// when that driver covers it whole, else per position the resolution of the
     /// drivers covering it (positions no driver covers keep their value).
     /// </summary>
-    private static IrValue Resolved(SignalDrivers signal)
+    private IrValue Resolved(SignalDrivers signal)
     {
         var drivers = signal.Drivers;
         if (drivers.Count == 1 && drivers[0].Covers is null) return drivers[0].Value;
@@ -471,7 +477,7 @@ public class SignalScheduler
             for (int i = 0; i < n; i++)
             {
                 if (d.Covers is { } c && (i >= c.Length || !c[i])) continue;
-                result[i] = driven[i] ? StdLogic.Resolve(result[i], value[i]) : value[i];
+                result[i] = driven[i] ? Logic(signal).Resolve(result[i], value[i]) : value[i];
                 driven[i] = true;
             }
         }

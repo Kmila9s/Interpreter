@@ -28,7 +28,7 @@ internal static class VhdlExpressionTree
             {
                 // A postfix form the compiler left malformed (an operator without its operands): the
                 // evaluator would fail too if it ran. Described as opaque, with the reason, not thrown.
-                if (!IrOps.IsKnown(op.OperatorName))
+                if (!VhdlOperators.IsKnown(op.OperatorName))
                     return new IrOpaque(expr.Text, $"Kmila's expression compiler left '{op.OperatorName}' as an operator (line {expr.SourceLine})");
                 if (stack.Count < (op.IsUnary ? 1 : 2))
                     return new IrOpaque(expr.Text, $"Kmila's expression compiler left operator '{op.OperatorName}' without its operands (line {expr.SourceLine})");
@@ -65,7 +65,7 @@ internal static class VhdlExpressionTree
             if (op.IsUnary)
             {
                 var operand = Pop(stack, expr, symbol);
-                var unaryOp = IrOps.Of(symbol);
+                var unaryOp = VhdlOperators.Of(symbol);
                 return unaryOp switch
                 {
                     IrOp.Condition => new IrUnary(unaryOp, symbol, operand, IrTypeKind.Boolean, 1),
@@ -75,7 +75,7 @@ internal static class VhdlExpressionTree
             }
             var right = Pop(stack, expr, symbol);
             var left = Pop(stack, expr, symbol);
-            var binary = IrOps.Of(symbol);
+            var binary = VhdlOperators.Of(symbol);
             if (left is SignNode)
                 return binary switch
                 {

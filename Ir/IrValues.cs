@@ -29,7 +29,7 @@ public static class IrValues
         long l => type == IrTypeKind.Time ? IrValue.Time(l) : type == IrTypeKind.Real ? IrValue.Real(l) : IrValue.Integer(l),
         BigInteger n => IrValue.Integer(n),
         double d => IrValue.Real(d),
-        char c when type is IrTypeKind.Logic or IrTypeKind.Bit && StdLogic.Values.IndexOf(c) >= 0 => IrValue.Logic(c),
+        char c when type is IrTypeKind.Logic or IrTypeKind.Bit && IrLogic.IndexOf(c) >= 0 => IrValue.Logic(c),
         string s => OfText(s, type, enumLiterals),
         _ => IrValue.Text(Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty),
     };
@@ -38,7 +38,7 @@ public static class IrValues
     {
         switch (type)
         {
-            case IrTypeKind.Logic or IrTypeKind.Bit when s.Length == 1 && StdLogic.Values.IndexOf(s[0]) >= 0:
+            case IrTypeKind.Logic or IrTypeKind.Bit when s.Length == 1 && IrLogic.IndexOf(s[0]) >= 0:
                 return IrValue.Logic(s[0]);
             // A vector, a record or an array of bits packed as text; a "logic" object the front-end
             // could not classify may hold a whole vector too (kept as one).

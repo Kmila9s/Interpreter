@@ -33,6 +33,8 @@ public sealed class IrDesign
     /// front-end that reads values for it (stimuli, initial values; v3.2.5 D3).
     /// </summary>
     public required string Language { get; init; }
+    /// <summary>The language's logic system: how drivers resolve and what an edge is (v3.3.1 C; VHDL's is IEEE 1164).</summary>
+    public required IrLogicSystem Logic { get; init; }
 
     /// <summary>The body's name (the VHDL architecture); null for a design described by its interface only.</summary>
     public string? BodyName { get; init; }

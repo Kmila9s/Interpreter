@@ -453,8 +453,8 @@ public class DeltaCycleEngine : IDisposable
         Simulation = simulation ?? new SimulationContext();
         _context = InitialValueSeeder.Start(design, seed ?? RunSeed.Declared, Simulation, Strict);
         _store = _context.Store!;
-        Simulation.Signals.Attach(_store);
-        _signalScheduler.Attach(_store);
+        Simulation.Signals.Attach(_store, design.Logic);
+        _signalScheduler.Attach(_store, design.Logic);
 
         // F-G-08 (2026-07-15): opt-out of history recording via env var to
         // dodge lock-per-signal-change overhead on large designs. Behavioural

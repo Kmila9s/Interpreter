@@ -702,9 +702,9 @@ public class SignalHistory
         if (valueStr == null)
             return width == 1 ? "x" : $"b{new string('x', width)} ";
 
-        // The nine std_logic values are written as they are (upper case, like GHDL);
+        // The nine logic states are written as they are (upper case, like GHDL);
         // anything else is unknown.
-        static char Bit(char c) => StdLogic.IsValue(c) ? StdLogic.Norm(c) : 'X';
+        static char Bit(char c) => IrLogic.IsState(c) ? IrLogic.Norm(c) : 'X';
         if (width == 1)
             return valueStr.Length == 1 ? Bit(valueStr[0]).ToString()
                 // A boolean is dumped as one bit, like GHDL (false → 0, true → 1).

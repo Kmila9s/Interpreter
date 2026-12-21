@@ -1,6 +1,3 @@
-using Interpreter.Vhdl.Semantics;
-
-
 namespace Interpreter.Ir.Expressions;
 
 /// <summary>The operators of an expression, language-neutral (v3.2.4 D).</summary>
@@ -72,37 +69,19 @@ public enum IrOp
     Ror,
     /// <summary><c>&amp;</c> (concatenation).</summary>
     Concat,
+    /// <summary>Matching <c>?&lt;</c> (VHDL-2008; described, not evaluated, v3.3.1 C).</summary>
+    MatchLt,
+    /// <summary>Matching <c>?&lt;=</c> (VHDL-2008; described, not evaluated).</summary>
+    MatchLe,
+    /// <summary>Matching <c>?&gt;</c> (VHDL-2008; described, not evaluated).</summary>
+    MatchGt,
+    /// <summary>Matching <c>?&gt;=</c> (VHDL-2008; described, not evaluated).</summary>
+    MatchGe,
 }
 
-/// <summary>The one table between the engine's operators and <see cref="IrOp"/>, and the result widths.</summary>
+/// <summary>What the IR knows of its operators: which compare, and the result widths (their spelling is the front-end's: <c>Interpreter.Vhdl.Lowering.VhdlOperators</c>, v3.3.1 C).</summary>
 public static class IrOps
 {
-    private static readonly Dictionary<string, IrOp> BySymbol = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["and"] = IrOp.And, ["or"] = IrOp.Or, ["nand"] = IrOp.Nand, ["nor"] = IrOp.Nor,
-        ["xor"] = IrOp.Xor, ["xnor"] = IrOp.Xnor, ["not"] = IrOp.Not, ["abs"] = IrOp.Abs, ["??"] = IrOp.Condition,
-        ["+"] = IrOp.Add, ["-"] = IrOp.Sub, ["*"] = IrOp.Mul, ["/"] = IrOp.Div,
-        ["mod"] = IrOp.Mod, ["rem"] = IrOp.Rem, ["**"] = IrOp.Pow,
-        ["="] = IrOp.Eq, ["/="] = IrOp.Ne, ["!="] = IrOp.Ne, ["<"] = IrOp.Lt, ["<="] = IrOp.Le, [">"] = IrOp.Gt, [">="] = IrOp.Ge,
-        ["?="] = IrOp.MatchEq, ["?/="] = IrOp.MatchNe,
-        ["sll"] = IrOp.Sll, ["srl"] = IrOp.Srl, ["sla"] = IrOp.Sla, ["sra"] = IrOp.Sra, ["rol"] = IrOp.Rol, ["ror"] = IrOp.Ror,
-        ["&"] = IrOp.Concat,
-    };
-
-    /// <summary>The IR operator of the engine operator <paramref name="op"/>.</summary>
-    /// <exception cref="InvalidOperationException">The operator has no IR form (an engine invariant).</exception>
-    public static IrOp Of(Operator op) => Of(op.OperatorName);
-
-    /// <summary>The IR operator written <paramref name="symbol"/>.</summary>
-    /// <exception cref="InvalidOperationException">The operator has no IR form (an engine invariant).</exception>
-    public static IrOp Of(string symbol) =>
-        BySymbol.TryGetValue(symbol.Trim(), out var op) ? op
-        : throw new InvalidOperationException(
-            $"internal: the operator '{symbol}' has no IR form (IrOps covers every operator of Constants.OPERATORS and LOGIC_OPERATORS)");
-
-    /// <summary>True when <paramref name="symbol"/> is an operator the IR describes.</summary>
-    public static bool IsKnown(string symbol) => BySymbol.ContainsKey(symbol.Trim());
-
     /// <summary>True for the relational operators: their result is one boolean.</summary>
     public static bool IsComparison(IrOp op) => op is IrOp.Eq or IrOp.Ne or IrOp.Lt or IrOp.Le or IrOp.Gt or IrOp.Ge;
 
@@ -110,7 +89,7 @@ public static class IrOps
     /// The width of <paramref name="op"/>'s result over operands <paramref name="left"/> and
     /// <paramref name="right"/> bits wide (0 = unknown): a comparison or a matching comparison is 1,
     /// a concatenation the sum, the arithmetic of vectors the simulator's rule
-    /// (<see cref="Interpreter.Engine.Models.LogicVector.ResultWidth"/>: <c>*</c> the sum, <c>/</c> the left,
+    /// (<see cref="ArithmeticWidth"/>: <c>*</c> the sum, <c>/</c> the left,
     /// <c>mod</c>/<c>rem</c> the right), anything else the wider operand.
     /// </summary>
     /// <param name="op">The operator.</param>
@@ -121,11 +100,30 @@ public static class IrOps
     public static int ResultWidth(IrOp op, int left, int right, bool leftInteger = false, bool rightInteger = false) => op switch
     {
         _ when IsComparison(op) => 1,
-        IrOp.MatchEq or IrOp.MatchNe => 1,
+        IrOp.MatchEq or IrOp.MatchNe or IrOp.MatchLt or IrOp.MatchLe or IrOp.MatchGt or IrOp.MatchGe => 1,
         IrOp.Concat => left > 0 && right > 0 ? left + right : 0,
         IrOp.Mul or IrOp.Div or IrOp.Mod or IrOp.Rem when left > 0 && right > 0 && !(leftInteger && rightInteger)
-            => Interpreter.Engine.Models.LogicVector.ResultWidth(op switch { IrOp.Mul => "*", IrOp.Div => "/", IrOp.Mod => "mod", _ => "rem" },
-                leftInteger ? null : left, rightInteger ? null : right),
+            => ArithmeticWidth(op, leftInteger ? null : left, rightInteger ? null : right),
         _ => Math.Max(left, right),
     };
+
+    /// <summary>
+    /// Width of the result of vector arithmetic: <c>+ -</c> the longer operand, <c>*</c> the sum (an integer operand
+    /// counts as the vector's length), <c>/</c> the left length, <c>mod rem</c> the right length (the simulator's rule;
+    /// numeric_std's, until v3.3.3 moves it behind the front-end).
+    /// </summary>
+    /// <param name="op">The operator.</param>
+    /// <param name="left">Left length, or null for an integer operand.</param>
+    /// <param name="right">Right length, or null for an integer operand.</param>
+    public static int ArithmeticWidth(IrOp op, int? left, int? right)
+    {
+        int l = left ?? right ?? 1, r = right ?? left ?? 1;
+        return op switch
+        {
+            IrOp.Mul => l + r,
+            IrOp.Div => l,
+            IrOp.Mod or IrOp.Rem => r,
+            _ => Math.Max(l, r),
+        };
+    }
 }

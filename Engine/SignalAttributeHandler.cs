@@ -44,14 +44,18 @@ public class SignalAttributeHandler
     /// <summary>Enters the instant <paramref name="fs"/> (its delta 0): <c>now</c> and the moment `'stable(T)` measures from (G117).</summary>
     public void EnterTime(ulong fs) => _now = new SimTime(fs, 0);
 
+    // The run's logic system (IrDesign.Logic): what an edge is (v3.3.1 C).
+    private IrLogicSystem? _logic;
+
     /// <summary>
     /// Starts tracking the objects of <paramref name="store"/> (a fresh run: Bug #18 — no state
     /// of a previous run survives): each starts with its current value and no event.
     /// </summary>
-    internal void Attach(SignalStore store)
+    internal void Attach(SignalStore store, IrLogicSystem logic)
     {
         Reset();
         _store = store;
+        _logic = logic;
         foreach (var signal in store.Objects) _previousValues[signal] = store.Read(signal);
     }
 
@@ -149,17 +153,24 @@ public class SignalAttributeHandler
     /// <summary><c>falling_edge</c>: an event with <c>To_X01(last_value) = '1'</c> and <c>To_X01(value) = '0'</c>.</summary>
     internal bool IsFallingEdge(Ir.Values.EvalContext ctx, Variable signal) => IsEdge(ctx, signal, '1', '0');
 
-    private bool IsEdge(Ir.Values.EvalContext ctx, Variable signal, char from, char to) =>
-        GetEvent(ctx, signal) && Level(ctx.ReadPacked(signal)) == to && Level(LastValue(ctx, signal)) == from;
+    private bool IsEdge(Ir.Values.EvalContext ctx, Variable signal, char from, char to)
+    {
+        if (!GetEvent(ctx, signal)) return false;
+        var logic = _logic ?? throw new InvalidOperationException(
+            $"internal: the edge of {signal.Name} was asked before the run attached its logic system (DeltaCycleEngine.Initialize attaches it)");
+        char before = State(LastValue(ctx, signal)), now = State(ctx.ReadPacked(signal));
+        return from == '0' ? logic.IsRising(before, now) : logic.IsFalling(before, now);
+    }
 
-    // The current value, packed: a std_logic reads its level without text (v3.2.5 D2).
-    private static char Level(IrValue value) =>
-        value.Kind == IrValueKind.Logic ? StdLogic.ToX01(value.LogicChar) : Level((object)value.ToString());
+    // The current value, packed: a one-element logic value reads its state without text (v3.2.5 D2).
+    private static char State(IrValue value) =>
+        value.Kind == IrValueKind.Logic ? value.LogicChar : State((object)value.ToString());
 
-    private static char Level(object? value)
+    // A value held as text ('1', "1"): its one character, or X (no level) for anything longer.
+    private static char State(object? value)
     {
         string v = value?.ToString()?.Replace("'", "").Replace("\"", "") ?? "";
-        return v.Length == 1 ? StdLogic.ToX01(v[0]) : 'X';
+        return v.Length == 1 ? v[0] : 'X';
     }
 
     /// <summary>Clears per-simulation state. Called from <see cref="Attach"/>.</summary>

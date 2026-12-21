@@ -59,6 +59,7 @@ public static class VhdlDesignAdapter
         {
             Context = load,
             Language = LanguageId,
+            Logic = Interpreter.Vhdl.Semantics.Std1164.Instance,
             Name = name,
             Ports = portList,
             Generics = [.. generics.Where(g => g is not null).Select(g => Lower(g, IrObjectKind.Generic))],
@@ -88,6 +89,7 @@ public static class VhdlDesignAdapter
             {
                 Context = entity.Design,
                 Language = LanguageId,
+                Logic = Interpreter.Vhdl.Semantics.Std1164.Instance,
                 Name = entity.Name,
                 Ports = ports,
                 Generics = generics,
@@ -134,6 +136,7 @@ public static class VhdlDesignAdapter
         {
             Context = entity.Design,
             Language = LanguageId,
+            Logic = Interpreter.Vhdl.Semantics.Std1164.Instance,
             Name = entity.Name,
             Ports = ports,
             Generics = generics,

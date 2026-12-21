@@ -10,28 +10,19 @@ namespace Interpreter.Vhdl.Models;
 public static class StdLogic
 {
     /// <summary>The nine values in declaration order (<c>std_ulogic'left</c> = <c>'U'</c>).</summary>
-    public const string Values = "UX01ZWLH-";
+    public const string Values = Interpreter.Ir.IrLogic.States;
 
     /// <summary>Upper-case form of <paramref name="c"/> (<c>u</c> → <c>U</c>).</summary>
-    public static char Norm(char c) => c is >= 'a' and <= 'z' ? (char)(c - 32) : c;
+    public static char Norm(char c) => Interpreter.Ir.IrLogic.Norm(c);
 
     /// <summary>True when <paramref name="c"/> is one of the nine values (any case).</summary>
-    public static bool IsValue(char c) => Values.IndexOf(Norm(c)) >= 0;
+    public static bool IsValue(char c) => Interpreter.Ir.IrLogic.IsState(c);
 
     /// <summary>True when every character of <paramref name="s"/> is a std_logic value.</summary>
-    public static bool IsVector(string s)
-    {
-        foreach (char c in s) if (!IsValue(c)) return false;
-        return s.Length > 0;
-    }
+    public static bool IsVector(string s) => Interpreter.Ir.IrLogic.IsVector(s);
 
     /// <summary><c>To_X01</c>: <c>0/L</c> → <c>0</c>, <c>1/H</c> → <c>1</c>, anything else → <c>X</c>.</summary>
-    public static char ToX01(char c) => Norm(c) switch
-    {
-        '0' or 'L' => '0',
-        '1' or 'H' => '1',
-        _ => 'X',
-    };
+    public static char ToX01(char c) => Interpreter.Ir.IrLogic.Level(c);
 
     /// <summary>True for <c>0 1 L H</c> (a logic level, possibly weak).</summary>
     public static bool IsLevel(char c) => ToX01(c) != 'X';
