@@ -744,13 +744,12 @@ public class DeltaCycleEngine : IDisposable
         var lines = new Dictionary<IrSignal, int>(changedWithLines.Count);
         // Phase B: the new values, for the per-frame event a live replay subscribes to.
         var values = OnFrameEmitted != null ? new Dictionary<IrSignal, IrValue>(changedWithLines.Count) : null;
-        foreach (var (cell, line) in changedWithLines)
+        foreach (var (signal, line) in changedWithLines)
         {
-            if (_store.SignalOf(cell) is not { } signal) continue;
             var value = _store.Read(signal);
             _signalHistory.RecordChange(signal, timeMoment, value, line);
             lines[signal] = line;
-            oldValues[signal] = oldValuesThisDelta.GetValueOrDefault(cell);
+            oldValues[signal] = oldValuesThisDelta.GetValueOrDefault(signal);
             if (values != null) values[signal] = value;
         }
         Simulation.Signals.OnDeltaCommit(oldValues, timeMoment);

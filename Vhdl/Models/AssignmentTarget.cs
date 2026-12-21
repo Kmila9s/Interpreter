@@ -89,7 +89,7 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
             part.Schedule(ctx, scheduler, elements, sourceLine, mechanism, rejectFs);
             return;
         }
-        var signal = ctx.ObjectOf(Base);
+        var signal = ctx.RunSignalOf(Base);
         (int Start, int Width)? span = null;
         var encoded = new AssignedElement[elements.Count];
         try
@@ -110,7 +110,7 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
     public void DriveExternal(EvalContext ctx, SignalScheduler scheduler, Ir.IrValue driven)
     {
         object value = Operator.BoxObject(driven, null);
-        if (TryEncode(ctx, ref value, out var span)) scheduler.DriveExternal(ctx.ObjectOf(Base), value, span);
+        if (TryEncode(ctx, ref value, out var span)) scheduler.DriveExternal(ctx.RunSignalOf(Base), value, span);
     }
 
     /// <summary>

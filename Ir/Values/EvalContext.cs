@@ -73,6 +73,19 @@ public sealed class EvalContext
     public Parser.Models.Variable ObjectOf(Parser.Models.Variable v) => Locate(v).Object;
 
     /// <summary>
+    /// The design signal <paramref name="v"/> stands for in this run (its <see cref="ObjectOf"/>, as the run's scheduler
+    /// keys it, v3.3.1 D).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The object is not a signal of the running design (an assignment to a signal outside a run).</exception>
+    internal IrSignal RunSignalOf(Parser.Models.Variable v)
+    {
+        var o = ObjectOf(v);
+        return Store?.SignalOf(o) ?? throw new InvalidOperationException(
+            $"internal: \"{o.Name}\" is driven as a signal but is not an object of the running design" +
+            (Store is null ? " (no run: a signal is scheduled only while a design runs)" : ""));
+    }
+
+    /// <summary>
     /// The object whose shape (range, direction, width) <paramref name="v"/> has in this run now: for a slot whose range
     /// each call gives (<see cref="Interpreter.Vhdl.Models.SubprogramBody.ShapedPerCall"/>), its cell in the innermost call of its body
     /// (followed while that is such a slot too); for any other object, the object itself — its declared shape

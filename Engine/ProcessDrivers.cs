@@ -68,7 +68,7 @@ internal static class ProcessDrivers
                 if (formals.TryGetValue(target.Base, out var actual)) Drive(actual, formals, line);
                 return;
             }
-            var signal = ctx.ObjectOf(target.Base);
+            var signal = ctx.RunSignalOf(target.Base);
             (int Start, int Width)? span = target.IsPartial && target.Path.IsStatic && target.Path.Resolve(ctx) is { } at ? (at.Start, at.Width) : null;
             scheduler.DeclareDriver(signal, owner, span, wholeDriver: target.IsPartial && span is null, line);
         }

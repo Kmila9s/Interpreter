@@ -77,14 +77,8 @@ public static class VectorIndexing
     /// (right-aligned: shorter values are zero-extended, longer ones keep their
     /// rightmost characters).
     /// </summary>
-    public static string Write(Variable target, string current, (int Start, int Width) span, string bits)
-    {
-        int length = Math.Max(current.Length, target.Size);
-        // Zero-extended like the engine's seeded values (LRM 'U' initial values: v3.1.5).
-        if (current.Length < length) current = current.PadLeft(length, '0');
-        bits = Fit(bits, span.Width);
-        return string.Concat(current.AsSpan(0, span.Start), bits, current.AsSpan(span.Start + span.Width));
-    }
+    public static string Write(Variable target, string current, (int Start, int Width) span, string bits) =>
+        Interpreter.Ir.IrBits.Splice(current, target.Size, span, bits);
 
     /// <summary>What a run does with a vector of another width (rule 26), as a diagnostic says it: <see cref="Fit"/>.</summary>
     public const string FitRule = "aligns the value to the right (truncated on the left or extended with '0')";
@@ -93,6 +87,5 @@ public static class VectorIndexing
     public const string RightmostBitRule = "keeps the value's rightmost (least significant) bit";
 
     /// <summary>Right-aligns <paramref name="bits"/> to <paramref name="width"/> (truncates on the left, zero-extends).</summary>
-    public static string Fit(string bits, int width) =>
-        bits.Length >= width ? bits[^width..] : bits.PadLeft(width, '0');
+    public static string Fit(string bits, int width) => Interpreter.Ir.IrBits.Fit(bits, width);
 }

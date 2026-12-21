@@ -39,6 +39,10 @@ internal sealed class SignalStore
     public StoreCell? CellOf(DesignCells owner, int index) =>
         ReferenceEquals(owner, _cells) && (uint)index < (uint)_values.Length ? _values[index] : null;
 
+    /// <summary>The cell of <paramref name="signal"/> in this run, or null when it is not one of the design's objects (v3.3.1 D).</summary>
+    public StoreCell? CellOf(IrSignal signal) =>
+        (uint)signal.Index < (uint)_values.Length && ReferenceEquals(_cells.SignalAt(signal.Index), signal) ? _values[signal.Index] : null;
+
     /// <inheritdoc cref="DesignCells.Objects"/>
     public IReadOnlyList<IrSignal> Objects => _cells.Objects;
 
@@ -69,7 +73,7 @@ internal sealed class SignalStore
         if (scheduler is not null && signal.PortMode == IrPortMode.InOut)
         {
             if (part is not null) part.Target.DriveExternal(ctx, scheduler, packed);
-            else scheduler.DriveExternal(Cell(signal), Interpreter.Vhdl.Semantics.Operator.BoxObject(packed, null));
+            else scheduler.DriveExternal(signal, Interpreter.Vhdl.Semantics.Operator.BoxObject(packed, null));
         }
         else if (part is not null) part.Target.Assign(ctx, packed, 0);
         else ctx.Write(Cell(signal), Interpreter.Vhdl.Semantics.Operator.BoxObject(packed, null));

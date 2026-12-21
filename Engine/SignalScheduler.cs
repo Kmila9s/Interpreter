@@ -1,8 +1,5 @@
 using Interpreter.Ir;
-using Parser.Models;
 using Interpreter.Engine.Models;
-using Interpreter.Vhdl.Models;
-using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Engine;
 
@@ -68,9 +65,9 @@ public class SignalScheduler
     /// <summary>The drivers of one signal.</summary>
     private sealed class SignalDrivers
     {
-        public required Variable Signal;
-        /// <summary>The cell that holds the signal's value in the attached run (<see cref="Attach"/>); null for an object outside a run's store.</summary>
-        public StoreCell? Cell;
+        public required IrSignal Signal;
+        /// <summary>The cell that holds the signal's value in the attached run (<see cref="Attach"/>).</summary>
+        public required StoreCell Cell;
         public readonly List<Driver> Drivers = [];
         /// <summary>True for a resolved type (std_logic…): its IR object's declared type (v3.3.1 B).</summary>
         public required bool Resolved;
@@ -83,7 +80,7 @@ public class SignalScheduler
         public IrValue Pack(object? value) => IrValues.Of(value, Kind, Signal.EnumLiterals);
 
         /// <summary>The value the signal holds now: its run cell's, or its own.</summary>
-        public IrValue Current => Cell?.Packed ?? Pack(Signal.Value);
+        public IrValue Current => Cell.Packed;
 
         /// <summary>An assigned <paramref name="value"/> (the whole signal's, or a part's characters) packed as a driving value.</summary>
         public IrValue PackAssigned(object? value) => Pack(value);
@@ -96,7 +93,7 @@ public class SignalScheduler
     public static readonly object ExternalOwner = new();
 
     // By the object that holds the value (one per signal of the run), never by name.
-    private readonly Dictionary<Variable, SignalDrivers> _signals = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<IrSignal, SignalDrivers> _signals = new(ReferenceEqualityComparer.Instance);
     private readonly List<SignalDrivers> _active = [];
     private readonly HashSet<SignalDrivers> _activeSet = new(ReferenceEqualityComparer.Instance);
     private readonly TimeQueue<SignalDrivers> _future = new();
@@ -136,8 +133,8 @@ public class SignalScheduler
     /// </summary>
     internal int? CallSiteLine { get; set; }
 
-    private readonly Dictionary<Variable, int> _changedScratch = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<Variable, IrValue> _oldValuesScratch = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<IrSignal, int> _changedScratch = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<IrSignal, IrValue> _oldValuesScratch = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
     /// Schedules <paramref name="newValue"/> for the next delta (a zero-delay,
@@ -147,7 +144,7 @@ public class SignalScheduler
     /// <param name="newValue">The value (for a part, its characters).</param>
     /// <param name="sourceLine">1-based source line of the statement (0 = unknown).</param>
     /// <param name="span">The part written (start and width in the value string), or null for the whole signal.</param>
-    public void Schedule(Variable target, object newValue, int sourceLine = 0, (int Start, int Width)? span = null) =>
+    public void Schedule(IrSignal target, object newValue, int sourceLine = 0, (int Start, int Width)? span = null) =>
         ScheduleWaveform(target, [new AssignedElement(newValue, 0)], sourceLine, span, wholeDriver: false, DelayMechanism.Inertial, -1);
 
     /// <summary>
@@ -160,7 +157,7 @@ public class SignalScheduler
     /// deleted too unless they lead, with the new value, up to it.
     /// </summary>
     /// <param name="elements">The values as written (the whole signal's, or a part's characters), packed here as driving values of its type, and their delays.</param>
-    public void ScheduleWaveform(Variable target, IReadOnlyList<AssignedElement> elements, int sourceLine,
+    public void ScheduleWaveform(IrSignal target, IReadOnlyList<AssignedElement> elements, int sourceLine,
         (int Start, int Width)? span, bool wholeDriver, DelayMechanism mechanism, long rejectFs)
     {
         if (elements.Count == 0) return;
@@ -200,7 +197,7 @@ public class SignalScheduler
     /// signal) before it assigns (v3.2.7 G150, LRM 14.7.2): it drives the signal's initial value until then.
     /// </summary>
     /// <exception cref="SimulationRuntimeException">An unresolved signal gets a second driver (several sources, at <paramref name="line"/>).</exception>
-    internal void DeclareDriver(Variable target, object owner, (int Start, int Width)? span, bool wholeDriver, int line)
+    internal void DeclareDriver(IrSignal target, object owner, (int Start, int Width)? span, bool wholeDriver, int line)
     {
         lock (_lock) DriverOf(SignalOf(target), owner, span, wholeDriver, line);
     }
@@ -211,7 +208,7 @@ public class SignalScheduler
     /// resolves the signal now against the design's drivers: an external
     /// change, like a stimulus on an input, seen as an event of this time.
     /// </summary>
-    public void DriveExternal(Variable target, object value, (int Start, int Width)? span = null)
+    public void DriveExternal(IrSignal target, object value, (int Start, int Width)? span = null)
     {
         lock (_lock)
         {
@@ -222,7 +219,7 @@ public class SignalScheduler
         }
     }
 
-    // The run whose cells the signals' resolved values go to (v3.2.7 C3b); null: the objects' own values (a test's scheduler).
+    // The run whose cells the signals' resolved values go to (v3.2.7 C3b): every signal a run schedules has one (v3.3.1 D).
     private SignalStore? _store;
 
     /// <summary>Makes this scheduler write the resolved values of the design's signals to <paramref name="store"/>'s cells (a run's).</summary>
@@ -234,19 +231,19 @@ public class SignalScheduler
     // The run's logic system (IrDesign.Logic): how the drivers of a resolved signal resolve (v3.3.1 C).
     private IrLogicSystem? _logic;
 
-    private SignalDrivers SignalOf(Variable target)
+    private SignalDrivers SignalOf(IrSignal target)
     {
         if (!_signals.TryGetValue(target, out var signal))
         {
+            var store = _store ?? throw new InvalidOperationException(
+                $"internal: signal \"{target.Name}\" was scheduled before a run attached its store (DeltaCycleEngine.Initialize attaches it)");
             _signals[target] = signal = new SignalDrivers
             {
                 Signal = target,
-                Cell = target.SlotOwner is DesignCells cells ? _store?.CellOf(cells, target.SlotIndex) : null,
-                // The IR object's declared type; an object outside the run's store (a generate copy's signal, until v3.3.1 D
-                // gives it a cell) still asks its parsed type.
-                Resolved = target.SlotOwner is DesignCells owner && owner.SignalOf(target) is { } ir
-                    ? ir.DeclaredType.Resolved : TypeMarks.IsResolved(target),
-                Kind = Interpreter.Vhdl.Lowering.VhdlTypes.KindOf(target),
+                Cell = store.CellOf(target) ?? throw new InvalidOperationException(
+                    $"internal: signal \"{target.Name}\" ({target.Kind}) has no cell in this run: every signal a run schedules is an object of its design"),
+                Resolved = target.DeclaredType.Resolved,
+                Kind = target.Type,
             };
             signal.Initial = signal.Current;
         }
@@ -259,7 +256,7 @@ public class SignalScheduler
     /// </summary>
     private static void Drive(SignalDrivers signal, Driver driver, (int Start, int Width)? span, IrValue value) =>
         driver.Value = span is { } part
-            ? signal.Pack(VectorIndexing.Write(signal.Signal, driver.Value.ToString(), part, value.ToString()))
+            ? signal.Pack(IrBits.Splice(driver.Value.ToString(), signal.Signal.Width, part, value.ToString()))
             : value;
 
     /// <summary>
@@ -268,14 +265,8 @@ public class SignalScheduler
     /// </summary>
     private static IrValue Write(SignalDrivers signal, IrValue packed)
     {
-        if (signal.Cell is { } cell)
-        {
-            cell.Write(packed);
-            return packed;
-        }
-        // An object outside a run's store (a test's own scheduler): its setter fits the value to its shape.
-        signal.Signal.Value = Operator.Box(packed, null)!;
-        return signal.Current;
+        signal.Cell.Write(packed);
+        return packed;
     }
 
     /// <summary>
@@ -401,13 +392,13 @@ public class SignalScheduler
 
     /// <summary>Applies all pending updates for the current delta cycle.</summary>
     /// <returns>Set of signals that actually changed value.</returns>
-    public HashSet<Variable> ApplyCurrentUpdates() => new(ApplyCurrentUpdatesWithLines().Keys);
+    public HashSet<IrSignal> ApplyCurrentUpdates() => new(ApplyCurrentUpdatesWithLines().Keys);
 
     /// <summary>
     /// Commits the delta: the signals whose value changed, each with the 1-based
     /// source line of the last transaction that drove it (0 when unknown).
     /// </summary>
-    public Dictionary<Variable, int> ApplyCurrentUpdatesWithLines() => ApplyCurrentUpdatesWithLinesAndOldValues().ChangedLines;
+    public Dictionary<IrSignal, int> ApplyCurrentUpdatesWithLines() => ApplyCurrentUpdatesWithLinesAndOldValues().ChangedLines;
 
     /// <summary>
     /// Commits the delta: every driver applies its due transactions in statement
@@ -416,7 +407,7 @@ public class SignalScheduler
     /// and their value before the delta (<c>'last_value</c>, <c>'event</c>). A
     /// signal assigned and restored within one delta does not change.
     /// </summary>
-    public (Dictionary<Variable, int> ChangedLines, Dictionary<Variable, IrValue> OldValues)
+    public (Dictionary<IrSignal, int> ChangedLines, Dictionary<IrSignal, IrValue> OldValues)
         ApplyCurrentUpdatesWithLinesAndOldValues()
     {
         var changed = _changedScratch;

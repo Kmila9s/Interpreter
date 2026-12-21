@@ -25,6 +25,9 @@ internal sealed class DesignCells
         Objects = [.. objects];
     }
 
+    /// <summary>The signal numbered <paramref name="index"/> (<see cref="IrSignal.Index"/>).</summary>
+    public IrSignal SignalAt(int index) => _signals[index];
+
     /// <summary>The number of objects (the store's size).</summary>
     public int Count => _cells.Length;
 
