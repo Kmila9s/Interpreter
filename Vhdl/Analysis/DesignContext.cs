@@ -98,6 +98,9 @@ public sealed class DesignContext : Interpreter.Ir.IrRuntime
     /// <inheritdoc />
     public override long CompileCount => Parser.Profile.CompileCount;
 
+    /// <summary>VHDL identifiers ignore case (LRM 15.4).</summary>
+    public override Interpreter.Ir.IrNames Names => Interpreter.Ir.IrNames.CaseInsensitive;
+
     /// <inheritdoc />
     internal override Interpreter.Ir.Values.EvalContext StartRun(Interpreter.Ir.IrDesign design, Interpreter.Engine.RunSeed seed,
         SimulationContext simulation, bool strict) => Interpreter.Vhdl.Lowering.InitialValueSeeder.Start(design, seed, simulation, strict);

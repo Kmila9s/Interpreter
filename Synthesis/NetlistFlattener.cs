@@ -28,7 +28,7 @@ public static class NetlistFlattener
         {
             if (cell.Kind != CellKind.BLACKBOX_COMPONENT) { cells.Add(cell); continue; }
             var child = childOf(cell);
-            var ports = child?.Ports.ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+            var ports = child?.Ports.ToDictionary(p => p.Name, netlist.Names.Comparer);
             var driven = child?.Cells.SelectMany(c => c.Outputs).Select(p => p.NetId).ToHashSet(StringComparer.Ordinal);
             if (child is null || !cell.Inputs.Concat(cell.Outputs).All(p => ports!.TryGetValue(p.Name, out var port)
                     && width.GetValueOrDefault(p.NetId) == port.Width)

@@ -14,6 +14,9 @@ public abstract class IrRuntime
     /// <summary>How many texts the load has compiled so far (declarations, statements, expressions).</summary>
     public abstract long CompileCount { get; }
 
+    /// <summary>How the language of the load compares its identifiers (G45, v3.3.2).</summary>
+    public abstract IrNames Names { get; }
+
     /// <summary>The load's own simulation state, for evaluations outside a run (<c>now</c> = 0, its messages, its readers).</summary>
     internal abstract SimulationContext Elaboration { get; }
 

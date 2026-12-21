@@ -49,6 +49,12 @@ public class SignalHistory
     public bool IsRecording { get; set; } = true;
 
     /// <summary>
+    /// How the recorded design's language compares its identifiers (G45): the name filter of <see cref="ExportToVcd"/> and
+    /// the enumeration literals use it. The engine sets it from the design it runs; a history filled by hand compares exactly.
+    /// </summary>
+    public IrNames Names { get; set; } = IrNames.CaseSensitive;
+
+    /// <summary>
     /// Maximum (time, value) samples retained per signal while recording. Once a
     /// signal exceeds this, the oldest samples are FIFO-evicted in amortized-O(1)
     /// batches so a long / free-running simulation keeps BOUNDED memory — the
@@ -472,7 +478,7 @@ public class SignalHistory
             // never change over sim-time so VCD viewers shouldn't carry them
             // as $var entries — they'd render as flat straight lines and
             // clutter the pane. Audit F-G-03 (2026-07-09).
-            var only = signalNames is null ? null : new HashSet<string>(signalNames, StringComparer.OrdinalIgnoreCase);
+            var only = signalNames is null ? null : new HashSet<string>(signalNames, Names.Comparer);
             var signals = _history.Keys
                 .Where(k => k.Kind != IrObjectKind.Constant && (only is null || only.Contains(k.Name)))
                 .OrderBy(k => k.Name)
@@ -574,7 +580,7 @@ public class SignalHistory
     /// scopes), integers are <c>integer 32</c> like GHDL, enumerations the
     /// literal index, anything else keeps its width.
     /// </summary>
-    private static void AppendColumns(System.Text.StringBuilder sb, List<VcdColumn> columns, IrSignal signal, IrValue? lastValue)
+    private void AppendColumns(System.Text.StringBuilder sb, List<VcdColumn> columns, IrSignal signal, IrValue? lastValue)
     {
         if (signal.DeclaredType.RecordLeaves is { } leaves)
         {
@@ -619,7 +625,7 @@ public class SignalHistory
             // Enumeration: the literal's index in binary (GHDL does not dump enums).
             int bits = Math.Max(signal.Width, 1);
             AddColumn(sb, columns, signal, bits == 1 ? "wire" : "reg", bits, signal.Name, null,
-                v => FormatVcdValue(LogicVector.FromInteger(IrCodec.EnumIndex(literals, TextOf((IrValue?)v)), bits), bits));
+                v => FormatVcdValue(LogicVector.FromInteger(IrCodec.EnumIndex(literals, TextOf((IrValue?)v), Names), bits), bits));
             return;
         }
         int width = GetSignalWidth(signal, TextOf(lastValue));

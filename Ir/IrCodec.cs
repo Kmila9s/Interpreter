@@ -38,13 +38,16 @@ public static class IrCodec
     public static long IntegerOfBits(string bits, bool signed) =>
         !bits.AsSpan().ContainsAnyExcept('0', '1') && LogicVector.TryToInteger(bits, signed, out var v) ? (long)v : 0;
 
-    /// <summary>Position of the literal <paramref name="value"/> in <paramref name="literals"/> (a raw number passes through), or 0.</summary>
-    public static long EnumIndex(IReadOnlyList<string>? literals, object? value)
+    /// <summary>
+    /// Position of the literal <paramref name="value"/> in <paramref name="literals"/> by the language's rule
+    /// (<see cref="IrNames.SameLiteral"/>; a raw number passes through), or 0.
+    /// </summary>
+    public static long EnumIndex(IReadOnlyList<string>? literals, object? value, IrNames names)
     {
         string text = value?.ToString() ?? string.Empty;
         literals ??= [];
         for (int i = 0; i < literals.Count; i++)
-            if (literals[i].Equals(text, StringComparison.OrdinalIgnoreCase)) return i;
+            if (names.SameLiteral(literals[i], text)) return i;
         return TryParseInt(text, out long raw) ? raw : 0;
     }
 

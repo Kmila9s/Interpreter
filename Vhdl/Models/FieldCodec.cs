@@ -51,7 +51,7 @@ public static class FieldCodec
     {
         FieldKind.Integer => IntegerBits(Ir.IrCodec.IntegerOf(value), field.Width),
         FieldKind.Boolean => Truth.Of(value) ? "1" : "0",
-        FieldKind.Enum => IntegerBits(Ir.IrCodec.EnumIndex(field.Shape.EnumLiterals, value), field.Width),
+        FieldKind.Enum => IntegerBits(Ir.IrCodec.EnumIndex(field.Shape.EnumLiterals, value, Ir.IrNames.CaseInsensitive), field.Width),
         FieldKind.Real => RealBits(value switch
         {
             double d => d,

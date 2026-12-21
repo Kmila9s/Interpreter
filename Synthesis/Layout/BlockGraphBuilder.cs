@@ -188,7 +188,7 @@ public static class BlockGraphBuilder
         foreach (var pid in portNetIds) usedNetIds.Add(pid);
         var keptNets = src.Nets.Where(n => usedNetIds.Contains(n.Id)).ToList();
 
-        return new Netlist(src.EntityName, src.Ports, keptNets, blockCells, src.Diagnostics);
+        return new Netlist(src.EntityName, src.Ports, keptNets, blockCells, src.Diagnostics) { Names = src.Names };
     }
 
     /// <summary>Per-block box size for the layout. Sized by port count so the

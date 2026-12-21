@@ -36,6 +36,9 @@ public sealed class IrDesign
     /// <summary>The language's logic system: how drivers resolve and what an edge is (v3.3.1 C; VHDL's is IEEE 1164).</summary>
     public required IrLogicSystem Logic { get; init; }
 
+    /// <summary>How the design's language compares its identifiers (G45): its runtime's rule.</summary>
+    public IrNames Names => Runtime.Names;
+
     /// <summary>The body's name (the VHDL architecture); null for a design described by its interface only.</summary>
     public string? BodyName { get; init; }
 

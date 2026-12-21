@@ -488,14 +488,14 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         return true;
     }
 
-    private static bool OfStateType(IrSignal signal, IrSignal? selector) =>
-        selector is { EnumLiterals: { } literals } && (signal == selector || signal.EnumLiterals is { } own && own.SequenceEqual(literals, StringComparer.OrdinalIgnoreCase));
+    private bool OfStateType(IrSignal signal, IrSignal? selector) =>
+        selector is { EnumLiterals: { } literals } && (signal == selector || signal.EnumLiterals is { } own && own.SequenceEqual(literals, Ctx.Names.Comparer));
 
-    private static bool NamesEveryLiteral(IrCase statement) =>
+    private bool NamesEveryLiteral(IrCase statement) =>
         statement.Selector is IrRef { Signal.EnumLiterals: { Count: > 0 } literals }
         && statement.Alternatives.SelectMany(a => a.Choices).All(c => c is IrChoiceValue)
         && statement.Alternatives.SelectMany(a => a.Choices).Cast<IrChoiceValue>().Select(c => c.Text.Trim())
-            .ToHashSet(StringComparer.OrdinalIgnoreCase) is var named
+            .ToHashSet(Ctx.Names.Comparer) is var named
         && literals.All(named.Contains);
 
     // The width an object has in the branches of a case (the first branch that writes it).
@@ -620,7 +620,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
     public bool Visit(IrLoopControl statement)
     {
         int target = statement.Label is null ? _loops.Count - 1
-            : _loops.FindLastIndex(l => string.Equals(l.Label, statement.Label, StringComparison.OrdinalIgnoreCase));
+            : _loops.FindLastIndex(l => Ctx.Names.Same(l.Label, statement.Label));
         if (target < 0)
             throw new SynthesisUnsupported(statement.SourceLine, $"'{statement.Text}'",
                 statement.Label is null ? "exit/next outside an unrolled for loop" : $"no enclosing unrolled loop is labelled '{statement.Label}'");

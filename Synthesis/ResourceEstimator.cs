@@ -38,12 +38,12 @@ public static class ResourceEstimator
         var widthOf = netlist.Nets.ToDictionary(n => n.Id, n => n.Width);
         var nameOf = netlist.Nets.ToDictionary(n => n.Id, n => n.Name);
         int flipFlops = 0, luts, dsps = 0;
-        var clocks = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-        var memories = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var clocks = new SortedSet<string>(netlist.Names.Comparer);
+        var memories = new Dictionary<string, long>(netlist.Names.Comparer);
         // A RAM is a memory register (Memory=true: written by a computed index alone); a memory
         // also written at fixed indexes is registers (as ghdl synth), and its reads are not a RAM.
         var rams = netlist.Cells.Where(c => c.Kind == CellKind.DFF && c.Attrs?.GetValueOrDefault("Memory") == "true")
-            .Select(c => c.Attrs!.GetValueOrDefault("Source")).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .Select(c => c.Attrs!.GetValueOrDefault("Source")).OfType<string>().ToHashSet(netlist.Names.Comparer);
         // A register loaded straight from a RAM read is the memory's registered read port (block
         // RAM has its output register inside, and ghdl synth folds it into the memory): not flip-flops.
         var ramReadNets = netlist.Cells
@@ -111,7 +111,7 @@ public static class ResourceEstimator
                 if (resolve(instance) is not { } child) continue;
                 var sub = Sum(child, self, resolve, path);
                 total = new ResourceUsage(total.FlipFlops + sub.FlipFlops, total.LUTs + sub.LUTs, total.DSPSlices + sub.DSPSlices,
-                    total.BRAMBlocks + sub.BRAMBlocks, total.IOPins, [.. total.ClockSignals.Union(sub.ClockSignals, StringComparer.OrdinalIgnoreCase)]);
+                    total.BRAMBlocks + sub.BRAMBlocks, total.IOPins, [.. total.ClockSignals.Union(sub.ClockSignals, design.Names.Comparer)]);
             }
             return total;
         }
