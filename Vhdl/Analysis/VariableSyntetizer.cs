@@ -1341,6 +1341,9 @@ public class VariableSyntetizer : ISControl
         if (mark.Split('.') is [.., var package, var simple]) return packages.TypeIn(package, simple);
         var type = packages.PackageType(mark, _comparator.Visibility, out bool visible);
         if (type is not null && !visible && at is not null) _comparator.ReportNotVisible(mark, at.SourceLine);
+        // A package's scalar subtype is read as its base type (no TypeDefinition); only its visibility is reported (C8).
+        else if (type is null && at is not null && packages.ScalarSubtypeNotVisible(mark, _comparator.Visibility))
+            _comparator.ReportNotVisible(mark, at.SourceLine);
         return type;
     }
 

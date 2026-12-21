@@ -45,6 +45,11 @@ public static class PackageSubtypeScanner
         @"\bsubtype\s+(?<name>\w+)\s+is\s+(?<base>signed|unsigned|std_logic_vector|bit_vector|std_ulogic_vector)\s*\(\s*(?<hi>[\w\s\+\-]+?)\s+(?<dir>downto|to)\s+(?<lo>[\w\s\+\-]+?)\s*\)\s*;",
         RegexOptions.IgnoreCase | RegexOptions.Multiline);
 
+    // subtype NAME is SCALAR [range …]; — a scalar subtype's name only (v3.3.1 H, C8: the visibility notice).
+    private static readonly Regex ScalarSubtypeRe = new(
+        @"\bsubtype\s+(?<name>\w+)\s+is\s+(?:integer|natural|positive|real|boolean|character|time)\b[^;]*;",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline);
+
     // constant NAME : TYPE := VALUE; — extracts VALUE as int when possible.
     // Only integer-literal RHS handled; range/vector literals ignored.
     private static readonly Regex ConstantRe = new(
@@ -106,6 +111,10 @@ public static class PackageSubtypeScanner
                 pkgDef = new PackageDefinition { Name = pkgName };
                 registry.TryRegisterPackage(pkgDef);
             }
+
+            // Scalar subtypes: their names, for the visibility notice (C8); an object of one reads as its base type.
+            foreach (Match st in ScalarSubtypeRe.Matches(body))
+                pkgDef.ScalarSubtypes.Add(st.Groups["name"].Value);
 
             // Pass 1: constants — must precede subtype resolution so a
             // `subtype q16_t is signed(WORD_W-1 downto 0);` can look up
