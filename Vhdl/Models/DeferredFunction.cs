@@ -56,13 +56,13 @@ public class DeferredFunction : IDeferredOperand
         // The arithmetic of each value-object argument and of the result, fixed now (v3.2.5 C7). Loops, not
         // capturing lambdas: a folding at run time builds one call per evaluation (v3.2.7 S5).
         _arguments = new object[arguments.Length];
-        _argReads = new Ir.Values.OperandCache?[arguments.Length];
+        _argReads = new Interpreter.Vhdl.Semantics.OperandCache?[arguments.Length];
         for (int i = 0; i < arguments.Length; i++)
         {
             object arg = arguments[i];
             if (arg is string s && variables.Find(s) is { } named) arg = named;
             _arguments[i] = arg;
-            if (arg is Variable v) _argReads[i] = new Ir.Values.OperandCache(variables.Design.Packages.ArithmeticFor(v.Name));
+            if (arg is Variable v) _argReads[i] = new Interpreter.Vhdl.Semantics.OperandCache(variables.Design.Packages.ArithmeticFor(v.Name));
         }
         _resultArith = variables.Design.Packages.ArithmeticFor("Function-" + functionName);
     }
@@ -76,14 +76,14 @@ public class DeferredFunction : IDeferredOperand
     internal IReadOnlyList<object> ResolvedArguments => _arguments;
 
     // The last read of each value-object argument, by position (plan v325CD A2).
-    private readonly Ir.Values.OperandCache?[] _argReads;
+    private readonly Interpreter.Vhdl.Semantics.OperandCache?[] _argReads;
 
     /// <summary>
     /// The current result packed, and its form — what <see cref="Evaluate"/> returns, without an
     /// object per argument or for the result (v3.2.5 C5). The edge functions and <c>endfile</c>
     /// read the signal or file object itself and keep <see cref="Evaluate"/>.
     /// </summary>
-    internal Ir.IrValue EvaluateValue(Ir.Values.EvalContext ctx, out Ir.Values.OperandForm form)
+    internal Ir.IrValue EvaluateValue(Ir.Values.EvalContext ctx, out Interpreter.Vhdl.Semantics.OperandForm form)
     {
         if (Interpreter.Vhdl.Semantics.StandardFunctions.ReadsObject(FunctionName))
             return Packed(ctx, Evaluate(ctx), out form);
@@ -106,11 +106,11 @@ public class DeferredFunction : IDeferredOperand
 
     private Interpreter.Vhdl.Semantics.StandardFunctions.Arg[]? _args;
     private bool _argsInUse;
-    private Ir.Values.OperandForm? _lastForm;
+    private Interpreter.Vhdl.Semantics.OperandForm? _lastForm;
 
-    private static Ir.IrValue Packed(Ir.Values.EvalContext ctx, Variable result, out Ir.Values.OperandForm form)
+    private static Ir.IrValue Packed(Ir.Values.EvalContext ctx, Variable result, out Interpreter.Vhdl.Semantics.OperandForm form)
     {
-        form = Ir.Values.OperandForm.Of(ctx, result);
+        form = Interpreter.Vhdl.Semantics.OperandForm.Of(ctx, result);
         return Ir.IrValues.Of(ctx.Read(result), form.Kind, result.EnumLiterals);
     }
 
@@ -156,7 +156,7 @@ public class DeferredFunction : IDeferredOperand
             case string s when s.Length > 0 && char.IsLetter(s[0]) && Variables.TryGetValue(new Variable { Name = s }, out var named):
             {
                 _arguments[i] = named;
-                var (value, f) = (_argReads[i] ??= new Ir.Values.OperandCache()).Read(ctx, named);
+                var (value, f) = (_argReads[i] ??= new Interpreter.Vhdl.Semantics.OperandCache()).Read(ctx, named);
                 return new(value, f, named, null, false);
             }
             case string s:

@@ -17,6 +17,22 @@ namespace Interpreter.Vhdl.Semantics;
 /// </summary>
 public partial class Operator
 {
+    /// <inheritdoc cref="Interpreter.Ir.Expressions.IIrBinaryKernel.Apply"/>
+    IrValue Interpreter.Ir.Expressions.IIrBinaryKernel.Apply(Ir.Values.EvalContext ctx, IrValue l, Ir.Values.IrForm lf, IrValue r, Ir.Values.IrForm rf, out Ir.Values.IrForm form)
+    {
+        var value = Apply(ctx, l, VhdlForms.Of(lf, OperatorName), r, VhdlForms.Of(rf, OperatorName), out var f);
+        form = f;
+        return value;
+    }
+
+    /// <inheritdoc cref="Interpreter.Ir.Expressions.IIrUnaryKernel.Apply"/>
+    IrValue Interpreter.Ir.Expressions.IIrUnaryKernel.Apply(Ir.Values.EvalContext ctx, IrValue v, Ir.Values.IrForm vf, out Ir.Values.IrForm form)
+    {
+        var value = Apply(ctx, v, VhdlForms.Of(vf, OperatorName), out var f);
+        form = f;
+        return value;
+    }
+
     /// <summary>
     /// <paramref name="l"/> op <paramref name="r"/>, and the form of the result (the evaluator's
     /// rules: the left type, a vector for an arithmetic result in bits, a boolean for a comparison,

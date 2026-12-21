@@ -203,13 +203,13 @@ public class DeferredUserFunction : IDeferredOperand
     /// The current result packed, and its form — what <see cref="Evaluate"/> returns, without the
     /// result object (v3.2.5 C5; the actuals still go through objects until activations bind slots, D9).
     /// </summary>
-    internal Ir.IrValue EvaluateValue(Ir.Values.EvalContext ctx, out Ir.Values.OperandForm form)
+    internal Ir.IrValue EvaluateValue(Ir.Values.EvalContext ctx, out Interpreter.Vhdl.Semantics.OperandForm form)
     {
         var (stored, size) = FitReturn(Value(Run(ctx)) ?? "0");
-        var boxed = Ir.Values.BoxedShapes.Of(stored);
+        var boxed = Interpreter.Vhdl.Semantics.BoxedShapes.Of(stored);
         form = _lastForm is { } l && l.Size == size && l.Boxed == boxed
             ? l
-            : (_lastForm = new Ir.Values.OperandForm(ResultType, ResultTypeMarkIn(ctx), size, false, _resultName, null, boxed) { Arith = _resultArith });
+            : (_lastForm = new Interpreter.Vhdl.Semantics.OperandForm(ResultType, ResultTypeMarkIn(ctx), size, false, _resultName, null, boxed) { Arith = _resultArith });
         return Ir.IrValues.Of(stored, form.Kind);
     }
 
@@ -219,7 +219,7 @@ public class DeferredUserFunction : IDeferredOperand
     private TypeDefinition? _arrayType;
     private bool _arrayTypeResolved;
 
-    private Ir.Values.OperandForm? _lastForm;
+    private Interpreter.Vhdl.Semantics.OperandForm? _lastForm;
 
     /// <summary>
     /// The returned value as the result object stores it: the value setter of the return type,
@@ -229,10 +229,10 @@ public class DeferredUserFunction : IDeferredOperand
     /// </summary>
     private (object Value, int Size) FitReturn(object rv)
     {
-        object stored = Ir.Values.ValueSetter.As(rv, ResultType) ?? new object();
+        object stored = Interpreter.Vhdl.Semantics.ValueSetter.As(rv, ResultType) ?? new object();
         if (ReturnTypeSize <= 0) return (stored, 0);
         return ResultType == DATATYPES.STD_LOGIC_VECTOR && stored is string bits
-            ? Ir.Values.ValueSetter.Sized(bits, ReturnTypeSize)
+            ? Interpreter.Vhdl.Semantics.ValueSetter.Sized(bits, ReturnTypeSize)
             : (stored, ReturnTypeSize);
     }
 

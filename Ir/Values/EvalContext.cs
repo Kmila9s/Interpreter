@@ -47,21 +47,6 @@ public sealed class EvalContext
     /// <summary>True for a strict run.</summary>
     public bool Strict { get; }
 
-    // The evaluator's stacks (IrExpr.EvaluateValue): an evaluation uses [base, Top) of them, so a
-    // function evaluated inside an expression (recursion included) shares them.
-    // Empty until the first evaluation (an elaboration context often folds one constant).
-    internal IrValue[] Values = [];
-    internal OperandForm[] Forms = [];
-    internal int Top;
-
-    /// <summary>Grows the evaluator's stacks (an operand is pushed at the top of a full one).</summary>
-    internal void GrowStacks()
-    {
-        int length = Math.Max(16, Values.Length * 2);
-        Array.Resize(ref Values, length);
-        Array.Resize(ref Forms, length);
-    }
-
     /// <summary>The innermost subprogram call running now (its outer ones are chained from it); null outside any.</summary>
     internal Activation? Activation { get; set; }
 

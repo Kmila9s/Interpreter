@@ -123,10 +123,10 @@ public class DynamicIndex : IDeferredOperand
     }
 
     /// <summary>The current value packed, and its form (what <see cref="Evaluate"/> returns, without the object; v3.2.5 C4).</summary>
-    internal Ir.IrValue EvaluateValue(Ir.Values.EvalContext ctx, out Ir.Values.OperandForm form)
+    internal Ir.IrValue EvaluateValue(Ir.Values.EvalContext ctx, out Interpreter.Vhdl.Semantics.OperandForm form)
     {
         var (name, value, type, _) = Read(ctx);
-        return Ir.Values.ValueSetter.Packed(name, value, type, _arith, out form);
+        return Interpreter.Vhdl.Semantics.ValueSetter.Packed(name, value, type, _arith, out form);
     }
 
     // The read's arithmetic: its source's unit (a part shares the source's name prefix), fixed when

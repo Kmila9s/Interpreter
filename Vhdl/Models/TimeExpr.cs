@@ -54,7 +54,7 @@ public sealed partial class TimeExpr
     {
         fs = 0;
         Ir.IrValue value;
-        Ir.Values.OperandForm form;
+        Interpreter.Vhdl.Semantics.OperandForm form;
         try { value = _expr.EvaluateArgument(ctx, out form); }
         // Cannot be evaluated now (e.g. an object without a value yet): false is the contract; the callers raise the error with the delay text and line.
         catch (SimulationRuntimeException) { return false; }
