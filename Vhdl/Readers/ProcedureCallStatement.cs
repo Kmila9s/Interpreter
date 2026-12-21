@@ -25,6 +25,10 @@ namespace Interpreter.Vhdl.Readers;
 /// </summary>
 public class ProcedureCallStatement : ISControl
 {
+    /// <summary>The parsed call behind a lowered VHDL <paramref name="statement"/>, or null (v3.3.1 F).</summary>
+    internal static ProcedureCallStatement? Of(Interpreter.Ir.Statements.IrCall statement) =>
+        (statement.Procedure as Interpreter.Vhdl.Lowering.VhdlProcedureCall)?.Call;
+
     private readonly AnalysisScope _variables;
     private readonly TokenStream _streamer;
     private int _line;

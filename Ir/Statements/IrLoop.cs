@@ -1,8 +1,6 @@
 using Interpreter.Ir.Expressions;
 using Interpreter.Engine.Execution;
 using Interpreter.Engine.Models;
-using Interpreter.Vhdl.Lowering;
-using Interpreter.Vhdl.Readers;
 
 namespace Interpreter.Ir.Statements;
 
@@ -17,6 +15,36 @@ public enum IrLoopKind
     Plain,
 }
 
+/// <summary>
+/// A <c>for</c> loop's range and parameter (v3.3.1 F): the front-end evaluates the bounds on entry, writes the parameter at
+/// each iteration and describes them; the loop itself (iteration, direction, exit) is the IR's.
+/// </summary>
+internal interface IIrForRange
+{
+    /// <summary>The first and last values, evaluated now (once, on entry: G113).</summary>
+    (int Start, int End) Bounds(Values.EvalContext ctx);
+    /// <summary>True when the loop counts up, as the range reads now.</summary>
+    bool AscendingNow(Values.EvalContext ctx);
+    /// <summary>Gives the parameter the iteration's <paramref name="value"/>.</summary>
+    void SetParameter(Values.EvalContext ctx, long value);
+    /// <summary>Declares the parameter in <paramref name="scope"/> (the scope the loop's statements are bound to).</summary>
+    void Declare(IrScope scope);
+    /// <summary>The parameter as an object of <paramref name="scope"/>.</summary>
+    IrSignal? Parameter(IrScope scope);
+    /// <summary>The first bound, described.</summary>
+    IrNode First(IrScope scope);
+    /// <summary>The last bound, described.</summary>
+    IrNode Last(IrScope scope);
+    /// <summary>True when the range as written counts up (<c>to</c>).</summary>
+    bool Ascending { get; }
+    /// <summary>The range when both bounds are fixed when parsed; null when a bound reads an object.</summary>
+    IrRange? StaticRange { get; }
+    /// <summary>The loop's head as written (<c>for i in 0 to 7</c>).</summary>
+    string Text { get; }
+    /// <summary>The compiled bounds (the expressions the loop owns).</summary>
+    IEnumerable<IrExpr> Expressions { get; }
+}
+
 /// <summary>A loop; its iteration state lives in the executor's frame, so it survives a <c>wait</c>.</summary>
 public sealed class IrLoop : IrStatement
 {
@@ -29,35 +57,34 @@ public sealed class IrLoop : IrStatement
     /// <summary>The loop's statements.</summary>
     public required IReadOnlyList<IrStatement> Body { get; init; }
 
-    /// <summary>A <c>for</c> loop's range and parameter.</summary>
-    internal ForLoopStructure? Range { get; init; }
+    /// <summary>A <c>for</c> loop's range and parameter, as the front-end runs and describes them (v3.3.1 F).</summary>
+    internal IIrForRange? Range { get; init; }
 
     /// <summary>A <c>while</c> loop's condition (null: never true, as before v3.2.3).</summary>
     public IrExpr? Condition { get; init; }
 
     /// <summary>A <c>for</c> loop's parameter (null for while/plain loops).</summary>
-    public IrSignal? Parameter => Range?.LoopVar is { } v ? BoundScope.Resolve(v) : null;
+    public IrSignal? Parameter => Range?.Parameter(BoundScope);
 
     /// <summary>A <c>for</c> loop's first bound (null for while/plain loops).</summary>
-    public IrNode? First => Range is null ? null : Range.StartExpression?.RootIn(BoundScope) ?? VhdlExpressionTree.Number(Range.RangeStart);
+    public IrNode? First => Range?.First(BoundScope);
 
     /// <summary>A <c>for</c> loop's last bound (null for while/plain loops).</summary>
-    public IrNode? Last => Range is null ? null : Range.EndExpression?.RootIn(BoundScope) ?? VhdlExpressionTree.Number(Range.RangeEnd);
+    public IrNode? Last => Range?.Last(BoundScope);
 
     /// <summary>True when a <c>for</c> loop counts up (<c>to</c>).</summary>
-    public bool Ascending => Range?.IsAscending ?? true;
+    public bool Ascending => Range?.Ascending ?? true;
 
     /// <summary>
     /// A <c>for</c> loop's range when both bounds were fixed when parsed (as <see cref="IrRange"/>:
     /// first, last, downto); null when a bound reads an object (evaluated on entry) or for while/plain loops.
     /// </summary>
-    public IrRange? StaticRange => Range is { StartExpression: null, EndExpression: null } r
-        ? new IrRange(r.RangeStart, r.RangeEnd, !r.IsAscending) : null;
+    public IrRange? StaticRange => Range?.StaticRange;
 
     /// <inheritdoc />
     public override string Text => Kind switch
     {
-        IrLoopKind.For => $"for {Range!.LoopVariableName} in {Range.StartExpression?.Text ?? Range.RangeStart.ToString(System.Globalization.CultureInfo.InvariantCulture)} {(Range.IsAscending ? "to" : "downto")} {Range.EndExpression?.Text ?? Range.RangeEnd.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
+        IrLoopKind.For => Range!.Text,
         IrLoopKind.While => $"while {Condition?.Text}",
         _ => "loop",
     };
@@ -68,7 +95,7 @@ public sealed class IrLoop : IrStatement
     internal override IEnumerable<IReadOnlyList<IrStatement>> Blocks => [Body];
 
     internal override IEnumerable<IrExpr> OwnExpressions =>
-        new[] { Condition, Range?.StartExpression, Range?.EndExpression }.OfType<IrExpr>();
+        new[] { Condition }.OfType<IrExpr>().Concat(Range?.Expressions ?? []);
 
     internal override IEnumerable<IrNode> Nodes() =>
         Kind == IrLoopKind.For ? [First!, Last!] : Condition is { } c ? [c.RootIn(BoundScope)] : [];
@@ -107,9 +134,6 @@ public sealed class IrLoop : IrStatement
 
     private static bool InRange(LoopFrame f) => f.Ascending ? f.Current <= f.Last : f.Current >= f.Last;
 
-    // The loop parameter is the parsed loop's object (a subprogram's slot), read by the body's expressions.
-    private void SetParameter(Values.EvalContext ctx, LoopFrame f)
-    {
-        if (Range!.LoopVar is { } parameter) ctx.Write(parameter, f.Current.ToString(System.Globalization.CultureInfo.InvariantCulture));
-    }
+    // The loop parameter takes the iteration's value (the front-end writes it where the body's expressions read it).
+    private void SetParameter(Values.EvalContext ctx, LoopFrame f) => Range!.SetParameter(ctx, f.Current);
 }

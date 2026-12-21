@@ -172,6 +172,9 @@ public sealed class IrExpr
     }
 
 
+    /// <summary>The value now, packed, as an assignment writes it (<see cref="EvaluateArgument"/> without its form).</summary>
+    internal IrValue Value(Values.EvalContext ctx, string? target) => EvaluateArgument(ctx, out _, target);
+
     /// <summary>
     /// The value of this expression packed, as a function argument (v3.2.5 C5) and as the value an
     /// assignment writes (v3.2.7 C4b): what <see cref="EvaluateResult"/> gives — a lone operand or an

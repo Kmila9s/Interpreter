@@ -51,8 +51,7 @@ internal static class IrBind
         foreach (var statement in IrWalk.Descendants(body))
         {
             statement.Scope ??= scope;
-            if (statement is IrLoop { Range.LoopVar: { } parameter })
-                scope.Declare(parameter, v => Interpreter.Vhdl.Lowering.VhdlTypes.SignalOf(v, IrObjectKind.LoopParameter));
+            if (statement is IrLoop { Range: { } range }) range.Declare(scope);
             foreach (var expression in statement.OwnExpressions) expression.BindScope(scope);
         }
     }

@@ -14,7 +14,7 @@ namespace Interpreter.Vhdl.Models;
 /// once (<see cref="TimeExpr"/>, v3.2.2): over literals and constants they are folded
 /// when parsed; over signals or variables they are evaluated each time the assignment runs.
 /// </summary>
-public sealed partial class Waveform
+public sealed partial class Waveform : Interpreter.Ir.Statements.IIrWaveform
 {
     /// <summary>The delay mechanism (inertial unless <c>transport</c> is written).</summary>
     public DelayMechanism Mechanism { get; private init; } = DelayMechanism.Inertial;
@@ -37,6 +37,9 @@ public sealed partial class Waveform
 
     /// <summary>True when the assignment is a plain <c>target &lt;= value</c> (no delay, one element).</summary>
     public bool IsPlain => Mechanism == DelayMechanism.Inertial && Reject is null && Elements is [(_, null)];
+
+    /// <summary>The number of elements.</summary>
+    public int Count => Elements.Count;
 
     /// <summary>
     /// Parses the right-hand side <paramref name="rhs"/> of a signal assignment, compiling its

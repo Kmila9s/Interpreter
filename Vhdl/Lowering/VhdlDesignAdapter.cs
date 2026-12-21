@@ -128,7 +128,7 @@ public static class VhdlDesignAdapter
         foreach (var process in processes) IrBind.Body(process.Body, scope);
         // A process's `for` parameters hold their values in the run too (v3.2.7 C3b): a cell each, like its variables.
         var loopParameters = processes.SelectMany(p => IrWalk.Descendants(p.Body)).OfType<IrLoop>()
-            .Select(l => l.Range?.LoopVar).OfType<Variable>().Distinct()
+            .Select(Interpreter.Vhdl.Lowering.VhdlForRange.ParameterOf).OfType<Variable>().Distinct()
             .Select(v => { var signal = scope.Resolve(v)!; cells[signal] = v; return signal; }).ToList();
         var visible = new AnalysisScope(entity.Design, [.. objectCells, .. generics.Select(g => cells[g])]);
 
@@ -148,7 +148,7 @@ public static class VhdlDesignAdapter
             LoopParameters = loopParameters,
             Scope = scope,
             BodyName = arch.Name,
-            Instances = [.. arch.Instances.Select(i => new IrInstance(i, scope, visible))],
+            Instances = [.. arch.Instances.Select(i => VhdlInstance.Lower(i, scope, visible))],
         };
     }
 
@@ -173,7 +173,7 @@ public static class VhdlDesignAdapter
                     SourceLine = p.SourceLine,
                     Origin = IrProcessOrigin.Equivalent,
                     SensitivityKind = IrSensitivityKind.Wait,
-                    Body = [.. p.Statements, IrWait.OnSignals(InputSignals(call), [], call.SourceLine)],
+                    Body = [.. p.Statements, VhdlWaits.OnSignals(InputSignals(call), [], call.SourceLine)],
                 };
             case Process p:
                 bool waits = p.FirstWait is not null;
@@ -194,7 +194,7 @@ public static class VhdlDesignAdapter
                     Variables = [.. p.Variables.Where(v => v.AliasOf is null && v is not EnumLiteral).Select(v => lower(v, v.IsConstant ? IrObjectKind.Constant : IrObjectKind.Variable))],
                     // R1 under rule 26: a process with a list that also waits keeps the list as its final wait.
                     Body = waits && p.HasSensitivityList
-                        ? [.. p.Statements, IrWait.OnSignals(p.SensitiveList, p.SensitiveParts, p.SourceLine)]
+                        ? [.. p.Statements, VhdlWaits.OnSignals(p.SensitiveList, p.SensitiveParts, p.SourceLine)]
                         : p.Statements,
                 };
             case IAssignment assignment:

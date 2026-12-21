@@ -19,26 +19,18 @@ public sealed class IrReturn : IrStatement
 
     internal override IEnumerable<IrNode> Nodes() => OwnExpressions.Select(e => e.RootIn(BoundScope));
 
-    internal override Flow Execute(Executor x)
-    {
-        if (Value is null) return Flow.Return(null);
-        var postfix = Value.Postfix;
-        bool concatenation = postfix.Length > 1 && postfix[^1] is Interpreter.Vhdl.Semantics.Operator { OperatorName: "&" };
-        // An object, or a call whose result has its range (`return to_fixed(…)`, C24b): that range.
-        var ctx = x.Context;
-        var result = Value.EvaluateResult(ctx);
-        object value = ctx.Read(result);
-        var shape = ctx.ShapeOf(result);
-        (int, int, bool)? objectRange = postfix is [global::Parser.Models.Variable or Interpreter.Vhdl.Models.DeferredUserFunction] && shape.HasDeclaredRange
-            ? (shape.LeftBound!.Value, shape.RightBound!.Value, shape.IsDownto)
-            : null;
-        return Flow.Return(concatenation || objectRange is not null ? new ReturnedValue(value, concatenation, objectRange) : value);
-    }
+    /// <summary>
+    /// What a function's return hands its caller (v3.3.1 F): the front-end evaluates the value and attaches what fixes
+    /// its range when the return type leaves it open; null in a procedure.
+    /// </summary>
+    internal IIrReturnResult? Result { get; init; }
+
+    internal override Flow Execute(Executor x) => Flow.Return(Result?.Evaluate(x.Context));
 }
 
-/// <summary>
-/// A function's returned value with what fixes its index range when the return type is
-/// unconstrained (G125c, LRM 5.3.2.2 and 9.2.5): a concatenation takes the index subtype's left
-/// bound and direction (ascending from 0 for <c>std_logic_vector</c>), an object its declared range.
-/// </summary>
-internal sealed record ReturnedValue(object Value, bool Concatenation, (int Left, int Right, bool Downto)? ObjectRange);
+/// <summary>What a function's <c>return</c> hands its caller, as the front-end evaluates it (v3.3.1 F).</summary>
+internal interface IIrReturnResult
+{
+    /// <summary>The returned value now (with what fixes its range, when the language needs it).</summary>
+    object Evaluate(Values.EvalContext ctx);
+}

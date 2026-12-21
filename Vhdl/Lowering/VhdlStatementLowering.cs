@@ -16,8 +16,7 @@ internal static class VhdlStatementLowering
 
     private static IrStatement One(object task) => task switch
     {
-        Interpreter.Vhdl.Semantics.Operation op => new IrAssign(op) { SourceLine = op.SourceLine },
-        IAssignment assignment => new IrAssign(assignment) { SourceLine = assignment.SourceLine },
+        IAssignment assignment => VhdlAssignments.Lower(assignment),
         IfStructure ifs => new IrIf
         {
             SourceLine = ifs.Branches.FirstOrDefault()?.ConditionLine ?? 0,
@@ -26,17 +25,48 @@ internal static class VhdlStatementLowering
         CaseStructure cs => new IrCase
         {
             SourceLine = cs.Branches.FirstOrDefault()?.ConditionLine ?? 0,
-            Selection = cs,
+            Selection = new VhdlCaseSelection(cs),
             BranchBodies = [.. cs.Branches.Select(b => Lower(b.Tasks))],
         },
-        ForLoopStructure f => new IrLoop { SourceLine = f.SourceLine, Kind = IrLoopKind.For, Label = f.LoopLabel, Range = f, Body = Lower(f.Tasks) },
+        ForLoopStructure f => new IrLoop { SourceLine = f.SourceLine, Kind = IrLoopKind.For, Label = f.LoopLabel, Range = new VhdlForRange(f), Body = Lower(f.Tasks) },
         WhileLoopStructure w => new IrLoop { SourceLine = w.SourceLine, Kind = IrLoopKind.While, Label = w.LoopLabel, Condition = w.Condition, Body = Lower(w.Tasks) },
         SimpleLoopStructure s => new IrLoop { SourceLine = s.SourceLine, Kind = IrLoopKind.Plain, Label = s.LoopLabel, Body = Lower(s.Tasks) },
         LoopControlStatement c => new IrLoopControl { SourceLine = c.SourceLine, IsExit = c is ExitStatement, Label = c.Label, Condition = c.Condition },
-        WaitForStatement w => IrWait.From(w),
-        ReturnStatement r => new IrReturn { SourceLine = r.SourceLine, Value = r.Expression },
-        ProcedureCallStatement call => new IrCall(call) { SourceLine = call.SourceLine },
-        ISimpleStatement simple => new IrAction(simple) { SourceLine = simple.SourceLine },
+        WaitForStatement w => VhdlWaits.Of(w),
+        ReturnStatement r => new IrReturn { SourceLine = r.SourceLine, Value = r.Expression, Result = r.Expression is { } e ? new VhdlReturnResult(e) : null },
+        ProcedureCallStatement call => new IrCall(new VhdlProcedureCall(call)) { SourceLine = call.SourceLine },
+        ISimpleStatement simple => ActionOf(simple),
         _ => throw new InvalidOperationException($"no IR form for the statement {task.GetType().Name}"),
     };
+
+    // A statement that runs in one step: what it is, its text, condition and reads, and the statement itself as the step.
+    private static IrAction ActionOf(ISimpleStatement s) => new(
+        s switch
+        {
+            NullStatement => IrActionKind.Null,
+            ReportStatement => IrActionKind.Report,
+            AssertStatement => IrActionKind.Assert,
+            TextioCall => IrActionKind.Textio,
+            EndSimulationStatement => IrActionKind.Stop,
+            _ => throw new InvalidOperationException($"internal: the action {s.GetType().Name} (line {s.SourceLine}) has no IR kind"),
+        },
+        s switch
+        {
+            NullStatement => "null",
+            ReportStatement r => $"report {r.RawExpression}",
+            AssertStatement a => $"assert {a.ConditionString}",
+            TextioCall t => t.Procedure,
+            EndSimulationStatement e => $"std.env.{e.Procedure}",
+            _ => s.GetType().Name,
+        },
+        s,
+        () => (s as AssertStatement)?.Condition,
+        () => s switch
+        {
+            AssertStatement a => a.ReadItems,
+            ReportStatement r => r.ReadItems,
+            TextioCall t => t.ReadItems,
+            _ => [],
+        })
+    { SourceLine = s.SourceLine };
 }

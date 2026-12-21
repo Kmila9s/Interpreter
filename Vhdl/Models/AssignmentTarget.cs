@@ -34,7 +34,23 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
     private AssignmentTarget(ValuePath path) => Path = path;
 
     /// <inheritdoc/>
-    public override IReadOnlyList<AssignmentTarget> Elements => [this];
+    public IReadOnlyList<AssignmentTarget> Elements => [this];
+
+    /// <summary>The object targets <paramref name="target"/> writes, leftmost first: itself, or each element of an aggregate.</summary>
+    public static IReadOnlyList<AssignmentTarget> ElementsOf(Ir.IrTarget target) => target switch
+    {
+        AssignmentTarget single => single.Elements,
+        AggregateTarget aggregate => aggregate.Elements,
+        _ => throw new InvalidOperationException($"internal: the target {target.GetType().Name} is not a VHDL target"),
+    };
+
+    /// <summary>
+    /// Resolves <paramref name="lhs"/> against <paramref name="scope"/>: an aggregate of declared targets, or a
+    /// declared object with its selectors; null when it is neither.
+    /// </summary>
+    /// <exception cref="ValidationException">An element of an aggregate is undeclared, or a named choice is not a static index.</exception>
+    public static Ir.IrTarget? ResolveAny(string lhs, Interpreter.Vhdl.Analysis.AnalysisScope scope, int sourceLine) =>
+        (Ir.IrTarget?)AggregateTarget.TryParse(lhs, scope, sourceLine) ?? Resolve(lhs, scope);
 
     /// <inheritdoc/>
     internal override Interpreter.Ir.Statements.IrAssignTarget Describe(Ir.IrScope scope) =>

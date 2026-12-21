@@ -14,7 +14,7 @@ namespace Interpreter.Vhdl.Models;
 /// (the separate evaluator of v3.2.2 computed in doubles and rounded), and <c>time × real</c> rounds
 /// to the femtosecond (G131).
 /// </summary>
-public sealed partial class TimeExpr
+public sealed partial class TimeExpr : Interpreter.Ir.Statements.IIrTimeout
 {
     private readonly Ir.IrExpr _expr;
 

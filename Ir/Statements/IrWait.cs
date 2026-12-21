@@ -1,7 +1,5 @@
 using Interpreter.Ir.Expressions;
-using Parser.Models;
 using Interpreter.Engine.Execution;
-using Interpreter.Vhdl.Readers;
 
 namespace Interpreter.Ir.Statements;
 
@@ -12,53 +10,31 @@ namespace Interpreter.Ir.Statements;
 /// </summary>
 public sealed class IrWait : IrStatement
 {
-    private readonly Variable[] _sensitivity;
-    private readonly Variable[] _whole;
-    private readonly SensitivityPart[] _parts;
+    private readonly IIrWaitSensitivity _sensitivity;
     private readonly IrExpr? _condition;
-    private readonly Interpreter.Vhdl.Models.TimeExpr? _delay;   // a timeout read each time the wait runs (G112); null when fixed or none
+    private readonly IIrTimeout? _delay;     // a timeout read each time the wait runs (G112); null when fixed or none
     private readonly long _delayFs;
     private readonly bool _timed;
     private readonly bool _onEvents;
     private readonly bool _forever;
-    private readonly IrExpr[] _partReads;     // the parts' compiled names, compared at each event
-    private readonly bool _readsFormals;      // a subprogram's slot is among its objects: its signals depend on the call
+    private readonly string? _timeoutText;   // a fixed timeout as the front-end writes it
 
-    private IrWait(Variable[] sensitivity, Variable[] whole, SensitivityPart[] parts, IrExpr? condition,
-        Interpreter.Vhdl.Models.TimeExpr? delay, long delayFs, bool timed, bool conditional, bool forever)
+    /// <summary>A wait whose objects the front-end resolves (<paramref name="sensitivity"/>) and whose clauses are compiled.</summary>
+    internal IrWait(IIrWaitSensitivity sensitivity, IrExpr? condition, IIrTimeout? delay, long delayFs, bool timed, bool conditional, bool forever,
+        string? timeoutText)
     {
         _sensitivity = sensitivity;
-        _whole = whole;
-        _parts = parts;
         _condition = condition;
         _delay = delay;
         _delayFs = delayFs;
         _timed = timed;
         _onEvents = conditional;
         _forever = forever;
-        _partReads = [.. parts.Select(p => p.Value)];
-        _readsFormals = sensitivity.Any(v => v.SlotOwner is Interpreter.Vhdl.Models.SubprogramBody);
-    }
-
-    /// <summary>The wait the front-end read.</summary>
-    internal static IrWait From(WaitForStatement w) =>
-        new([.. w.Sensitivity], [.. w.WholeSignals], [.. w.Parts], w.Condition, w.Delay, w.DelayFs, w.IsTimed, w.IsCondition, w.IsTerminal)
-        { SourceLine = w.SourceLine };
-
-    /// <summary>
-    /// <c>wait on</c> the whole <paramref name="signals"/> and the signal <paramref name="parts"/> at <paramref name="line"/>
-    /// (a bare <c>wait;</c> when there are none): the final wait of a process with a sensitivity list, or of the
-    /// equivalent process of a concurrent procedure call (LRM 11.4).
-    /// </summary>
-    internal static IrWait OnSignals(IEnumerable<Variable> signals, IReadOnlyList<SensitivityPart> parts, int line)
-    {
-        Variable[] whole = [.. signals.Distinct()];
-        Variable[] all = [.. whole.Concat(parts.Select(p => p.Signal)).Distinct()];
-        return new(all, whole, [.. parts], null, null, 0, false, all.Length > 0, all.Length == 0) { SourceLine = line };
+        _timeoutText = timeoutText;
     }
 
     /// <summary>The objects whose change resumes it (the <c>on</c> list, or those the <c>until</c> condition reads).</summary>
-    public IReadOnlyList<IrSignal> On => [.. _sensitivity.Select(v => BoundScope.Resolve(v)).OfType<IrSignal>().Distinct()];
+    public IReadOnlyList<IrSignal> On => _sensitivity.On(BoundScope);
 
     /// <summary>The <c>until</c> condition, or null.</summary>
     public IrNode? Until => _condition?.RootIn(BoundScope);
@@ -82,10 +58,9 @@ public sealed class IrWait : IrStatement
         {
             if (_forever) return "wait";
             var parts = new List<string> { "wait" };
-            if (_condition is null && _parts.Length == 0 && _sensitivity.Length > 0) parts.Add("on " + string.Join(", ", _sensitivity.Select(v => v.Name)));
-            else if (_parts.Length > 0) parts.Add("on " + string.Join(", ", _whole.Select(v => v.Name).Concat(_parts.Select(p => p.Text))));
+            if (_sensitivity.OnText(_condition is not null) is { } on) parts.Add("on " + on);
             if (_condition is { } c) parts.Add("until " + c.Text);
-            if (_timed) parts.Add($"for {(TimeoutFs is long fs ? Interpreter.Vhdl.Models.PhysicalTime.Readable((ulong)fs) : "…")}");
+            if (_timed) parts.Add($"for {(TimeoutFs is not null ? _timeoutText : "…")}");
             return string.Join(" ", parts);
         }
     }
@@ -112,42 +87,29 @@ public sealed class IrWait : IrStatement
     /// </summary>
     internal bool Holds(Values.EvalContext ctx) => _condition is null ? _onEvents : _condition.Holds(ctx);
 
-    /// <summary>
-    /// The signals of this run that resume it, resolved where it suspends (<paramref name="ctx"/> holds the calls it is in,
-    /// v3.2.7 C5, G147): a signal formal of a procedure stands for its actual's signal, and one bound to a part of a
-    /// signal (<c>wait on c</c> with <c>c => v(0)</c>) for the signals that part reads, compared like a part named in the
-    /// <c>on</c> list. Without a formal it is the same in every suspension of a run, so it is resolved once per run.
-    /// </summary>
-    internal WaitKeys Resolve(Values.EvalContext ctx)
-    {
-        if (ctx.Store is not { } store) return default;
-        if (!_readsFormals && _resolved is { } known && ReferenceEquals(known.Store, store)) return known.Keys;
-        var all = new List<IrSignal>(_sensitivity.Length);
-        var whole = new List<IrSignal>(_sensitivity.Length);
-        List<IrExpr>? parts = null;
-        foreach (var v in _sensitivity)
-        {
-            if (Interpreter.Vhdl.Models.Activation.PartReadOf(ctx.Activation, v) is { } actual)
-            {
-                foreach (var o in IrReads.Objects(actual.Postfix)) Add(all, store.SignalOf(ctx.ObjectOf(o)));
-                (parts ??= [.. _partReads]).Add(actual);
-                continue;
-            }
-            var key = store.SignalOf(ctx.ObjectOf(v));
-            Add(all, key);
-            if (_parts.Length == 0 || _whole.Contains(v)) Add(whole, key);
-        }
-        var keys = new WaitKeys([.. all], [.. whole], parts is null ? _partReads : [.. parts]);
-        if (!_readsFormals) _resolved = new Resolved(store, keys);
-        return keys;
+    /// <summary>The signals of this run that resume it, resolved where it suspends (<see cref="IIrWaitSensitivity.Resolve"/>).</summary>
+    internal WaitKeys Resolve(Values.EvalContext ctx) => _sensitivity.Resolve(ctx);
+}
 
-        static void Add(List<IrSignal> to, IrSignal? key) { if (key is not null && !to.Contains(key)) to.Add(key); }
-    }
+/// <summary>
+/// The objects a <see cref="IrWait"/> waits on, as the front-end resolves them (v3.3.1 F): described, written, and the
+/// signals of a run, where a formal of a subprogram stands for its actual.
+/// </summary>
+internal interface IIrWaitSensitivity
+{
+    /// <summary>The objects whose change resumes it, in <paramref name="scope"/>.</summary>
+    IReadOnlyList<IrSignal> On(IrScope scope);
+    /// <summary>The <c>on</c> list as written (without <c>on</c>), or null when it is not shown (an <c>until</c> condition reads its objects).</summary>
+    string? OnText(bool hasCondition);
+    /// <summary>The signals of the run in <paramref name="ctx"/> that resume it, where it suspends.</summary>
+    WaitKeys Resolve(Values.EvalContext ctx);
+}
 
-    // The keys of the last run that suspended here, when they cannot depend on a call (no subprogram slot in it). Replaced
-    // whole, so two runs at once each see a consistent pair (the loser of a race resolves again).
-    private sealed record Resolved(SignalStore Store, WaitKeys Keys);
-    private Resolved? _resolved;
+/// <summary>A <c>for</c> timeout that reads objects, evaluated when the wait runs (G112).</summary>
+internal interface IIrTimeout
+{
+    /// <summary>The timeout in fs now; false when the value read has no time unit.</summary>
+    bool TryEvaluateFs(Values.EvalContext ctx, out long fs);
 }
 
 /// <summary>

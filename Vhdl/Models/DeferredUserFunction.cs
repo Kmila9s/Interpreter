@@ -238,8 +238,8 @@ public class DeferredUserFunction : IDeferredOperand
 
     private DATATYPES ResultType => ReturnType == DATATYPES.UNKNOWN ? DATATYPES.STD_LOGIC_VECTOR : ReturnType;
 
-    // The returned value without what fixes its range (Interpreter.Ir.Statements.ReturnedValue).
-    private static object? Value(object? returned) => returned is Interpreter.Ir.Statements.ReturnedValue r ? r.Value : returned;
+    // The returned value without what fixes its range (Interpreter.Vhdl.Lowering.ReturnedValue).
+    private static object? Value(object? returned) => returned is Interpreter.Vhdl.Lowering.ReturnedValue r ? r.Value : returned;
 
     /// <summary>
     /// The index range of the result when the return type is unconstrained (G125c): the returned
@@ -249,7 +249,7 @@ public class DeferredUserFunction : IDeferredOperand
     /// </summary>
     private (int Left, int Right, bool Downto)? ResultRange(Ir.Values.EvalContext ctx, object? returned, int length)
     {
-        if (returned is not Interpreter.Ir.Statements.ReturnedValue r || ReturnTypeSize > 0) return null;
+        if (returned is not Interpreter.Vhdl.Lowering.ReturnedValue r || ReturnTypeSize > 0) return null;
         if (r.ObjectRange is { } range) return range;
         if (!r.Concatenation || length == 0 || ResultTypeMarkIn(ctx) is not { } mark || !BitArrayIndexLeft.TryGetValue(mark, out int left)) return null;
         return (left, left + length - 1, false);

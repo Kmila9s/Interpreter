@@ -146,11 +146,11 @@ public class Operation : IAssignment {
         _rhs = rhs;
         IsVariableAssignment = assignOp == ":=";
         string targetName = lhs[..^TargetSelectors(lhs).Length].Trim();
-        Destination = Ir.IrTarget.Resolve(lhs, this.Variables, SourceLine)
+        Destination = Interpreter.Vhdl.Models.AssignmentTarget.ResolveAny(lhs, this.Variables, SourceLine)
             ?? throw new Parser.Models.ParserException($"no declaration for \"{targetName}\" (the target of '{RawData.Trim()}')", SourceLine, 0, targetName);
         if (Target?.Path.FieldError is { } fieldError)
             throw new Parser.Models.ParserException(fieldError, SourceLine, 0, lhs);
-        Result = Destination.Elements[0].Base;
+        Result = Interpreter.Vhdl.Models.AssignmentTarget.ElementsOf(Destination)[0].Base;
         RawData = rhs;
         if (!IsVariableAssignment)
         {
@@ -228,7 +228,7 @@ public class Operation : IAssignment {
     /// aggregate target, or nothing for a condition.
     /// </summary>
     public IEnumerable<Variable> WrittenObjects =>
-        Destination.Elements.Select(e => e.Base);
+        Interpreter.Vhdl.Models.AssignmentTarget.ElementsOf(Destination).Select(e => e.Base);
 
     /// <summary>
     /// G55: an aggregate target takes a value of exactly its total width when
