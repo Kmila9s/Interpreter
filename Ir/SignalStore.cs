@@ -38,7 +38,7 @@ internal sealed class SignalStore
         (uint)signal.Index < (uint)_values.Length && ReferenceEquals(_cells.SignalAt(signal.Index), signal) ? _values[signal.Index] : null;
 
     /// <summary>The design's objects as its front-end numbers them.</summary>
-    internal IrCells Layout => _cells;
+    internal IrCells Cells => _cells;
 
     /// <inheritdoc cref="IrCells.Objects"/>
     public IReadOnlyList<IrSignal> Objects => _cells.Objects;

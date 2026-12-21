@@ -31,7 +31,7 @@ public static class CaseChoice
         internal static Prepared Of(string value)
         {
             string text = Clean(value);
-            return new(text, HdlLiteral.TryParseInt(text, out long n) ? n : null);
+            return new(text, Ir.IrCodec.TryParseInt(text, out long n) ? n : null);
         }
     }
 

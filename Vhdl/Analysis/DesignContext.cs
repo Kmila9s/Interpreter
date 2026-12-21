@@ -6,7 +6,7 @@ namespace Interpreter.Vhdl.Analysis;
 /// What one load of a design knows (v3.2.7 C1): the registries that the scan and the parse fill and
 /// that lowering, elaboration and the run read. Each load creates its own (the front-end's
 /// <c>LoadDesign</c>/<c>AnalyzeEach</c>) and passes it explicitly to everything that reads it (v3.2.7 C3:
-/// <see cref="AnalysisScope"/> in the analysis, <see cref="Ir.IrDesign.Context"/> afterwards, the run's
+/// <see cref="AnalysisScope"/> in the analysis, <see cref="Ir.IrDesign.Runtime"/> afterwards, the run's
 /// <see cref="Ir.Values.EvalContext"/>) — so two loads never share or clear each other's state.
 /// </summary>
 public sealed class DesignContext : Interpreter.Ir.IrRuntime

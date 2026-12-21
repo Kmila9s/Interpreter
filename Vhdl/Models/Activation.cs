@@ -88,6 +88,12 @@ public sealed class Activation : Interpreter.Engine.Execution.IIrFrame
     /// <summary>The body this call runs.</summary>
     public SubprogramBody Body { get; }
 
+    IReadOnlyList<Ir.Statements.IrStatement> Interpreter.Engine.Execution.IIrFrame.Statements => Body.Statements;
+
+    string Interpreter.Engine.Execution.IIrFrame.Name => Body.Definition.Name;
+
+    string? Interpreter.Engine.Execution.IIrFrame.SourceFile => Body.Definition.SourceFile;
+
     /// <summary>
     /// A call of <paramref name="body"/>: <paramref name="formalCells"/> holds the cell of each formal
     /// (made before the call starts); <paramref name="copyOut"/> the actual each <c>out</c>/<c>inout</c>
@@ -98,12 +104,6 @@ public sealed class Activation : Interpreter.Engine.Execution.IIrFrame
     /// <paramref name="partActuals"/> the part of a signal each <c>out</c>/<c>inout</c> signal formal drives when its
     /// actual is one (<c>p(q(3))</c>).
     /// </summary>
-    IReadOnlyList<Ir.Statements.IrStatement> Interpreter.Engine.Execution.IIrFrame.Statements => Body.Statements;
-
-    string Interpreter.Engine.Execution.IIrFrame.Name => Body.Definition.Name;
-
-    string? Interpreter.Engine.Execution.IIrFrame.SourceFile => Body.Definition.SourceFile;
-
     internal Activation(SubprogramBody body, Variable[] formalCells,
         (int Formal, AssignmentTarget Target)[] copyOut, (int Formal, Ir.IrExpr Actual)[] refreshed,
         bool[]? actualObjects = null, AssignmentTarget?[]? partActuals = null)

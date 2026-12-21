@@ -7,7 +7,7 @@ namespace Interpreter.Ir;
 /// with its declared value, and how a value the store holds packed is handed to the front-end's readers. Static: it never
 /// holds a run's values (each run's <see cref="SignalStore"/> does).
 /// </summary>
-internal abstract class IrCells : IIrBoxing
+internal abstract class IrCells
 {
     /// <summary>The number of objects (the store's size).</summary>
     public abstract int Count { get; }

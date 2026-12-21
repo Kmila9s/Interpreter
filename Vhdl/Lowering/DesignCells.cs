@@ -58,27 +58,31 @@ internal sealed class DesignCells : IrCells
     }
 
     /// <inheritdoc />
-    public override IrValue Declared(IrSignal signal) => VhdlValues.Of(Cell(signal).Value, Cell(signal));
+    public override IrValue Declared(IrSignal signal)
+    {
+        var v = Cell(signal);
+        return VhdlValues.Of(v.Value, v);
+    }
 
     /// <inheritdoc />
     public override StoreCell NewCell(IrSignal signal)
     {
         var v = Cell(signal);
-        return new StoreCell(v.Value, VhdlTypes.KindOf(v), v.EnumLiterals, this);
+        return new StoreCell(v.Value, VhdlTypes.KindOf(v), v.EnumLiterals, Interpreter.Vhdl.Semantics.VhdlBoxing.Instance);
     }
 
     /// <inheritdoc />
     public override object Box(IrValue packed) => Interpreter.Vhdl.Semantics.VhdlBoxing.Instance.Box(packed);
 
     /// <inheritdoc />
-    /// <remarks>The whole signal's cell in the run's store, as its object holds the value (<see cref="Variable.Transform"/>).</remarks>
-    public override void WriteWhole(Ir.Values.EvalContext ctx, IrSignal signal, IrValue packed)
-    {
-        var o = Cell(signal);
-        object value = Box(packed);
-        if ((o.SlotOwner is DesignCells cells ? ctx.Store?.CellOf(cells, o.SlotIndex) : null) is { } cell) cell.Value = o.Transform(value);
-        else o.Value = value;
-    }
+    /// <remarks>The whole signal's cell in the run's store, as its object holds the value (the run's <c>Write</c>).</remarks>
+    public override void WriteWhole(Ir.Values.EvalContext ctx, IrSignal signal, IrValue packed) =>
+        Interpreter.Vhdl.Semantics.VhdlEvalMembers.Write(ctx, Cell(signal), Box(packed));
+
+    /// <summary><paramref name="cells"/> as this front-end's (every design it lowers holds a <see cref="DesignCells"/>).</summary>
+    /// <exception cref="InvalidOperationException"><paramref name="cells"/> comes from another front-end.</exception>
+    internal static DesignCells Of(IrCells cells) => cells as DesignCells
+        ?? throw new InvalidOperationException($"internal: the objects of a design lowered by another front-end ({cells.GetType().Name}) are not VHDL objects");
 }
 
 /// <summary>The VHDL objects behind a run's store and a design's cells (v3.3.1 G2: the store and the IR hold <see cref="IrCells"/>).</summary>
@@ -87,18 +91,18 @@ internal static class VhdlCellMembers
     extension(IrCells cells)
     {
         /// <summary>The object that holds <paramref name="signal"/>'s value.</summary>
-        public Variable Cell(IrSignal signal) => ((DesignCells)cells).Cell(signal);
+        public Variable Cell(IrSignal signal) => DesignCells.Of(cells).Cell(signal);
 
         /// <summary>The signal of <paramref name="cell"/>, an object of the design, or null.</summary>
-        public IrSignal? SignalOf(Variable cell) => ((DesignCells)cells).SignalOf(cell);
+        public IrSignal? SignalOf(Variable cell) => DesignCells.Of(cells).SignalOf(cell);
     }
 
     extension(SignalStore store)
     {
         /// <summary>The object that holds <paramref name="signal"/>'s value.</summary>
-        public Variable Cell(IrSignal signal) => store.Layout.Cell(signal);
+        public Variable Cell(IrSignal signal) => store.Cells.Cell(signal);
 
         /// <summary>The signal of <paramref name="cell"/>, an object of the design, or null.</summary>
-        public IrSignal? SignalOf(Variable cell) => store.Layout.SignalOf(cell);
+        public IrSignal? SignalOf(Variable cell) => store.Cells.SignalOf(cell);
     }
 }

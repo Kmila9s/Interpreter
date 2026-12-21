@@ -5,12 +5,12 @@ namespace Interpreter.Ir;
 
 /// <summary>
 /// Reading values as numbers (v3.3.1 G1b, out of the VHDL front-end's <c>FieldCodec</c>/<c>HdlLiteral</c>): the integer of
-/// a value, of a field's bits, an enumeration literal's position and an integer written as text. The single implementation;
-/// the front-end's helpers forward here.
+/// a value, of a field's bits, an enumeration literal's position and an integer written as text. The single implementation
+/// (the front-end calls it directly).
 /// </summary>
 public static class IrCodec
 {
-    /// <summary>Integer value of an evaluated operand (decimal text, number or boolean-free object).</summary>
+    /// <summary>Integer value of an evaluated operand: a number, a boolean (0/1) or decimal text (0 when none).</summary>
     public static long IntegerOf(object? value) => value switch
     {
         null => 0,
@@ -36,7 +36,7 @@ public static class IrCodec
 
     /// <summary>The integer of a field's bits, two's complement when <paramref name="signed"/> (0 for a metavalue).</summary>
     public static long IntegerOfBits(string bits, bool signed) =>
-        bits.All(c => c is '0' or '1') && LogicVector.TryToInteger(bits, signed, out var v) ? (long)v : 0;
+        !bits.AsSpan().ContainsAnyExcept('0', '1') && LogicVector.TryToInteger(bits, signed, out var v) ? (long)v : 0;
 
     /// <summary>Position of the literal <paramref name="value"/> in <paramref name="literals"/> (a raw number passes through), or 0.</summary>
     public static long EnumIndex(IReadOnlyList<string>? literals, object? value)

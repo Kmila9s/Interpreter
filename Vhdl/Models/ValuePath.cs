@@ -36,8 +36,7 @@ public sealed class ValuePath
         Base = baseVar;
         Steps = steps;
         _readName = $"{baseVar.Name}_path";
-        _isStatic = steps.OfType<IndexStep>()
-            .All(ix => ix.Left.StaticValue is not null && (ix.Right is null || ix.Right.StaticValue is not null));
+        _isStatic = steps.All(IsStaticStep);
     }
 
     private readonly string _readName;
@@ -176,7 +175,7 @@ public sealed class ValuePath
         if (Steps is [IndexStep { Left.StaticValue: int l } only])
             return only.Right is null ? (l, l) : only.Right.StaticValue is int r ? (l, r) : null;
         if (!HasField || Base.HasDeclaredRange
-            || Steps.Any(s => s is IndexStep { Left.StaticValue: null } or IndexStep { Right.StaticValue: null, Right: not null }))
+            || !Steps.All(IsStaticStep))
             return null;
         if (Resolve(ctx) is not { } span) return null;
         int size = Math.Max(Base.Size, span.Start + span.Width);

@@ -49,9 +49,9 @@ public static class FieldCodec
     /// <summary>Encodes <paramref name="value"/> as the <see cref="FieldSlot.Width"/> characters of <paramref name="field"/>.</summary>
     public static string Encode(FieldSlot field, object? value) => field.Kind switch
     {
-        FieldKind.Integer => IntegerBits(IntegerOf(value), field.Width),
+        FieldKind.Integer => IntegerBits(Ir.IrCodec.IntegerOf(value), field.Width),
         FieldKind.Boolean => Truth.Of(value) ? "1" : "0",
-        FieldKind.Enum => IntegerBits(EnumIndex(field.Shape.EnumLiterals, value), field.Width),
+        FieldKind.Enum => IntegerBits(Ir.IrCodec.EnumIndex(field.Shape.EnumLiterals, value), field.Width),
         FieldKind.Real => RealBits(value switch
         {
             double d => d,
@@ -101,9 +101,9 @@ public static class FieldCodec
     /// <summary>The value <see cref="Decode"/> would hold, without building a <see cref="Variable"/> (per-sample views).</summary>
     public static object DecodeValue(FieldSlot field, string bits) => field.Kind switch
     {
-        FieldKind.Integer => IntegerFrom(bits, field.Signed),
+        FieldKind.Integer => Ir.IrCodec.IntegerOfBits(bits, field.Signed),
         FieldKind.Boolean => bits == "1",
-        FieldKind.Enum => IntegerFrom(bits, signed: false) is var index
+        FieldKind.Enum => Ir.IrCodec.IntegerOfBits(bits, signed: false) is var index
                           && field.Shape.EnumLiterals is { } literals && index >= 0 && index < literals.Count
             ? literals[(int)index]
             : bits,
@@ -140,23 +140,8 @@ public static class FieldCodec
     public static string? Slice(object? recordValue, int offset, int width) =>
         recordValue?.ToString() is { } all && all.Length >= offset + width ? all.Substring(offset, width) : null;
 
-    /// <summary>Integer value of an evaluated operand (decimal text, number or boolean-free object).</summary>
-    public static long IntegerOf(object? value) => Ir.IrCodec.IntegerOf(value);
-
-    /// <summary>
-    /// The integer of a packed value (v3.2.6 R3): its own for an integer or a time (fs), 0/1 for a boolean, a
-    /// real rounded, anything else its text read as <see cref="IntegerOf(object?)"/> does (0 when none).
-    /// </summary>
-    public static long IntegerOf(Ir.IrValue? value) => Ir.IrCodec.IntegerOf(value);
-
     /// <summary><paramref name="value"/> as <paramref name="width"/> binary characters (two's complement, truncated).</summary>
     public static string IntegerBits(long value, int width) => LogicVector.FromInteger(value, width);
-
-    /// <summary>The integer of a field's bits (0 for a metavalue).</summary>
-    private static long IntegerFrom(string bits, bool signed) => Ir.IrCodec.IntegerOfBits(bits, signed);
-
-    /// <summary>Position of the literal <paramref name="value"/> in <paramref name="literals"/> (a raw number passes through), or 0.</summary>
-    public static long EnumIndex(IReadOnlyList<string>? literals, object? value) => Ir.IrCodec.EnumIndex(literals, value);
 
     /// <summary>
     /// Bits of a logic/vector value: literals lose their quotes.

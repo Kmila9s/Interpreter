@@ -15,7 +15,7 @@ public static class VhdlEvalMembers
     extension(EvalContext ctx)
     {
         /// <summary>The registries of the load the design comes from (the VHDL front-end's runtime).</summary>
-        public Interpreter.Vhdl.Analysis.DesignContext Design => (Interpreter.Vhdl.Analysis.DesignContext)ctx.Runtime;
+        public Interpreter.Vhdl.Analysis.DesignContext Design => VhdlDesignMembers.Load(ctx.Runtime);
 
         /// <summary>The innermost subprogram call running now (its outer ones are chained from it); null outside any.</summary>
         internal Activation? Activation
@@ -113,6 +113,11 @@ internal static class VhdlDesignMembers
     extension(IrDesign design)
     {
         /// <summary>The load the design comes from: its registries.</summary>
-        public Interpreter.Vhdl.Analysis.DesignContext Context => (Interpreter.Vhdl.Analysis.DesignContext)design.Runtime;
+        public Interpreter.Vhdl.Analysis.DesignContext Context => Load(design.Runtime);
     }
+
+    /// <summary><paramref name="runtime"/> as this front-end's load (every design it lowers runs on its <c>DesignContext</c>).</summary>
+    /// <exception cref="InvalidOperationException"><paramref name="runtime"/> comes from another front-end.</exception>
+    internal static Interpreter.Vhdl.Analysis.DesignContext Load(IrRuntime runtime) => runtime as Interpreter.Vhdl.Analysis.DesignContext
+        ?? throw new InvalidOperationException($"internal: a design lowered by another front-end ({runtime.GetType().Name}) has no VHDL load");
 }
