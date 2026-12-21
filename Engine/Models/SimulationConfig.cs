@@ -1,4 +1,4 @@
-using Interpreter.Vhdl.Models;
+using Interpreter.Ir;
 
 namespace Interpreter.Engine.Models;
 
@@ -75,7 +75,7 @@ public class ClockConfig
     public required Ir.IrSignal Signal { get; init; }
 
     /// <summary>The half period, in femtoseconds: the clock toggles at every multiple of it.</summary>
-    public ulong HalfPeriodFs { get; init; } = PhysicalTime.FsPerNs;
+    public ulong HalfPeriodFs { get; init; } = IrTime.FsPerNs;
 
     /// <summary>
     /// Initial state of the clock ('0' or '1').

@@ -1,4 +1,4 @@
-using Interpreter.Vhdl.Models;
+using Interpreter.Ir;
 
 
 namespace Interpreter.Engine;
@@ -15,7 +15,7 @@ public static class VcdFormat
     /// is a whole picosecond, as GHDL writes it, else <c>1fs</c> (G103). <c>FsPerUnit</c> divides an instant into the unit.
     /// </summary>
     public static (string Unit, ulong FsPerUnit) Timescale(IEnumerable<ulong> instantsFs) =>
-        instantsFs.All(t => t % (ulong)PhysicalTime.FsPerPs == 0) ? ("1ps", (ulong)PhysicalTime.FsPerPs) : ("1fs", 1UL);
+        instantsFs.All(t => t % (ulong)IrTime.FsPerPs == 0) ? ("1ps", (ulong)IrTime.FsPerPs) : ("1fs", 1UL);
 
     /// <summary>
     /// The identifier of column <paramref name="index"/> (0, 1, …): printable ASCII from <c>!</c> to <c>~</c>, a base-94
