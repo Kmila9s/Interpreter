@@ -99,16 +99,17 @@ public static class FieldCodec
     }
 
     /// <summary>The value <see cref="Decode"/> would hold, without building a <see cref="Variable"/> (per-sample views).</summary>
-    public static object DecodeValue(FieldSlot field, string bits) => field.Kind switch
+    public static object DecodeValue(FieldSlot field, string bits) =>
+        Ir.IrCodec.DecodeField(ClassOf(field.Kind), bits, field.Signed, field.Shape.EnumLiterals);
+
+    /// <summary>The IR class a field's bits decode as (<see cref="Ir.IrCodec.DecodeField"/>): logic, vectors and records stay bits.</summary>
+    private static Ir.IrTypeKind ClassOf(FieldKind kind) => kind switch
     {
-        FieldKind.Integer => Ir.IrCodec.IntegerOfBits(bits, field.Signed),
-        FieldKind.Boolean => bits == "1",
-        FieldKind.Enum => Ir.IrCodec.IntegerOfBits(bits, signed: false) is var index
-                          && field.Shape.EnumLiterals is { } literals && index >= 0 && index < literals.Count
-            ? literals[(int)index]
-            : bits,
-        FieldKind.Real => bits.Length == 64 && bits.All(c => c is '0' or '1') ? BitConverter.Int64BitsToDouble(Convert.ToInt64(bits, 2)) : 0.0,
-        _ => bits,
+        FieldKind.Integer => Ir.IrTypeKind.Integer,
+        FieldKind.Boolean => Ir.IrTypeKind.Boolean,
+        FieldKind.Enum => Ir.IrTypeKind.Enum,
+        FieldKind.Real => Ir.IrTypeKind.Real,
+        _ => Ir.IrTypeKind.LogicVector,
     };
 
     /// <summary>
