@@ -32,4 +32,10 @@ public abstract class IrRuntime
     /// procedures it calls) has from elaboration (G150), owned by <paramref name="owner"/>.
     /// </summary>
     internal abstract void DeclareDrivers(object owner, IReadOnlyList<IrStatement> body, EvalContext ctx, SignalScheduler scheduler);
+
+    /// <summary>
+    /// The interface (ports and generics, no body) of the unit named <paramref name="unit"/> among the sources the load
+    /// scanned, or null when it knows none by that name (v3.3.2 G3: what an instance outside a design hierarchy elaborates).
+    /// </summary>
+    internal abstract IrDesign? UnitInterface(string unit);
 }

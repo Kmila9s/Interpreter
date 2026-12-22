@@ -98,6 +98,12 @@ public sealed class DesignContext : Interpreter.Ir.IrRuntime
     /// <inheritdoc />
     public override long CompileCount => Parser.Profile.CompileCount;
 
+    /// <inheritdoc />
+    internal override Interpreter.Ir.IrDesign? UnitInterface(string unit) =>
+        Entities.GetEntity(unit) is { } entity
+            ? Interpreter.Vhdl.Lowering.VhdlDesignAdapter.Interface(this, entity.Name, entity.Ports, entity.Generics)
+            : null;
+
     /// <summary>VHDL identifiers ignore case (LRM 15.4).</summary>
     public override Interpreter.Ir.IrNames Names => Interpreter.Ir.IrNames.CaseInsensitive;
 

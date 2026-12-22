@@ -202,9 +202,6 @@ public static class PackageSubtypeScanner
                 };
 
                 pkgDef.Types.TryRegister(def);
-#if DEBUG
-                Console.WriteLine($"[PackageSubtypeScanner] {pkgName}.{subName} = {baseTy}({high} downto {low})  width={width}");
-#endif
             }
 
             // Pass 3: record / enumeration / array types, parsed by the

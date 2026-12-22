@@ -1505,6 +1505,9 @@ public class VariableSyntetizer : ISControl
                 {
                     scalarLeft = customTypeDef.IsDownto ? customTypeDef.SubtypeRange.High : customTypeDef.SubtypeRange.Low;
                     scalarRange = (customTypeDef.SubtypeRange.Low, customTypeDef.SubtypeRange.High);
+                    // An integer's width is the bits its range needs (as `integer range 0 to 15` reads), not the count of values.
+                    VectorSize = RangeToBitWidth(customTypeDef.SubtypeRange.Low, customTypeDef.SubtypeRange.High);
+                    signedInt = customTypeDef.SubtypeRange.Low < 0;
                 }
                 // Inherit the subtype's declared range so signals of a
                 // subtype like `byte is std_logic_vector(7 downto 0)` index
@@ -2015,8 +2018,45 @@ public class VariableSyntetizer : ISControl
         int at = _streamer.Slice(_streamer.Position + 3, _streamer.Position + 4) is [{ Value: "(" }] ? 6 : 3;
         var name = _streamer.Slice(_streamer.Position + at, _streamer.Position + at + 1) is [var mark] ? mark.Value.ToLowerInvariant() : string.Empty;
         if (name == "real") return true;
-        return (_typeRegistry?.Get(name) ?? ParsedTypes.Get(name) ?? _comparator.Design.Packages.PackageType(name)) is
-            { Kind: TypeKind.Array } or { Kind: TypeKind.Subtype, BaseTypeName: "real" };
+        // An integer subtype (v3.3.2 G5, C8): with a range, or natural/positive (their range is the base's).
+        bool ranged = _streamer.Slice(_streamer.Position + at + 1, _streamer.Position + at + 2) is [{ Value: var next }]
+                      && next.Equals("range", StringComparison.OrdinalIgnoreCase);
+        var registered = _typeRegistry?.Get(name) ?? ParsedTypes.Get(name) ?? _comparator.Design.Packages.PackageType(name);
+        if (name is "natural" or "positive" || ranged && (name == "integer" || IsIntegerSubtype(registered))) return true;
+        return registered is { Kind: TypeKind.Array } or { Kind: TypeKind.Subtype, BaseTypeName: "real" };
+    }
+
+    /// <summary>True for a named integer subtype (<see cref="IntegerSubtype"/>).</summary>
+    private static bool IsIntegerSubtype(TypeDefinition? t) =>
+        t is { Kind: TypeKind.Subtype, BaseType: Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL }
+        && !t.BaseTypeName.Equals("real", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// v3.3.2 G5 (C8): <c>subtype small is integer range 0 to 15</c> (or of <c>natural</c>, <c>positive</c> or another
+    /// integer subtype) as a named integer subtype with its range, in an architecture or a package alike: its objects start
+    /// at its <c>'left</c> and take its width (before, the name was dropped and an object of it read as an opaque vector).
+    /// Null for any other base, or an integer subtype without a range (it stays its base type). The range is not enforced
+    /// on assignment (as for every scalar subtype, catalogued in «Pendientes»).
+    /// </summary>
+    private TypeDefinition? IntegerSubtype(string name)
+    {
+        var mark = PeekTypeMark();
+        bool integer = mark.Custom is null
+            ? mark.Name is "integer" or "natural" or "positive"
+            : IsIntegerSubtype(mark.Custom);
+        if (!integer) return null;
+        var subtype = ParseSubtypeIndication(mark);
+        if (subtype.ScalarRange is not { } range || subtype.ScalarLeft is not long left) return null;
+        int high = (int)range.High, low = (int)range.Low;
+        return new TypeDefinition
+        {
+            Name = name,
+            Kind = TypeKind.Subtype,
+            BaseType = Constants.DATATYPES.INTEGER,
+            BaseTypeName = mark.Custom?.BaseTypeName ?? "integer",
+            SubtypeRange = (high, low),
+            IsDownto = left == high && high != low,
+        };
     }
 
     /// <summary>
@@ -2074,7 +2114,7 @@ public class VariableSyntetizer : ISControl
         string subtypeName = _streamer.Current?.Value ?? string.Empty;
         _streamer.MoveNext(); // the name
         if (_streamer.Current?.Value.Equals("is", StringComparison.OrdinalIgnoreCase) == true) _streamer.MoveNext();
-        var named = ArraySubtype(subtypeName) ?? RealSubtype(subtypeName) ?? TryVectorSubtype(subtypeName);
+        var named = ArraySubtype(subtypeName) ?? RealSubtype(subtypeName) ?? IntegerSubtype(subtypeName) ?? TryVectorSubtype(subtypeName);
         while (_streamer.Current != null && _streamer.Current.Value != ";")
         {
             ParseTrace.Step(ref _iter, _streamer, _currentCt);

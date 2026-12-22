@@ -39,7 +39,7 @@ public sealed class TypeAttribute : IDeferredOperand
     /// </summary>
     internal long? StaticBound =>
         _argument is null && _scale is { Literals: null, Type: DATATYPES.INTEGER } && !_scale.Name.Equals("real", StringComparison.OrdinalIgnoreCase)
-            ? _attribute switch { "low" or "left" => _scale.Low, "high" or "right" => _scale.High, _ => null }
+            ? _attribute switch { "low" => _scale.Low, "high" => _scale.High, "left" => _scale.Left, "right" => _scale.Right, _ => null }
             : null;
 
     /// <summary>The attributes that take one argument.</summary>
@@ -72,8 +72,10 @@ public sealed class TypeAttribute : IDeferredOperand
             "pred" or "leftof" => _scale.At(_scale.PositionOf(arg, _line) - 1, _line),
             "image" => new Variable("TypeAttribute", _scale.Image(arg, _line), DATATYPES.STRING),
             "value" => _scale.At(_scale.PositionOf(arg?.ToString()?.Trim(), _line), _line),
-            "low" or "left" => _scale.At(_scale.Low, _line),
-            _ => _scale.At(_scale.High, _line),   // high, right
+            "low" => _scale.At(_scale.Low, _line),
+            "left" => _scale.At(_scale.Left, _line),
+            "right" => _scale.At(_scale.Right, _line),
+            _ => _scale.At(_scale.High, _line),   // high
         };
     }
 
@@ -95,8 +97,14 @@ public sealed class TypeAttribute : IDeferredOperand
         : throw new SimulationRuntimeException($"{_scale.Name}'{_attribute} needs an integer, got '{value}'", _line);
 
     /// <summary>The values of a scalar type: listed literals, or an integer range.</summary>
-    private sealed record Scale(string Name, IReadOnlyList<string>? Literals, DATATYPES Type, long Low, long High)
+    private sealed record Scale(string Name, IReadOnlyList<string>? Literals, DATATYPES Type, long Low, long High, bool Descending = false)
     {
+        /// <summary>The type's <c>'left</c>: its low bound, or its high one for a <c>downto</c> range.</summary>
+        public long Left => Descending ? High : Low;
+
+        /// <summary>The type's <c>'right</c>.</summary>
+        public long Right => Descending ? Low : High;
+
         private static readonly string[] Logic9 = [.. StdLogic.Values.Select(c => c.ToString())];
 
         public static Scale? Of(string type, PackageRegistry packages) => type.ToLowerInvariant() switch
@@ -109,9 +117,15 @@ public sealed class TypeAttribute : IDeferredOperand
             "natural" => new(type, null, DATATYPES.INTEGER, 0, int.MaxValue),
             "positive" => new(type, null, DATATYPES.INTEGER, 1, int.MaxValue),
             "real" => new(type, null, DATATYPES.INTEGER, long.MinValue, long.MaxValue),
-            _ => packages.LookupType(type) is { Kind: TypeKind.Enumeration, EnumValues: { Count: > 0 } values }
-                ? new(type, values, DATATYPES.INTEGER, 0, values.Count - 1)
-                : null,
+            _ => packages.LookupType(type) switch
+            {
+                { Kind: TypeKind.Enumeration, EnumValues: { Count: > 0 } values } => new(type, values, DATATYPES.INTEGER, 0, values.Count - 1),
+                // A named integer subtype (v3.3.2 G5): its range.
+                { Kind: TypeKind.Subtype, BaseType: DATATYPES.INTEGER or DATATYPES.NATURAL } t
+                    when !t.BaseTypeName.Equals("real", StringComparison.OrdinalIgnoreCase) && t.CallRange is null
+                    => new(type, null, DATATYPES.INTEGER, t.SubtypeRange.Low, t.SubtypeRange.High, t.IsDownto),
+                _ => null,
+            },
         };
 
         /// <summary>The position of <paramref name="value"/> in this type.</summary>
