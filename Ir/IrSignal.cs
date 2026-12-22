@@ -97,6 +97,12 @@ public sealed class IrSignal
 
     /// <summary>The type as its declaration names it, and whether several drivers resolve (v3.3.1 B).</summary>
     public IrType DeclaredType { get; init; } = IrType.Unknown;
+
+    /// <summary>
+    /// Where the object comes from in the design's hierarchy (v3.3.2 B): its scopes, its own name and its position there.
+    /// Null for an object that is not part of a design's hierarchy (a subprogram's, a loop parameter).
+    /// </summary>
+    public IrPlace? Place { get; init; }
     /// <summary>True for a vector read as a signed number (VHDL <c>signed</c>).</summary>
     public bool Signed { get; init; }
 

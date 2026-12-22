@@ -39,6 +39,9 @@ public sealed class DesignContext : Interpreter.Ir.IrRuntime
     /// <summary>The packages the scan and the parse found: their constants, types, subprograms and context clauses.</summary>
     public PackageRegistry Packages { get; } = new();
 
+    /// <summary>The instances the elaboration inlined, to place each flat object back in its scope (v3.3.2 B).</summary>
+    public ElaborationScopes Scopes { get; } = new();
+
     /// <summary>The entities the scan found, by name.</summary>
     public EntityRegistry Entities { get; }
 

@@ -48,6 +48,12 @@ public sealed class IrDesign
     /// <summary>The components and entities the body instantiates, in source order (v3.2.4 D).</summary>
     public IReadOnlyList<IrInstance> Instances { get; init; } = [];
 
+    /// <summary>
+    /// The scopes of the flattened design (v3.3.2 B): every inlined instance, generate copy and block, in order, also an
+    /// empty one. Only the top node when nothing was inlined. Each object's own place is its <see cref="IrSignal.Place"/>.
+    /// </summary>
+    public IrScopeNode ScopeTree { get; init; } = new(null, []);
+
     /// <summary>The concurrent units, in declaration order, generates unrolled.</summary>
     public IReadOnlyList<IrProcess> Processes { get; init; } = [];
 

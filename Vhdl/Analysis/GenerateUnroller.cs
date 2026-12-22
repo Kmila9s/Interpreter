@@ -19,8 +19,11 @@ namespace Interpreter.Vhdl.Analysis;
 /// </summary>
 internal static class GenerateUnroller
 {
-    /// <summary>The unrolled declarative part and body, and the local names it added (already prefixed).</summary>
-    public sealed record Result(string Decl, string Body, List<string> NewLocals);
+    /// <summary>
+    /// The unrolled declarative part and body, the local names it added (already prefixed) and the prefix of each copy of a
+    /// for or if generate, in order (<c>g__0__</c>, <c>small__</c>; v3.3.2 B: a copy is a scope even when it declares nothing).
+    /// </summary>
+    public sealed record Result(string Decl, string Body, List<string> NewLocals, List<(string Prefix, bool Block)> Copies);
 
     private static readonly Regex HeadRe = new(@"(?<label>\b[A-Za-z]\w*)\s*:\s*(?<kind>for|if|case)\b", RegexOptions.IgnoreCase);
     /// <summary>A branch boundary of an if generate (<c>elsif C generate</c>, <c>else generate</c>), outside literals and nesting.</summary>
@@ -44,8 +47,9 @@ internal static class GenerateUnroller
     {
         var declSb = new StringBuilder(decl);
         var locals = new List<string>();
-        string unrolled = UnrollRegion(body, lookup, declSb, locals);
-        return new Result(declSb.ToString(), unrolled, locals);
+        var copies = new List<(string, bool)>();
+        string unrolled = UnrollRegion(body, lookup, declSb, locals, copies);
+        return new Result(declSb.ToString(), unrolled, locals, copies);
     }
 
     /// <summary>One generate statement: its span, label, kind, header, body and the body split at its own <c>begin</c>.</summary>
@@ -116,7 +120,7 @@ internal static class GenerateUnroller
         return (string.Empty, inner);
     }
 
-    private static string UnrollRegion(string text, Func<string, string?> lookup, StringBuilder declSb, List<string> locals)
+    private static string UnrollRegion(string text, Func<string, string?> lookup, StringBuilder declSb, List<string> locals, List<(string, bool)> copies)
     {
         var sb = new StringBuilder();
         int cursor = 0;
@@ -128,6 +132,8 @@ internal static class GenerateUnroller
             string original = text[g.Start..g.End];
             string? parameter;
             List<long> iterations;
+            // A case generate's alternative is a scope of its own only with its own label (GHDL dumps no unlabelled one).
+            bool scoped = !g.IsCase;
             if (HasBranches(g))
             {
                 // if … elsif … else generate / case … generate (G80): elaborated to the one
@@ -165,15 +171,77 @@ internal static class GenerateUnroller
                     declSb.AppendLine(CultureInfo.InvariantCulture, $"  -- ↓ declarations of generate {g.Label}{suffix}");
                     declSb.Append(VhdlUnitText.RenameTokens(decl, map));
                 }
-                string copy = VhdlUnitText.RenameTokens(statements, map);
+                string copy = RenameBlockLocals(VhdlUnitText.RenameTokens(statements, map), copies);
                 sb.AppendLine();
                 sb.AppendLine(CultureInfo.InvariantCulture, $"  -- ↓ generate {g.Label}{suffix}");
-                sb.Append(UnrollRegion(copy, lookup, declSb, locals));
+                if (scoped) copies.Add((prefix, false));
+                sb.Append(UnrollRegion(copy, lookup, declSb, locals, copies));
                 sb.AppendLine();
             }
         }
         sb.Append(text, cursor, text.Length - cursor);
         return sb.ToString();
+    }
+
+    private static readonly Regex BlockHeadRe = new(@"(?<label>\b[A-Za-z]\w*)\s*:\s*block\b", RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// <paramref name="copy"/> (the statements of one copy of a generate, labels already renamed) with the declarations of each
+    /// of its blocks renamed after the block (<c>g__0__b</c>'s <c>u</c> → <c>g__0__b__u</c>), inside the block only (v3.3.2 B):
+    /// each copy's block declares objects of its own (LRM 14.5.3), where the flattened text had one object for every copy.
+    /// Nested blocks follow; each block is recorded as a scope.
+    /// </summary>
+    private static string RenameBlockLocals(string copy, List<(string, bool)> copies, string outer = "")
+    {
+        string masked = VhdlText.MaskStringLiterals(copy);
+        var nested = Generates(copy).ToList();
+        var sb = new StringBuilder();
+        int cursor = 0;
+        foreach (Match head in BlockHeadRe.Matches(masked))
+        {
+            if (head.Index < cursor || nested.Any(g => head.Index > g.Start && head.Index < g.End)) continue;
+            int open = head.Index + head.Length;
+            if (BlockSpan(masked, open) is not var (begin, end)) continue;
+            // A nested block is named inside its parent (`g__0__b__inner`); the outermost already carries the copy's prefix.
+            var label = head.Groups["label"];
+            string name = outer + label.Value, prefix = name + "__";
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var local in LocalNames(copy[open..begin]).Distinct()) map[local] = prefix + local;
+            copies.Add((prefix, true));
+            sb.Append(copy, cursor, label.Index - cursor).Append(name).Append(copy, label.Index + label.Length, open - label.Index - label.Length);
+            sb.Append(VhdlUnitText.RenameTokens(copy[open..begin], map));
+            sb.Append(RenameBlockLocals(VhdlUnitText.RenameTokens(copy[begin..end], map), copies, prefix));
+            // `end block [label];` names the block as its head does.
+            int semi = masked.IndexOf(';', end);
+            cursor = semi < 0 ? end : semi + 1;
+            sb.Append(VhdlUnitText.RenameTokens(copy[end..cursor], new(StringComparer.OrdinalIgnoreCase) { [label.Value] = name }));
+        }
+        sb.Append(copy, cursor, copy.Length - cursor);
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The block opened just before <paramref name="from"/> in <paramref name="masked"/>: where its own <c>begin</c> starts and
+    /// where its <c>end block</c> starts; null when the text does not close it.
+    /// </summary>
+    private static (int Begin, int End)? BlockSpan(string masked, int from)
+    {
+        int depth = 0, begin = -1;
+        for (var m = NestingRe.Match(masked, from); m.Success; m = m.NextMatch())
+        {
+            string kw = m.Groups[1].Value.ToLowerInvariant(), closer = m.Groups[2].Value.ToLowerInvariant();
+            if (kw == "begin") { if (depth == 0 && begin < 0) begin = m.Index; }
+            else if (kw == "end")
+            {
+                if (closer is "" or "process" or "block" or "function" or "procedure" or "generate")
+                {
+                    if (depth == 0) return begin < 0 || closer is not ("block" or "") ? null : (begin, m.Index);
+                    depth--;
+                }
+            }
+            else depth++;
+        }
+        return null;
     }
 
     /// <summary>The names <paramref name="decl"/> declares: objects, aliases, subprograms and types.</summary>

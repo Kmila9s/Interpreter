@@ -15,8 +15,11 @@ internal static class VhdlTypes
     /// <param name="numericIsBit">The load's <see cref="Interpreter.Vhdl.Analysis.PackageRegistry.NumericIsBit"/>, for the starting
     /// bits of a record's leaves (<see cref="IrRecordLeaf.InitialBits"/>); objects of a subprogram take numeric_std's.</param>
     /// <param name="origin">The package that declares the object's type (<see cref="IrType.Origin"/>), when the caller placed it.</param>
-    public static IrSignal SignalOf(Variable v, IrObjectKind kind, IrPortMode? mode = null, bool numericIsBit = false, string? origin = null) => new()
+    /// <param name="place">Where the object comes from in the design's hierarchy (<see cref="IrSignal.Place"/>).</param>
+    public static IrSignal SignalOf(Variable v, IrObjectKind kind, IrPortMode? mode = null, bool numericIsBit = false, string? origin = null,
+        IrPlace? place = null) => new()
     {
+        Place = place,
         Name = v.Name,
         Kind = kind,
         PortMode = kind == IrObjectKind.Port ? ModeOf(v.PortType) : mode,

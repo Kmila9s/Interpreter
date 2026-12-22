@@ -103,6 +103,16 @@ public class GenerateBlock : ISControl
     /// </summary>
     public List<Variable> Locals { get; } = [];
 
+    /// <summary>
+    /// The name prefix of each copy of the body that elaboration keeps (<c>g__0__</c>, <c>small__</c>), in order: a scope of
+    /// the design even when it declares nothing (v3.3.2 B).
+    /// </summary>
+    public List<string> Copies { get; } = [];
+
+    /// <summary>The <see cref="Copies"/> of every (nested) generate of <paramref name="tasks"/>, outer ones first.</summary>
+    public static IEnumerable<string> CopiesOf(IEnumerable<object> tasks) =>
+        tasks.OfType<GenerateBlock>().SelectMany(g => g.Copies.Concat(CopiesOf(g.Tasks)));
+
     /// <summary>The <see cref="Locals"/> of every (nested) generate of <paramref name="tasks"/>.</summary>
     public static IEnumerable<Variable> LocalsOf(IEnumerable<object> tasks) =>
         tasks.OfType<GenerateBlock>().SelectMany(g => g.Locals.Concat(LocalsOf(g.Tasks)));
@@ -328,6 +338,7 @@ public class GenerateBlock : ISControl
         Variable loopVar = new(LoopVariableName, iterationValue.ToString(CultureInfo.InvariantCulture), Constants.DATATYPES.INTEGER) { IsConstant = true };
         _parameters = new Dictionary<string, string>(_outer, StringComparer.OrdinalIgnoreCase) { [LoopVariableName] = iterationValue.ToString(System.Globalization.CultureInfo.InvariantCulture) };
         _copy = $"{_outerCopy}{Label}__{iterationValue}__";
+        Copies.Add(_copy);
         var iterationVariables = _variables.With([.. _variables, loopVar]);
 
         // Create a new token stream from body tokens
@@ -468,6 +479,7 @@ public class GenerateBlock : ISControl
 
         if (conditionTrue)
         {
+            Copies.Add($"{_outerCopy}{Label}__");
             // Parse body as we would for for-generate
             List<Token> bodyTokens = CollectBodyTokens();
             if (bodyTokens.Count > 0)

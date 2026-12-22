@@ -91,10 +91,19 @@ public static class VhdlDesignAdapter
         var cells = new Dictionary<IrSignal, Variable>();
         var scope = new VhdlScope();
         bool numericIsBit = entity.Design.Packages.NumericIsBit;
+        // The objects of the top in order — its ports, then its own signals (the inlined ones hold the separator) — to place
+        // every flat object back in its scope (v3.3.2 B).
+        var places = entity.Design.Scopes;
+        // The copies of the generates the parser elaborates itself (those without declarations): scopes, even empty.
+        foreach (var copy in GenerateBlock.CopiesOf(arch?.Tasks ?? [])) places.RegisterCopy(copy);
+        List<string> topNames = [.. entity.Ports.Where(p => p is not null).Select(p => p.Name),
+            .. (arch?.Signals ?? []).Select(s => s.Name).Where(n => !n.Contains("__", StringComparison.Ordinal))];
         IrSignal Lower(Variable v, IrObjectKind kind)
         {
             var signal = VhdlTypes.SignalOf(v, kind, numericIsBit: numericIsBit,
-                origin: kind == IrObjectKind.Port ? TypeOrigin(entity.Design, entity.Visibility, v) : null);
+                origin: kind == IrObjectKind.Port ? TypeOrigin(entity.Design, entity.Visibility, v) : null,
+                // An implicit signal (`S'delayed(T)`) is no declared object: it has no place in a scope (GHDL dumps none).
+                place: kind is IrObjectKind.Port or IrObjectKind.Signal or IrObjectKind.Constant && v is not ImplicitSignal ? places.Place(v.Name, topNames) : null);
             cells[signal] = v;
             scope.Bind(v, signal);
             return signal;
@@ -156,6 +165,8 @@ public static class VhdlDesignAdapter
             Language = LanguageId,
             Logic = Interpreter.Vhdl.Semantics.Std1164.Instance,
             Name = entity.Name,
+            ScopeTree = places.Tree(ports.Concat(signals).Select(s => s.Place).OfType<IrPlace>(),
+                flat => ports.Concat(signals).Any(s => string.Equals(s.Name, flat, StringComparison.OrdinalIgnoreCase))),
             Ports = ports,
             Generics = generics,
             Signals = signals,

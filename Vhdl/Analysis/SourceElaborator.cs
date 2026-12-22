@@ -208,6 +208,7 @@ public sealed partial class SourceElaborator
 
         var specs = arch.Specs;
         var unrolled = GenerateUnroller.Unroll(decl, body, Lookup(design.Packages, decl, generics));
+        foreach (var (copy, block) in unrolled.Copies) design.Scopes.RegisterCopy(pathPrefix + copy, block);   // v3.3.2 B
         // Statement lines map back to the file only while the text is the file's: an
         // unrolled generate repeats its statements, so its body gets no origin (G82).
         bool linesExact = unrolled.Body == body;
@@ -314,6 +315,10 @@ public sealed partial class SourceElaborator
                         throw new ParserException($"inout port \"{kv.Key}\" of {label} must be associated with a signal or a part of one (\"{kv.Value.Trim()}\" is an expression; GHDL rejects it too)", 0, 0);
                     inoutActuals[kv.Key] = kv.Value.Trim();
                 }
+                // Where its objects go back to (v3.3.2 B): the ports in the entity's order, then its architecture's signals; an
+                // inout formal is its actual, a whole signal or a part of one.
+                design.Scopes.Register(aliasPrefix, pathPrefix, label, child.Name, [.. child.Ports, .. childArch.LocalSignals],
+                    [.. inoutActuals.Concat(inoutParts).Select(kv => (kv.Key, kv.Value))]);
                 foreach (var kv in portMappings)
                     rename[FormalBase(kv.Key)] = inoutActuals.TryGetValue(kv.Key, out var actual) ? actual : aliasPrefix + FormalBase(kv.Key);
                 foreach (var formal in unassociated)
