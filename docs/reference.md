@@ -255,7 +255,7 @@ IR Namespace (Interpreter.Ir) - the language-neutral design the engine runs (Fas
 │                             evaluated against current values (v3.2.2); the single evaluator
 ├── IrPath                  - A part of a port (v(3), v(7 downto 4), p.lo) resolved once (v3.2.3)
 ├── DesignCells             - Owner of a design's runnable objects: IrSignal.Index, slot of each
-│                             object (v3.2.5); SignalOf
+│                             object (v3.2.5; bound with ObjectSlots, not on Variable, v3.3.2 G2); SignalOf
 ├── SignalStore             - Per run (v3.2.5): one cell per object index, created by
 │                             DeltaCycleEngine.Initialize(design, RunSeed); Read/Write as IrValue;
 │                             a StoreCell holds only the packed value and the front-end's mark of

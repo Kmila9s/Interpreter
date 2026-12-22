@@ -22,7 +22,7 @@ internal sealed class DesignCells : IrCells
         for (int i = 0; i < _signals.Length; i++) _signals[i].Index = i;
         // A design that runs owns its objects: while a run executes, their values are in its store (v3.2.5 D9).
         if (runnable)
-            for (int i = 0; i < _cells.Length; i++) (_cells[i].SlotOwner, _cells[i].SlotIndex) = (this, i);
+            for (int i = 0; i < _cells.Length; i++) Interpreter.Vhdl.Models.ObjectSlots.Bind(_cells[i], this, i);
         Objects = [.. objects];
     }
 

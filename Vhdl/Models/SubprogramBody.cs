@@ -11,7 +11,7 @@ namespace Interpreter.Vhdl.Models;
 /// A function's or procedure's body, compiled once (v3.2.5 D7) against <i>slots</i>: one object
 /// per formal, per local and per <c>for</c> parameter of the body. The compiled statements read and
 /// write the slots; each call runs with its own <see cref="Activation"/>, where each slot finds its
-/// cell (<see cref="Variable.SlotOwner"/>) — so a call never re-parses text, recursion has a frame
+/// cell (<see cref="ObjectSlots"/>) — so a call never re-parses text, recursion has a frame
 /// per level, and two processes inside the same procedure keep their own values.
 /// </summary>
 public sealed class SubprogramBody
@@ -157,7 +157,7 @@ public sealed class SubprogramBody
             .Select(l => (l.i, Interpreter.Vhdl.Analysis.ExpressionCompiler.Compile(l.local.CallInitial!, scope, definition.Body.FirstOrDefault()?.SourceLine ?? 0, l.local)))];
         body.SlotArray = [.. formals, .. locals, .. body.Loops];
         // Each slot reads its value in the current activation of this body (v3.2.5 D7).
-        for (int i = 0; i < body.SlotArray.Length; i++) (body.SlotArray[i].SlotOwner, body.SlotArray[i].SlotIndex) = (body, i);
+        for (int i = 0; i < body.SlotArray.Length; i++) ObjectSlots.Bind(body.SlotArray[i], body, i);
         body.PerCallFormals = [.. formals.Select((f, i) => (f, i)).Where(x => x.f.FormalRangePerCall).Select(x => x.i)];
         body.ShapedPerCall = new bool[body.SlotArray.Length];
         foreach (int f in body.PerCallFormals) body.ShapedPerCall[f] = true;

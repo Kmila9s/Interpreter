@@ -322,7 +322,7 @@ public static partial class StandardFunctions
     // (v3.2.7 C3b: its value is the run's).
     private static bool IsRealArgument(object arg) =>
         arg is double || arg is Variable { TypeMark: "real" }
-        || arg is Variable { SlotOwner: null } computed
+        || arg is Variable computed && computed.SlotOwner is null
             && (computed.Value is double || computed.Value is string t && Operator.IsRealText(t));
 
     /// <summary>
