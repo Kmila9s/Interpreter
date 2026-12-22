@@ -12,30 +12,34 @@ namespace Interpreter.Vhdl.Analysis;
 /// </summary>
 public sealed class ElaborationScopes
 {
-    private sealed record Entry(string Label, string Unit, IReadOnlyList<string> Names, string Parent, IReadOnlyList<(string Formal, string Actual)> Aliases);
+    private sealed record Entry(string Label, string Unit, IReadOnlyList<string> Names, string Parent, IReadOnlyList<InoutFormal> Aliases);
+
+    /// <summary>
+    /// An <c>inout</c> formal of an instance, which is its actual (written as the parent writes it: <c>bus</c>,
+    /// <c>data(7 downto 4)</c>); <paramref name="Range"/> is the formal's own declared range, null for a scalar or unknown.
+    /// </summary>
+    public sealed record InoutFormal(string Formal, string Actual, IrRange? Range);
 
     private const string Separator = "__";
     private readonly Dictionary<string, Entry> _byPrefix = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _order = [];
-    private readonly HashSet<string> _blocks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (bool Block, IReadOnlyList<string> Names)> _copies = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Records a copy of a generate, or a block (<paramref name="block"/>), whose objects are named <paramref name="prefix"/><c>name</c>
-    /// (a scope even when empty).
+    /// (a scope even when empty); <paramref name="names"/> are its declarations in order, where its objects sit.
     /// </summary>
-    public void RegisterCopy(string prefix, bool block = false)
+    public void RegisterCopy(string prefix, bool block = false, IReadOnlyList<string>? names = null)
     {
-        if (block) _blocks.Add(prefix);
-        if (!_order.Contains(prefix, StringComparer.OrdinalIgnoreCase)) _order.Add(prefix);
+        if (_copies.TryAdd(prefix, (block, names ?? []))) _order.Add(prefix);
     }
 
     /// <summary>
     /// Records the instance <paramref name="label"/> of <paramref name="unit"/> whose objects are named <paramref name="prefix"/><c>name</c>,
-    /// inside the scope of prefix <paramref name="parent"/>; each of <paramref name="aliases"/> is a formal that is its actual
-    /// (an <c>inout</c> port, written as the parent writes it: <c>bus</c>, <c>data(7 downto 4)</c>).
+    /// inside the scope of prefix <paramref name="parent"/>; each of <paramref name="aliases"/> is a formal that is its actual.
     /// </summary>
     public void Register(string prefix, string parent, string label, string unit, IReadOnlyList<string> names,
-        IReadOnlyList<(string Formal, string Actual)> aliases)
+        IReadOnlyList<InoutFormal> aliases)
     {
         // A label inside a generate copy arrives renamed (`g__0__u`): the scope is named by the author's label, its last part.
         int cut = label.LastIndexOf(Separator, StringComparison.Ordinal);
@@ -51,7 +55,8 @@ public sealed class ElaborationScopes
     {
         var (path, prefix, leaf) = Walk(flat);
         IReadOnlyList<string>? names = path.Count == 0 ? topNames
-            : path[^1].Kind == IrScopeKind.Instance && _byPrefix.TryGetValue(prefix, out var entry) ? entry.Names : null;
+            : path[^1].Kind == IrScopeKind.Instance && _byPrefix.TryGetValue(prefix, out var entry) ? entry.Names
+            : _copies.TryGetValue(prefix, out var copy) ? copy.Names : null;
         int order = names is null ? -1 : IndexOf(names, leaf);
         return new IrPlace(path, leaf, order < 0 ? int.MaxValue : order);
     }
@@ -69,7 +74,8 @@ public sealed class ElaborationScopes
         var aliases = new Dictionary<string, IReadOnlyList<IrAlias>>(StringComparer.OrdinalIgnoreCase);
         foreach (var (prefix, entry) in _byPrefix.Where(e => e.Value.Aliases.Count > 0))
             aliases[PathText(Walk(prefix + "x").Path)] = [.. entry.Aliases.Select(a =>
-                new IrAlias(a.Formal, IndexOf(entry.Names, a.Formal) is int i and >= 0 ? i : int.MaxValue, Target(entry.Parent, a.Actual, exists, 0, out var part), part))];
+                new IrAlias(a.Formal, IndexOf(entry.Names, a.Formal) is int i and >= 0 ? i : int.MaxValue, Target(entry.Parent, a.Actual, exists, 0, out var part), part)
+                { Range = a.Range })];
         return Node(null, paths, 0, "");
 
         IrScopeNode Node(IrScopeSegment? segment, List<IReadOnlyList<IrScopeSegment>> group, int depth, string path)
@@ -112,9 +118,18 @@ public sealed class ElaborationScopes
     }
 
     /// <summary>The scopes of <paramref name="flat"/>, the prefix of its innermost one and its leaf.</summary>
+    /// <summary>
+    /// True when <paramref name="name"/> is a flattened name (<c>a0__s</c>): an object of a scope inside the unit, not of the
+    /// unit itself. Underscores that end a name are Kmila's mark (a homograph's own name, <c>h_active__</c>), never a split.
+    /// </summary>
+    public static bool IsFlattened(string name) => name.TrimEnd('_').Contains(Separator, StringComparison.Ordinal);
+
     private (List<IrScopeSegment> Path, string Prefix, string Leaf) Walk(string flat)
     {
-        var tokens = flat.Split(Separator);
+        // A VHDL identifier never ends with an underscore: trailing ones are Kmila's own mark (GHDL-HOMOGRAPH gives the later
+        // homograph `h_active__`) and belong to the leaf.
+        string core = flat.TrimEnd('_'), mark = flat[core.Length..];
+        var tokens = core.Split(Separator);
         var path = new List<IrScopeSegment>();
         string prefix = string.Empty;
         int i = 0;
@@ -135,12 +150,12 @@ public sealed class ElaborationScopes
             }
             else
             {
-                path.Add(new IrScopeSegment(token, _blocks.Contains(candidate) ? IrScopeKind.Block : IrScopeKind.Generate));
+                path.Add(new IrScopeSegment(token, _copies.TryGetValue(candidate, out var copy) && copy.Block ? IrScopeKind.Block : IrScopeKind.Generate));
                 prefix = candidate;
                 i++;
             }
         }
-        return (path, prefix, tokens[^1]);
+        return (path, prefix, tokens[^1] + mark);
     }
 
     /// <summary>

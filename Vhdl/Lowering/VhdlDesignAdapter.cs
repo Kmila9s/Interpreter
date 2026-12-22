@@ -97,7 +97,7 @@ public static class VhdlDesignAdapter
         // The copies of the generates the parser elaborates itself (those without declarations): scopes, even empty.
         foreach (var copy in GenerateBlock.CopiesOf(arch?.Tasks ?? [])) places.RegisterCopy(copy);
         List<string> topNames = [.. entity.Ports.Where(p => p is not null).Select(p => p.Name),
-            .. (arch?.Signals ?? []).Select(s => s.Name).Where(n => !n.Contains("__", StringComparison.Ordinal))];
+            .. (arch?.Signals ?? []).Select(s => s.Name).Where(n => !ElaborationScopes.IsFlattened(n))];
         IrSignal Lower(Variable v, IrObjectKind kind)
         {
             var signal = VhdlTypes.SignalOf(v, kind, numericIsBit: numericIsBit,

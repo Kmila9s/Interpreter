@@ -384,7 +384,7 @@ public class SignalHistory
             sb.AppendLine(CultureInfo.InvariantCulture, $"Signals: {_history.Count}, Total Samples: {TotalSamples}");
             sb.AppendLine();
 
-            foreach (var kvp in _history.OrderBy(k => k.Key.Name))
+            foreach (var kvp in _history.OrderBy(k => k.Key.Name, StringComparer.Ordinal))
             {
                 sb.AppendLine(CultureInfo.InvariantCulture, $"Signal: {kvp.Key.Name} ({kvp.Key.Type})");
                 foreach (var entry in kvp.Value)
@@ -416,7 +416,7 @@ public class SignalHistory
                 .ToList();
 
             // Header
-            var signals = _history.Keys.OrderBy(k => k.Name).ToList();
+            var signals = _history.Keys.OrderBy(k => k.Name, StringComparer.Ordinal).ToList();
             sb.Append("TimeFs,Delta");
             foreach (var signal in signals)
             {
@@ -441,286 +441,29 @@ public class SignalHistory
     }
 
     /// <summary>
-    /// Exports history to VCD (Value Change Dump) format for GTKWave visualization.
+    /// The scope tree of the recorded design (v3.3.2 C, <see cref="IrDesign.ScopeTree"/>): the scopes a VCD writes, also the
+    /// empty ones, and the <c>inout</c> formals each holds. The engine sets it from the design it runs; a history filled by
+    /// hand has none, and its signals go in the scopes their places name.
     /// </summary>
-    /// <param name="moduleName">The name of the module/entity.</param>
+    public IrScopeNode? Scopes { get; set; }
+
+    /// <summary>
+    /// Exports the history as VCD, the way GHDL dumps the design (v3.3.2 C, <see cref="VcdWriter"/>): one scope per
+    /// instance, generate copy and block inside <paramref name="moduleName"/>, objects in declaration order.
+    /// </summary>
+    /// <param name="moduleName">The name of the outermost scope (the design unit).</param>
     /// <param name="signalNames">
-    /// Only these signals (by name, case ignored; a record's fields go with their signal), or null for all of them (M4
-    /// from the UI). The time unit and the instants are those of the whole run, so a signal kept has the same changes.
+    /// Only these signals, by flat name (<c>a0__s</c>) or path (<c>a0.s</c>), compared by <see cref="Names"/> (a record's fields
+    /// go with their signal), or null for all of them (M4 from the UI). The time unit and the instants are those of the whole
+    /// run, so a signal kept has the same changes.
     /// </param>
     /// <returns>VCD formatted string.</returns>
     public string ExportToVcd(string moduleName, IReadOnlyCollection<string>? signalNames = null)
     {
         lock (_lock)
         {
-            // One sample per real instant: the value settled after its last delta, like GHDL's dump.
-            var allTimes = _history.Values
-                .SelectMany(h => h.Select(e => SimTime.Settled(e.Time.Fs)))
-                .Distinct()
-                .Order()
-                .ToList();
-            var (unit, fsPerUnit) = VcdFormat.Timescale(allTimes.Select(t => t.Fs));
-
-            var sb = new System.Text.StringBuilder();
-
-            // VCD Header
-            sb.AppendLine("$date");
-            sb.AppendLine(CultureInfo.InvariantCulture, $"   {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-            sb.AppendLine("$end");
-            sb.AppendLine("$version");
-            sb.AppendLine("   VHDL Interpreter v0.17.0");
-            sb.AppendLine("$end");
-            sb.AppendLine("$timescale");
-            sb.AppendLine(CultureInfo.InvariantCulture, $"   {unit}");
-            sb.AppendLine("$end");
-
-            // Variable definitions. Constants (`constant X : integer := ...;`)
-            // never change over sim-time so VCD viewers shouldn't carry them
-            // as $var entries — they'd render as flat straight lines and
-            // clutter the pane. Audit F-G-03 (2026-07-09).
-            var only = signalNames is null ? null : new HashSet<string>(signalNames, Names.Comparer);
-            var signals = _history.Keys
-                .Where(k => k.Kind != IrObjectKind.Constant && (only is null || only.Contains(k.Name)))
-                .OrderBy(k => k.Name)
-                .ToList();
-            sb.AppendLine(CultureInfo.InvariantCulture, $"$scope module {moduleName} $end");
-
-            // One column per dumped value: a signal, or each field of a record
-            // signal (inside a `$scope` named after it).
-            var columns = new List<VcdColumn>();
-            foreach (var signal in signals)
-                AppendColumns(sb, columns, signal, _history[signal] is { Count: > 0 } h ? h[^1].Value : null); // none: the run ended at 0 fs (G123)
-
-            sb.AppendLine("$upscope $end");
-            sb.AppendLine("$enddefinitions $end");
-
-            if (allTimes.Count == 0)
-            {
-                return sb.ToString();
-            }
-
-            // A record's columns are consecutive: read each signal's history, and its text, once per instant (S6).
-            IrSignal? lastSignal = null;
-            SimTime? lastTime = null;
-            IrValue? lastRaw = null;
-            string? lastText = null;
-            object? ValueOnce(VcdColumn column, SimTime time)
-            {
-                if (!ReferenceEquals(column.Signal, lastSignal) || time != lastTime)
-                    (lastSignal, lastTime, lastRaw, lastText) = (column.Signal, time, GetValueAtTime(column.Signal, time), null);
-                if (column.Field is not { } field) return lastRaw;
-                lastText ??= lastRaw?.ToString() ?? string.Empty;
-                return lastText.Length >= field.Offset + field.Width ? lastText.Substring(field.Offset, field.Width) : null;
-            }
-
-            // Initial values ($dumpvars)
-            sb.AppendLine("$dumpvars");
-            var lastValues = new object?[columns.Count];
-            for (int c = 0; c < columns.Count; c++)
-            {
-                var column = columns[c];
-                lastValues[c] = ValueOnce(column, allTimes[0]);
-                sb.AppendLine(CultureInfo.InvariantCulture, $"{column.Format(lastValues[c])}{column.Id}");
-            }
-            sb.AppendLine("$end");
-
-            // Value changes at each timestamp
-            foreach (var time in allTimes)
-            {
-                bool hasChanges = false;
-                var changes = new System.Text.StringBuilder();
-
-                for (int c = 0; c < columns.Count; c++)
-                {
-                    var column = columns[c];
-                    var currentValue = ValueOnce(column, time);
-                    var lastValue = lastValues[c];
-
-                    // Only output if value changed
-                    if (!Equals(currentValue, lastValue))
-                    {
-                        if (!hasChanges)
-                        {
-                            ulong vcdTime = time.Fs / fsPerUnit;
-                            sb.AppendLine(CultureInfo.InvariantCulture, $"#{vcdTime}");
-                            hasChanges = true;
-                        }
-
-                        changes.AppendLine(CultureInfo.InvariantCulture, $"{column.Format(currentValue)}{column.Id}");
-                        lastValues[c] = currentValue;
-                    }
-                }
-
-                if (hasChanges)
-                {
-                    sb.Append(changes);
-                }
-            }
-
-            return sb.ToString();
+            return VcdWriter.Write(_history, moduleName, signalNames, Names, Scopes);
         }
-    }
-
-    /// <summary>
-    /// One dumped value: which signal it reads, which part of it (<see cref="Field"/>) and how it is written
-    /// (<see cref="Format"/>).
-    /// </summary>
-    /// <remarks>
-    /// What the column compares and writes: the signal's packed value for a whole signal (null: none recorded;
-    /// v3.2.6 R3: read by its kind), the text of <see cref="Field"/>'s bits for a field of a record.
-    /// </remarks>
-    private sealed record VcdColumn(IrSignal Signal, string Id, (int Offset, int Width)? Field, Func<object?, string> Format);
-
-    /// <summary>The text of a value (empty for none): what a field of a record and an enumeration are read from.</summary>
-    private static string TextOf(IrValue? value) => value?.ToString() ?? string.Empty;
-
-    /// <summary>
-    /// Declares the column(s) of <paramref name="signal"/>: a record becomes a
-    /// <c>$scope</c> with one column per field (nested records as nested
-    /// scopes), integers are <c>integer 32</c> like GHDL, enumerations the
-    /// literal index, anything else keeps its width.
-    /// </summary>
-    private void AppendColumns(System.Text.StringBuilder sb, List<VcdColumn> columns, IrSignal signal, IrValue? lastValue)
-    {
-        if (signal.DeclaredType.RecordLeaves is { } leaves)
-        {
-            var open = new List<string>();
-            sb.AppendLine(CultureInfo.InvariantCulture, $"$scope module {signal.Name} $end");
-            foreach (var f in leaves)
-            {
-                string path = f.Path;
-                var scopes = path.Split('.')[..^1];
-                int keep = 0;
-                while (keep < open.Count && keep < scopes.Length && open[keep] == scopes[keep]) keep++;
-                for (int c = open.Count; c > keep; c--) sb.AppendLine("$upscope $end");
-                open.RemoveRange(keep, open.Count - keep);
-                for (int c = keep; c < scopes.Length; c++)
-                {
-                    sb.AppendLine(CultureInfo.InvariantCulture, $"$scope module {scopes[c]} $end");
-                    open.Add(scopes[c]);
-                }
-                var bits = (f.Offset, f.Width);
-                if (f.IsInteger)
-                    AddColumn(sb, columns, signal, "integer", 32, f.Name, bits,
-                        v => IntegerVcdValue(v is string text ? IrCodec.IntegerOfBits(text, f.Signed) : 0));
-                else
-                    AddColumn(sb, columns, signal, f.Width == 1 ? "wire" : "reg", f.Width, f.Name, bits,
-                        v => FormatVcdValue((string?)v, f.Width));
-            }
-            for (int c = open.Count; c >= 0; c--) sb.AppendLine("$upscope $end");
-            return;
-        }
-        if (signal.Type == IrTypeKind.Real)
-        {
-            AddColumn(sb, columns, signal, "real", 64, signal.Name, null, v => $"r{RealVcdText(RealOf((IrValue?)v))} ");
-            return;
-        }
-        if (signal.Type == IrTypeKind.Integer)
-        {
-            AddColumn(sb, columns, signal, "integer", 32, signal.Name, null, v => IntegerVcdValue(IrCodec.IntegerOf((IrValue?)v)));
-            return;
-        }
-        if (signal.EnumLiterals is { } literals)
-        {
-            // Enumeration: the literal's index in binary (GHDL does not dump enums).
-            int bits = Math.Max(signal.Width, 1);
-            AddColumn(sb, columns, signal, bits == 1 ? "wire" : "reg", bits, signal.Name, null,
-                v => FormatVcdValue(LogicVector.FromInteger(IrCodec.EnumIndex(literals, TextOf((IrValue?)v), Names), bits), bits));
-            return;
-        }
-        int width = GetSignalWidth(signal, TextOf(lastValue));
-        AddColumn(sb, columns, signal, width == 1 ? "wire" : "reg", width, signal.Name, null, v => FormatVcdValue((IrValue?)v, width));
-    }
-
-    private static void AddColumn(System.Text.StringBuilder sb, List<VcdColumn> columns, IrSignal signal,
-        string kind, int width, string name, (int Offset, int Width)? field, Func<object?, string> format)
-    {
-        string id = VcdFormat.Id(columns.Count);
-        sb.AppendLine(CultureInfo.InvariantCulture, $"$var {kind} {width} {id} {name} $end");
-        columns.Add(new VcdColumn(signal, id, field, format));
-    }
-
-    /// <summary>The real a real column dumps: the value's own, else its text read as one (0.0 when none or not a number).</summary>
-    private static double RealOf(IrValue? value) => value switch
-    {
-        null or { Kind: IrValueKind.None } => 0.0,
-        { Kind: IrValueKind.Real } => value.Value.Double,
-        _ => double.TryParse(value.Value.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d) ? d : 0.0,
-    };
-
-    /// <summary>An integer value as GHDL dumps it: shortest binary, 32-bit two's complement when negative.</summary>
-    private static string IntegerVcdValue(long n)
-    {
-        string bits = n < 0 ? LogicVector.FromInteger(n, 32) : Convert.ToString(n, 2);
-        return $"b{bits} ";
-    }
-
-    /// <summary>
-    /// A real as GHDL dumps it (v3.2.5 E): the shortest digits that read back to the same double, in
-    /// scientific form <c>d.ddd</c> with the exponent written only when it is not 0
-    /// (<c>2.75</c>, <c>1.23456789e5</c>, <c>1.0e-1</c>, <c>-1.7976931348623157e308</c>, <c>0.0</c>).
-    /// </summary>
-    internal static string RealVcdText(double d)
-    {
-        if (d == 0) return "0.0";
-        string r = Math.Abs(d).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
-        int exponent = 0, e = r.IndexOfAny(['E', 'e']);
-        if (e >= 0) { exponent = int.Parse(r[(e + 1)..], System.Globalization.CultureInfo.InvariantCulture); r = r[..e]; }
-        int dot = r.IndexOf('.');
-        string whole = dot < 0 ? r : r[..dot], all = whole + (dot < 0 ? string.Empty : r[(dot + 1)..]);
-        int lead = all.Length - all.TrimStart('0').Length;
-        string digits = all.Trim('0');
-        int exp10 = exponent + whole.Length - 1 - lead;
-        string mantissa = digits[0] + "." + (digits.Length > 1 ? digits[1..] : "0");
-        return (d < 0 ? "-" : string.Empty) + mantissa + (exp10 != 0 ? "e" + exp10.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty);
-    }
-
-    /// <summary>The width of a signal in bits: the declared one, else the length of its (bit-string) value.</summary>
-    private static int GetSignalWidth(IrSignal signal, string valueStr)
-    {
-        if (signal.Width > 0)
-            return signal.Width;
-
-        // Infer from value
-        if (string.IsNullOrEmpty(valueStr))
-            return 1;
-
-        // Check if it's a binary string
-        if (valueStr.All(c => c == '0' || c == '1' || c == 'X' || c == 'Z' || c == 'U'))
-            return valueStr.Length;
-
-        return 1;
-    }
-
-    /// <summary>Formats a value for VCD output.</summary>
-    private static string FormatVcdValue(IrValue? value, int width) => value switch
-    {
-        null or { Kind: IrValueKind.None } => FormatVcdValue((string?)null, width),
-        { Kind: IrValueKind.Boolean } => value.Value.Bool ? "1" : "0",
-        _ => FormatVcdValue(value.Value.ToString(), width),
-    };
-
-    /// <summary>A logic column's text (null: no value) as VCD bits.</summary>
-    private static string FormatVcdValue(string? valueStr, int width)
-    {
-        if (valueStr == null)
-            return width == 1 ? "x" : $"b{new string('x', width)} ";
-
-        // The nine logic states are written as they are (upper case, like GHDL);
-        // anything else is unknown.
-        static char Bit(char c) => IrLogic.IsState(c) ? IrLogic.Norm(c) : 'X';
-        if (width == 1)
-            return valueStr.Length == 1 ? Bit(valueStr[0]).ToString()
-                // A boolean is dumped as one bit, like GHDL (false → 0, true → 1).
-                : bool.TryParse(valueStr, out bool flag) ? (flag ? "1" : "0")
-                : "X";
-        // VCD format: bVALUE IDENTIFIER (note the space before identifier)
-        return string.Create(valueStr.Length + 2, valueStr, static (r, src) =>
-        {
-            r[0] = 'b';
-            for (int i = 0; i < src.Length; i++) r[i + 1] = Bit(src[i]);
-            r[^1] = ' ';
-        });
     }
 
     /// <summary>

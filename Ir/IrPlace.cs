@@ -59,4 +59,8 @@ public sealed record IrScopeNode(IrScopeSegment? Segment, IReadOnlyList<IrScopeN
 /// <param name="Order">Its position among the scope's objects (as <see cref="IrPlace.Order"/>).</param>
 /// <param name="Target">The flat name of the signal it is (<see cref="IrSignal.Name"/>); null when the front-end could not tell.</param>
 /// <param name="Part">The part of the target it is (indices as the target declares them); null for the whole target.</param>
-public sealed record IrAlias(string Leaf, int Order, string? Target, IrRange? Part);
+public sealed record IrAlias(string Leaf, int Order, string? Target, IrRange? Part)
+{
+    /// <summary>Its own declared range (the formal's, which a dump writes: <c>bus4[3:0]</c>); null for a scalar or when unknown.</summary>
+    public IrRange? Range { get; init; }
+}
