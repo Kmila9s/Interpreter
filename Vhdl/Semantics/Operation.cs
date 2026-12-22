@@ -183,7 +183,11 @@ public class Operation : IAssignment {
         // v1.19.0 (P4/C4+C5): type/width validation of the target.
         if (validate)
         {
-            if (Destination is AggregateTarget aggregate) ValidateAggregateTargetWidth(aggregate);
+            if (Destination is AggregateTarget aggregate)
+            {
+                ValidateAggregateTargetWidth(aggregate);
+                ValidateAggregateTargetStatic(aggregate);
+            }
             else
             {
                 ValidatePartialTarget();
@@ -240,6 +244,19 @@ public class Operation : IAssignment {
         if (aggregate.StaticWidth(Variables) is int targetWidth
             && ExpressionWidthInference.TryComputeWidth(RawRhs, Variables) is int w && w != targetWidth)
             Conformance($"width mismatch: {targetWidth}-bit aggregate target assigned a {w}-bit value", VectorIndexing.FitRule);
+    }
+
+    /// <summary>
+    /// v3.3.2 E: every element of an aggregate target is a static name (LRM 10.5.2.1, 10.6.2.1). GHDL rejects
+    /// <c>(a(i), b) &lt;= x</c> («signal name must be static») and <c>(v(i), w) := x</c> («element of a target aggregate must
+    /// be a static name»); Kmila writes the element the index names when the statement runs (rule 26).
+    /// </summary>
+    private void ValidateAggregateTargetStatic(AggregateTarget aggregate)
+    {
+        if (aggregate.Elements.FirstOrDefault(e => e.IsPartial && !e.Path.IsStatic) is not { } dynamic) return;
+        Variables.Diagnostics.AddConformance("GHDL-NOT-STATIC", dynamic.Base.Name,
+            IsVariableAssignment ? "element of a target aggregate must be a static name" : "signal name must be static",
+            $"writes the element of \"{dynamic.Base.Name}\" its index names each time the statement runs", SourceLine);
     }
 
     /// <summary>

@@ -179,8 +179,11 @@ public sealed partial class SourceElaborator
             return null;
         }
         var arch = DesignLibrary.SelectArchitecture(entity, archName ?? block?.Architecture);
-        if (arch == null && kind == "entity")
-            throw new ParserException($"entity \"{entityName}\" of instance \"{label}\" has no architecture{(archName is null ? "" : $" \"{archName}\"")}", 0, 0, label);
+        // An entity it binds to (named, or a component's default binding) without the architecture: GHDL rejects it when it
+        // elaborates («no architecture in library for entity», v3.3.2 E); before, a component instance stayed open in silence.
+        if (arch == null)
+            throw new ParserException($"entity \"{entityName}\" of instance \"{label}\" has no architecture{(archName is null ? "" : $" \"{archName}\"")}" +
+                (kind == "entity" ? "" : " (GHDL: no architecture in library for entity)"), 0, 0, label);
         return arch == null ? null : new Resolved(entity, arch, block, binding);
     }
 
