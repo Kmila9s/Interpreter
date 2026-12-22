@@ -96,6 +96,15 @@ internal static class OverloadResolution
     /// (positional): false when only a predefined one can (<c>Is_X(v)</c> on a std_ulogic_vector inside fixed_pkg, whose
     /// own Is_X take ufixed and sfixed; C24b).
     /// </summary>
+    /// <summary>
+    /// True when <paramref name="expr"/> is a real by its static type (v3.3.2 D, H7): what <c>to_string</c> and textio
+    /// <c>write</c> render as GHDL renders a real, whatever text its value is kept as.
+    /// </summary>
+    public static bool IsReal(AnalysisScope scope, Ir.IrExpr expr) => KindOf(scope.Design.Packages, expr).Kind == Kind.Real;
+
+    /// <summary>True when <paramref name="mark"/> is <c>real</c>, a subtype of it or a floating type (H7: a real's <c>T'image</c>).</summary>
+    public static bool IsRealMark(AnalysisScope scope, string mark) => Family(scope.Design.Packages, mark) == "real";
+
     public static bool AnyAccepts(string name, IReadOnlyList<string> actuals, AnalysisScope scope, int line)
     {
         var packages = scope.Design.Packages;

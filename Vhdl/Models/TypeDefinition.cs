@@ -126,6 +126,12 @@ public class TypeDefinition
     public (int High, int Low) SubtypeRange { get; set; } = (0, 0);
 
     /// <summary>
+    /// The left bound of a floating subtype or type with a range (<c>real range 0.5 to 1.0</c>, <c>type t is range -1.0 to
+    /// 1.0</c>): its objects' <c>T'left</c> (v3.3.2 D, H6). Null without a range: the base's, <c>real'left</c>.
+    /// </summary>
+    public double? RealLeft { get; init; }
+
+    /// <summary>
     /// Gets the total size in bits for this type.
     /// </summary>
     public int TotalSize

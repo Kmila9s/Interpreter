@@ -1083,12 +1083,14 @@ public class VariableSyntetizer : ISControl
     private readonly record struct SubtypeIndication(
         Constants.DATATYPES Type, TypeDefinition? Custom, int Width,
         int? Left, int? Right, bool IsDownto, bool Signed,
-        string TypeName = "", long? ScalarLeft = null, (long Low, long High)? ScalarRange = null, string? CallRange = null);
+        string TypeName = "", long? ScalarLeft = null, (long Low, long High)? ScalarRange = null, string? CallRange = null,
+        double? RealLeft = null);
 
     /// <summary>
     /// The LRM initial value of an object of <paramref name="subtype"/> declared without
     /// <c>:=</c> (<c>T'left</c>): std_logic <c>'U'</c> (vectors all <c>'U'</c>), bit <c>'0'</c>,
-    /// boolean FALSE, an integer its range's left bound (<c>integer'left</c> when unconstrained),
+    /// boolean FALSE, an integer its range's left bound (<c>integer'left</c> when unconstrained), a real its range's
+    /// left bound (<c>real'left</c>, the most negative real, when unconstrained; v3.3.2 D, H6),
     /// an enumeration its first literal, a record/array field by field, character NUL.
     /// </summary>
     private object LrmDefault(SubtypeIndication subtype)
@@ -1102,8 +1104,10 @@ public class VariableSyntetizer : ISControl
             Constants.DATATYPES.BIT => "0",
             Constants.DATATYPES.BOOLEAN => false,
             Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL =>
+                // Each branch boxed with its own type: a real a double, an integer (and time) a long, as it always was.
                 subtype.TypeName == PhysicalTime.TypeMark ? long.MinValue          // time'left
-                : BaseTypeMark(subtype) == "real" ? 0 : (int)(subtype.ScalarLeft ?? int.MinValue),
+                : BaseTypeMark(subtype) == "real" ? (object)(subtype.RealLeft ?? -double.MaxValue)
+                : (long)(int)(subtype.ScalarLeft ?? int.MinValue),
             Constants.DATATYPES.STRING => new string('\0', subtype.Width),
             Constants.DATATYPES.CHARACTER => "\0",
             _ => new object(),
@@ -1361,6 +1365,7 @@ public class VariableSyntetizer : ISControl
         // Integer subtypes: 'left and the bounds (natural = 0 to integer'high, positive = 1 to …).
         long? scalarLeft = IntegerSubtypeLow(dataTypeStr);
         (long Low, long High)? scalarRange = scalarLeft is long l0 ? (l0, int.MaxValue) : null;
+        double? realLeft = null;   // a real's range constraint, or its subtype's (H6)
         // v0.13.0: Handle custom types - they are IDENTIFIERS not KEYWORDS
         // For custom types found in the registry, consume the type identifier directly
         // A custom type name, or another name of a predefined one (numeric_std's UNRESOLVED_UNSIGNED: C24b).
@@ -1424,6 +1429,16 @@ public class VariableSyntetizer : ISControl
                         _comparator.Diagnostics.AddWarning("VHD-WIDTH-UNKNOWN", text,
                             $"the range ({text}) of {dataTypeStr} could not be computed when the design was read; Kmila gives the object 8 bits until it is known", line);
                 }
+            }
+        }
+        // A real with a range constraint (`real range 0.5 to 1.0`, `real range 2.0 downto -2.0`; v3.3.2 D, H6): its bounds
+        // are reals, so the integer reading below does not apply; the left one is its objects' T'left.
+        else if (dataTypeStr.Equals("real", StringComparison.OrdinalIgnoreCase))
+        {
+            if (_streamer.Current?.Value.Equals("range", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                _streamer.MoveNext(); // range
+                realLeft = ReadRealRange("the range of a real")?.Left;
             }
         }
         // Handle integer/natural/positive with optional range constraint
@@ -1500,6 +1515,8 @@ public class VariableSyntetizer : ISControl
                 dataType = customTypeDef.BaseType;
                 // A subtype sized at each call (TryVectorSubtype in a subprogram): its objects too.
                 if (customTypeDef.CallRange is { } subtypeRange) callRange = subtypeRange;
+                // A real subtype's objects start at its left bound (H6).
+                if (customTypeDef.BaseTypeName.Equals("real", StringComparison.OrdinalIgnoreCase)) realLeft = customTypeDef.RealLeft;
                 if (dataType is Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL
                     && !customTypeDef.BaseTypeName.Equals("real", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1526,7 +1543,7 @@ public class VariableSyntetizer : ISControl
             }
         }
         return new SubtypeIndication(dataType, customTypeDef, VectorSize, declLeft, declRight, declIsDownto, signedInt,
-            dataTypeStr, scalarLeft, scalarRange, callRange);
+            dataTypeStr, scalarLeft, scalarRange, callRange, realLeft);
     }
 
     /// <summary>
@@ -1701,6 +1718,11 @@ public class VariableSyntetizer : ISControl
         {
             // Record type: type packet_t is record ... end record;
             typeDef = ParseRecordType(typeName);
+        }
+        else if (nextToken == "range")
+        {
+            // Integer or floating type: type my_int is range -3 to 3; (v3.3.2 D, H6)
+            typeDef = ScalarType(typeName);
         }
         else
         {
@@ -2061,13 +2083,110 @@ public class VariableSyntetizer : ISControl
 
     /// <summary>
     /// A subtype of <c>real</c> (<c>subtype principal_value is real range -math_pi to math_pi</c>, C24b): a real
-    /// subtype (its range is not enforced, as for the other scalar subtypes); null for another base.
+    /// subtype, with its left bound (its objects' <c>T'left</c>, v3.3.2 D, H6; the range is not enforced, as for the other
+    /// scalar subtypes); null for another base.
     /// </summary>
     private TypeDefinition? RealSubtype(string subtypeName)
     {
         var mark = PeekTypeMark();
         bool real = mark.Name == "real" || mark.Custom is { Kind: TypeKind.Subtype, BaseTypeName: var b } && b.Equals("real", StringComparison.OrdinalIgnoreCase);
-        return real ? new TypeDefinition { Name = subtypeName, Kind = TypeKind.Subtype, BaseType = Constants.DATATYPES.INTEGER, BaseTypeName = "real" } : null;
+        if (!real) return null;
+        var subtype = ParseSubtypeIndication(mark);
+        return new TypeDefinition { Name = subtypeName, Kind = TypeKind.Subtype, BaseType = Constants.DATATYPES.INTEGER, BaseTypeName = "real", RealLeft = subtype.RealLeft };
+    }
+
+    /// <summary>
+    /// <c>L to|downto R</c> of a real range at the cursor (after <c>range</c>), both bounds evaluated now. Null, with a
+    /// notice that says which bound and why, when one is not known when the design is read: its objects then start at
+    /// <c>real'left</c> (v3.3.2 D, H6).
+    /// </summary>
+    private (double Left, double Right)? ReadRealRange(string what)
+    {
+        var left = ExpressionUpTo(["to", "downto"], any: true);
+        if (_streamer.Current?.Value is not { } dir || !(dir.Equals("to", StringComparison.OrdinalIgnoreCase) || dir.Equals("downto", StringComparison.OrdinalIgnoreCase)))
+            return null;
+        _streamer.MoveNext(); // to|downto
+        var right = ExpressionUpTo([":=", ";", ")", "units"], any: true);
+        if (left is null || right is null) return null;
+        return RealOf(BoundValue(left.Value, what), left.Value, what) is { } l && RealOf(BoundValue(right.Value, what), right.Value, what) is { } r ? (l, r) : null;
+    }
+
+    /// <summary>
+    /// <c>type T is range L to|downto R;</c> (v3.3.2 D, H6): an integer type (both bounds integers) as a named integer
+    /// subtype with its range, as <see cref="IntegerSubtype"/> registers one; a floating type (a real bound) as a real
+    /// subtype with its left bound, as <see cref="RealSubtype"/> does. Before, the declaration was skipped and its objects
+    /// read as 32-bit vectors. A physical type (<c>units</c>) is skipped as before. Null for it, or for bounds not known
+    /// when the design is read (with a notice). The stream is left after the declaration.
+    /// </summary>
+    private TypeDefinition? ScalarType(string name)
+    {
+        _streamer.MoveNext(); // range
+        string what = $"the range of type '{name}'";
+        var left = ExpressionUpTo(["to", "downto"], any: true);
+        bool downto = _streamer.Current?.Value.Equals("downto", StringComparison.OrdinalIgnoreCase) == true;
+        bool to = _streamer.Current?.Value.Equals("to", StringComparison.OrdinalIgnoreCase) == true;
+        (string Text, int Line)? right = null;
+        if (left is not null && (to || downto))
+        {
+            _streamer.MoveNext(); // to|downto
+            right = ExpressionUpTo([";", "units"], any: true);
+        }
+        bool physical = _streamer.Current?.Value.Equals("units", StringComparison.OrdinalIgnoreCase) == true;
+        _streamer.SkipPastSemicolon(EndsDeclarativeRegion);
+        if (physical || left is not { } l || right is not { } r) return null;
+        object? low = BoundValue(l, what), high = BoundValue(r, what);
+        if (low is null || high is null) return null;
+        // A real bound makes it a floating type (LRM 5.2.5); else an integer type (LRM 5.2.3). An integer bound may come
+        // as its text (`- 3` evaluates to "-3"), so a bound is real when it is a double or a text that is not an integer.
+        static bool IsReal(object v) => v is double || !HdlLiteral.TryInteger(v, out _);
+        if (IsReal(low) || IsReal(high))
+            return RealOf(low, l, what) is { } realLeft
+                ? new TypeDefinition { Name = name, Kind = TypeKind.Subtype, BaseType = Constants.DATATYPES.INTEGER, BaseTypeName = "real", RealLeft = realLeft }
+                : null;
+        if (!HdlLiteral.TryInteger(low, out long first) || !HdlLiteral.TryInteger(high, out long last)
+            || Math.Min(first, last) < int.MinValue || Math.Max(first, last) > int.MaxValue)
+        {
+            _comparator.Diagnostics.AddInfo("VHD-SCALAR-TYPE", name,
+                $"{what}: the bounds '{l.Text}' ({low}) and '{r.Text}' ({high}) are not integers in the 32-bit range; the type is not registered", l.Line);
+            return null;
+        }
+        return new TypeDefinition
+        {
+            Name = name,
+            Kind = TypeKind.Subtype,
+            BaseType = Constants.DATATYPES.INTEGER,
+            BaseTypeName = "integer",
+            SubtypeRange = ((int)Math.Max(first, last), (int)Math.Min(first, last)),
+            IsDownto = downto && first != last,
+        };
+    }
+
+    // The value of a range bound evaluated now, or null with a notice (it reads something not known yet: a deferred constant).
+    private object? BoundValue((string Text, int Line) bound, string what)
+    {
+        try
+        {
+            return ElaborationValue.Of(bound.Text, ElaborationScope(), bound.Line, $"{what}, bound '{bound.Text}'", requireStatic: false).Value;
+        }
+        catch (ParserException ex)
+        {
+            // Best effort: a scalar range is not enforced; only T'left and the width read it. The notice says why it is unknown.
+            _comparator.Diagnostics.AddInfo("VHD-SCALAR-RANGE", bound.Text,
+                $"{what}: the bound '{bound.Text}' could not be computed when the design was read ({ex.Message}); its objects start at the base type's 'left", bound.Line);
+            return null;
+        }
+    }
+
+    // A bound's value as a real, or null with a notice.
+    private double? RealOf(object? value, (string Text, int Line) bound, string what)
+    {
+        if (value is null) return null;
+        if (value is double d) return d;
+        if (HdlLiteral.TryInteger(value, out long n)) return n;
+        if (value is string text && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)) return parsed;
+        _comparator.Diagnostics.AddInfo("VHD-SCALAR-RANGE", bound.Text,
+            $"{what}: the bound '{bound.Text}' is '{value}', not a real; its objects start at real'left", bound.Line);
+        return null;
     }
 
     /// <summary>
@@ -3135,7 +3254,7 @@ public class VariableSyntetizer : ISControl
     /// form an expression with a binary operator, consumes them and returns their text and line;
     /// otherwise (one value) leaves the cursor and returns null.
     /// </summary>
-    private (string Text, int Line)? ExpressionUpTo(string[] stops)
+    private (string Text, int Line)? ExpressionUpTo(string[] stops, bool any = false)
     {
         var tokens = new List<Token>();
         int depth = 0;
@@ -3148,7 +3267,7 @@ public class VariableSyntetizer : ISControl
         }
         bool expression = (tokens.Count > 2 && tokens.Skip(1).Any(t => ExpressionOperators.Contains(t.Value)))
                           || (tokens.Count >= 2 && tokens[0].Value is "-" or "+");
-        if (!expression) return null;
+        if (!expression && !(any && tokens.Count > 0)) return null;
         foreach (var _ in tokens) _streamer.MoveNext();
         return (string.Join(' ', tokens.Select(t => t.Value)), tokens[0].SourceLine);
     }

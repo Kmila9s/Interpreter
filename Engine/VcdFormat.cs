@@ -35,11 +35,12 @@ public static class VcdFormat
     /// <summary>
     /// A real's digits as GHDL writes them (v3.2.5 E): the shortest digits that read back to the same double, in
     /// scientific form <c>d.ddd</c> with the exponent written only when it is not 0
-    /// (<c>2.75</c>, <c>1.23456789e5</c>, <c>1.0e-1</c>, <c>-1.7976931348623157e308</c>, <c>0.0</c>).
+    /// (<c>2.75</c>, <c>1.23456789e5</c>, <c>1.0e-1</c>, <c>-1.7976931348623157e308</c>, <c>0.0</c>, <c>-0.0</c>). The same text
+    /// GHDL gives a real's <c>'image</c>, <c>to_string</c> and textio <c>write</c> (v3.3.2 D, H7).
     /// </summary>
     public static string RealText(double d)
     {
-        if (d == 0) return "0.0";
+        if (d == 0) return double.IsNegative(d) ? "-0.0" : "0.0";
         string r = Math.Abs(d).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         int exponent = 0, e = r.IndexOfAny(['E', 'e']);
         if (e >= 0) { exponent = int.Parse(r[(e + 1)..], System.Globalization.CultureInfo.InvariantCulture); r = r[..e]; }

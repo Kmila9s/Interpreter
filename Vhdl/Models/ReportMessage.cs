@@ -189,6 +189,8 @@ public sealed class ReportMessage
         private readonly (int High, int Low)? _slice;
         private readonly IrExpr? _expression;
         private readonly Exception? _error;
+        /// <summary>The value is a real by its static type: written as GHDL writes a real (H7).</summary>
+        private readonly bool _real;
 
         /// <summary>The tokens it spans.</summary>
         public int Consumed { get; }
@@ -199,11 +201,12 @@ public sealed class ReportMessage
         private TypedString(Variable obj, string caller, (int, int)? slice, int consumed, IReadOnlyList<Part> fallback)
         {
             _object = obj; _caller = caller; _slice = slice; Consumed = consumed; Fallback = fallback;
+            _real = slice is null && VhdlTypes.KindOf(obj) == IrTypeKind.Real;
         }
 
-        private TypedString(IrExpr? expression, Exception? error, string caller, int consumed)
+        private TypedString(IrExpr? expression, Exception? error, string caller, int consumed, bool real)
         {
-            _expression = expression; _error = error; _caller = caller; Consumed = consumed; Fallback = [];
+            _expression = expression; _error = error; _caller = caller; Consumed = consumed; Fallback = []; _real = real;
         }
 
         public static TypedString? TryCompile(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope, string caller)
@@ -237,7 +240,7 @@ public sealed class ReportMessage
             Exception? error = null;
             try { expression = ExpressionCompiler.Compile(string.Join(" ", Enumerable.Range(start + 2, close - start - 2).Select(k => tokens[k])), scope); }
             catch (Exception e) when (e is not SimulationRuntimeException) { error = e; }
-            return new TypedString(expression, error, caller, close - start + 1);
+            return new TypedString(expression, error, caller, close - start + 1, expression is not null && OverloadResolution.IsReal(scope, expression));
         }
 
         // The tokens of a to_string call rendered one by one (no to_string match at the start).
@@ -255,9 +258,9 @@ public sealed class ReportMessage
         public string? TryText(EvalContext ctx)
         {
             if (_error is not null) throw _error;
-            if (_expression is not null) return ParseTrace.FormatValue(_expression.Evaluate(ctx), null, _caller);
+            if (_expression is not null) return ParseTrace.FormatValue(_expression.Evaluate(ctx), null, _caller, _real);
             var value = ctx.Read(_object!);
-            if (_slice is not var (high, low)) return ParseTrace.FormatValue(value, null, _caller);
+            if (_slice is not var (high, low)) return ParseTrace.FormatValue(value, null, _caller, _real);
             var raw = value?.ToString() ?? string.Empty;
             var (startChar, length) = ctx.ShapeOf(_object!).SliceToSpan(high, low, raw.Length);
             if (startChar < 0 || length <= 0 || startChar + length > raw.Length) return null;
@@ -276,6 +279,8 @@ public sealed class ReportMessage
         private readonly IrExpr? _value;
         private readonly Exception? _error;
         private readonly int? _index;
+        /// <summary>The type is real, a subtype of it or a floating type: the image is GHDL's text of a real (H7).</summary>
+        private readonly bool _real;
 
         /// <summary>The tokens it spans (with a trailing <c>(n)</c>).</summary>
         public int Consumed { get; }
@@ -283,9 +288,9 @@ public sealed class ReportMessage
         /// <summary>The <c>( n )</c> tokens, rendered one by one when <c>n</c> is outside the image.</summary>
         public IReadOnlyList<Part> IndexTokens { get; }
 
-        private Image(string type, IrExpr? value, Exception? error, int? index, int consumed, IReadOnlyList<Part> indexTokens)
+        private Image(string type, bool real, IrExpr? value, Exception? error, int? index, int consumed, IReadOnlyList<Part> indexTokens)
         {
-            _type = type; _value = value; _error = error; _index = index; Consumed = consumed; IndexTokens = indexTokens;
+            _type = type; _real = real; _value = value; _error = error; _index = index; Consumed = consumed; IndexTokens = indexTokens;
         }
 
         public override IEnumerable<object> Reads => _value is { } value ? [value] : [];
@@ -302,9 +307,10 @@ public sealed class ReportMessage
             try { value = ExpressionCompiler.Compile(string.Join(" ", Enumerable.Range(start + 2, close - start - 2).Select(k => tokens[k])), scope); }
             catch (Exception e) when (e is not SimulationRuntimeException) { error = e; }
             int consumed = close - start + 1;
+            bool real = OverloadResolution.IsRealMark(scope, type);
             if (close + 3 < to && tokens[close + 1] == "(" && tokens[close + 3] == ")" && int.TryParse(tokens[close + 2], out int n))
-                return new Image(type, value, error, n, consumed + 3, Parts(tokens, close + 1, close + 4, scope));
-            return new Image(type, value, error, null, consumed, []);
+                return new Image(type, real, value, error, n, consumed + 3, Parts(tokens, close + 1, close + 4, scope));
+            return new Image(type, real, value, error, null, consumed, []);
         }
 
         public override string Text(EvalContext ctx) => Text(ctx, out _);
@@ -316,7 +322,7 @@ public sealed class ReportMessage
             // The value packed: a boolean is written by its kind (VHDL's `true`), anything else by its text (v3.2.6 D8).
             var value = _value!.EvaluateArgument(ctx, out _);
             string raw = value.Kind == Ir.IrValueKind.Boolean ? (value.Bool ? "true" : "false") : value.ToString();
-            string text = _type switch
+            string text = _real ? ParseTrace.RealImage(value.Kind == Ir.IrValueKind.Real ? value.Double : raw) : _type switch
             {
                 "time" => PhysicalTime.TryFs(raw, out long fs) ? PhysicalTime.Image(fs) : raw,
                 "std_logic" or "std_ulogic" or "bit" or "character" => $"'{raw.Trim('\'')}'",

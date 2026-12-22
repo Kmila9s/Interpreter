@@ -115,10 +115,12 @@ public static class ParseTrace
     /// <item><description><c>to_bstring</c> — explicit binary; same as
     /// <c>to_string</c> for vectors, forces binary for integers.</description></item>
     /// </list>
-    /// Shared by <c>report</c> and the textio <c>write</c>/<c>hwrite</c>.
+    /// Shared by <c>report</c> and the textio <c>write</c>/<c>hwrite</c>. A real (<paramref name="real"/>: the value's
+    /// static type; or a double) as GHDL writes it (<see cref="RealImage"/>).
     /// </summary>
-    internal static string FormatValue(object? value, string? wholeBitstring, string caller)
+    internal static string FormatValue(object? value, string? wholeBitstring, string caller, bool real = false)
     {
+        if (wholeBitstring is null && (real || value is double)) return RealImage(value);
         // If we have an explicit bit-string (from a slice), format that
         // as bits or hex depending on caller; else look at Value's type.
         string? bits = wholeBitstring;
@@ -156,6 +158,19 @@ public static class ParseTrace
         // Fallback: string-ify whatever it is.
         return val?.ToString() ?? string.Empty;
     }
+
+    /// <summary>
+    /// A real's text as GHDL writes its <c>'image</c>, <c>to_string</c> and textio <c>write</c> (v3.3.2 D, H7;
+    /// <see cref="Interpreter.Engine.VcdFormat.RealText"/>: <c>5.0e-1</c>, <c>4.0</c>, <c>1.23e2</c>): one text for a value
+    /// kept as a double or as the literal it was written with (<c>0.5</c>). A text that is not a number is written as it is.
+    /// </summary>
+    internal static string RealImage(object? value) => value switch
+    {
+        double d => Interpreter.Engine.VcdFormat.RealText(d),
+        _ when double.TryParse(value?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed)
+            => Interpreter.Engine.VcdFormat.RealText(parsed),
+        _ => value?.ToString() ?? string.Empty,
+    };
 
     private static bool LooksLikeBitString(string s)
     {

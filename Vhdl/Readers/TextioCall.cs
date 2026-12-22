@@ -40,6 +40,8 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     private readonly string? _literal;
     /// <summary>The value expression (built once at analysis); null for a literal or <c>writeline</c>.</summary>
     private readonly Ir.IrExpr? _value;
+    /// <summary>The value is a real by its static type: written as GHDL writes a real (v3.3.2 D, H7).</summary>
+    private readonly bool _real;
 
     /// <summary>What the call reads among the design's objects: the value it writes (v3.2.5 D6).</summary>
     internal IEnumerable<object> ReadItems => _value is { } value ? [value] : [];
@@ -60,9 +62,11 @@ public sealed class TextioCall : ISControl, ISimpleStatement
 
     private TextioCall(string procedure, Variable line, string? literal, Ir.IrExpr? value,
         Variable? file = null, AssignmentTarget? target = null, int sourceLine = 0,
-        string? fileName = null, Variable? fileNameObject = null, TextioFiles.Mode mode = TextioFiles.Mode.Read, AssignmentTarget? status = null)
+        string? fileName = null, Variable? fileNameObject = null, TextioFiles.Mode mode = TextioFiles.Mode.Read, AssignmentTarget? status = null,
+        bool real = false)
     {
         _procedure = procedure;
+        _real = real;
         _fileName = fileName;
         _fileNameObject = fileNameObject;
         _mode = mode;
@@ -119,8 +123,8 @@ public sealed class TextioCall : ISControl, ISimpleStatement
         }
         if (value.Count == 1 && value[0].Value is { Length: 3 } c && c[0] == '\'' && c[2] == '\'')
             return new TextioCall(name, LineVariable(args[0][0], scope), c[1].ToString(), null, sourceLine: line);
-        return new TextioCall(name, LineVariable(args[0][0], scope), null,
-            ExpressionCompiler.Compile(string.Join(' ', value.Select(t => t.Value)), scope, line), sourceLine: line);
+        var compiled = ExpressionCompiler.Compile(string.Join(' ', value.Select(t => t.Value)), scope, line);
+        return new TextioCall(name, LineVariable(args[0][0], scope), null, compiled, sourceLine: line, real: OverloadResolution.IsReal(scope, compiled));
     }
 
     /// <summary>
@@ -203,7 +207,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
                 "hwrite" => "to_hstring",
                 "owrite" => "to_ostring",
                 _ => "to_string",
-            }));
+            }, _real));
         }
         return null;
     }
