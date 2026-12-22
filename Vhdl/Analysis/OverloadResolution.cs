@@ -102,6 +102,43 @@ internal static class OverloadResolution
     /// </summary>
     public static bool IsReal(AnalysisScope scope, Ir.IrExpr expr) => KindOf(scope.Design.Packages, expr).Kind == Kind.Real;
 
+    /// <summary>
+    /// True when <paramref name="expr"/> is a time by its static type (v3.3.2 D, H8): <c>to_string</c> and textio <c>write</c>
+    /// write it with its unit (a time is kept as an integer of fs). Its operands' types through its operators: a time plus,
+    /// minus, times or divided by a number is a time; a time divided by a time, a comparison or anything else is not.
+    /// </summary>
+    public static bool IsTime(Ir.IrExpr expr)
+    {
+        var stack = new Stack<bool>();
+        foreach (var item in expr.Postfix)
+        {
+            if (item is Operator op)
+            {
+                if (op.IsUnary) { if (stack.Count == 0) return false; continue; }   // abs t: a time still
+                if (stack.Count < 2) return false;
+                bool right = stack.Pop(), left = stack.Pop();
+                stack.Push(op.OperatorName switch
+                {
+                    "+" or "-" or "*" => left || right,
+                    "/" => left && !right,
+                    "mod" or "rem" => left,
+                    _ => false,
+                });
+                continue;
+            }
+            stack.Push(item switch
+            {
+                SignZero => false,
+                Variable v => PhysicalTime.IsTime(v),
+                NowOperand => true,
+                Ir.IrExpr nested => IsTime(nested),
+                DeferredUserFunction u => PhysicalTime.IsTimeMark(u.Definition?.ReturnTypeMark),
+                _ => false,
+            });
+        }
+        return stack.Count == 1 && stack.Pop();
+    }
+
     /// <summary>True when <paramref name="mark"/> is <c>real</c>, a subtype of it or a floating type (H7: a real's <c>T'image</c>).</summary>
     public static bool IsRealMark(AnalysisScope scope, string mark) => Family(scope.Design.Packages, mark) == "real";
 

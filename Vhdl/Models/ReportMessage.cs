@@ -181,16 +181,25 @@ public sealed class ReportMessage
         public override IEnumerable<object> Reads => [v];
     }
 
-    /// <summary><c>to_string(name)</c>, <c>to_string(name(hi downto|to lo))</c> or <c>to_string(expression)</c>.</summary>
+    /// <summary>
+    /// <c>to_string(name)</c>, <c>to_string(name(hi downto|to lo))</c> or <c>to_string(expression)</c>; and with a second argument
+    /// (v3.3.2 D, H8) <c>to_string(real, digits)</c>, <c>to_string(real, format)</c> and <c>to_string(time, unit)</c> (LRM 5.7).
+    /// </summary>
     private sealed class TypedString : Part
     {
         private readonly Variable? _object;
         private readonly string _caller;
         private readonly (int High, int Low)? _slice;
         private readonly IrExpr? _expression;
-        private readonly Exception? _error;
+        private Exception? _error;
         /// <summary>The value is a real by its static type: written as GHDL writes a real (H7).</summary>
         private readonly bool _real;
+        /// <summary>The value is a time by its static type: written with its unit, fs unless <see cref="_unit"/> says (H8).</summary>
+        private readonly bool _time;
+        /// <summary><c>to_string(real, digits)</c>: the digits; <c>to_string(real, format)</c>: the format; <c>to_string(time, unit)</c>: the unit (H8).</summary>
+        private IrExpr? _digits;
+        private string? _format;
+        private (long Fs, string Name)? _unit;
 
         /// <summary>The tokens it spans.</summary>
         public int Consumed { get; }
@@ -202,11 +211,14 @@ public sealed class ReportMessage
         {
             _object = obj; _caller = caller; _slice = slice; Consumed = consumed; Fallback = fallback;
             _real = slice is null && VhdlTypes.KindOf(obj) == IrTypeKind.Real;
+            _time = slice is null && caller == "to_string" && PhysicalTime.IsTime(obj);
         }
 
-        private TypedString(IrExpr? expression, Exception? error, string caller, int consumed, bool real)
+        private TypedString(IrExpr? expression, Exception? error, string caller, int consumed, AnalysisScope scope)
         {
-            _expression = expression; _error = error; _caller = caller; Consumed = consumed; Fallback = []; _real = real;
+            _expression = expression; _error = error; _caller = caller; Consumed = consumed; Fallback = [];
+            _real = expression is not null && OverloadResolution.IsReal(scope, expression);
+            _time = expression is not null && caller == "to_string" && OverloadResolution.IsTime(expression);
         }
 
         public static TypedString? TryCompile(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope, string caller)
@@ -236,11 +248,56 @@ public sealed class ReportMessage
         {
             int close = Close(tokens, start + 1, to);
             if (close < 0) return null;
+            int comma = Comma(tokens, start + 2, close);
+            string first = Text(tokens, start + 2, comma < 0 ? close : comma);
             IrExpr? expression = null;
             Exception? error = null;
-            try { expression = ExpressionCompiler.Compile(string.Join(" ", Enumerable.Range(start + 2, close - start - 2).Select(k => tokens[k])), scope); }
+            try { expression = ExpressionCompiler.Compile(first, scope); }
             catch (Exception e) when (e is not SimulationRuntimeException) { error = e; }
-            return new TypedString(expression, error, caller, close - start + 1, expression is not null && OverloadResolution.IsReal(scope, expression));
+            var typed = new TypedString(expression, error, caller, close - start + 1, scope);
+            if (comma >= 0 && error is null) typed.ReadSecond(first, tokens, comma + 1, close, scope);
+            return typed;
+        }
+
+        // The second argument (H8): the digits or the format of a real, the unit of a time. Anything else fails when the
+        // message is rendered, as a value that does not compile does.
+        private void ReadSecond(string first, IReadOnlyList<string> tokens, int from, int close, AnalysisScope scope)
+        {
+            string second = Text(tokens, from, close);
+            try
+            {
+                if (_caller == "to_string" && _time)
+                {
+                    if (close - from != 1 || !PhysicalTime.UnitFs.TryGetValue(tokens[from], out long fs))
+                        throw new ParserException($"to_string({first}, {second}): the unit of a time is one of {string.Join(", ", PhysicalTime.UnitFs.Keys)}; '{second}' is not");
+                    _unit = (fs, tokens[from]);
+                }
+                else if (_caller == "to_string" && _real)
+                {
+                    if (close - from == 1 && tokens[from] is { Length: >= 2 } s && s[0] == '"' && s[^1] == '"') _format = s[1..^1].Replace("\"\"", "\"");
+                    else _digits = ExpressionCompiler.Compile(second, scope);
+                }
+                else
+                    throw new ParserException($"{_caller}({first}, {second}): Kmila writes a second argument of to_string for a real (its digits " +
+                                              $"or a format) or a time (its unit); '{first}' is neither by its type");
+            }
+            catch (Exception e) when (e is not SimulationRuntimeException) { _error = e; }
+        }
+
+        // The tokens [from, to) as one text.
+        private static string Text(IReadOnlyList<string> tokens, int from, int to) => string.Join(" ", Enumerable.Range(from, to - from).Select(k => tokens[k]));
+
+        // The first comma at depth 0 in [from, to), or -1.
+        private static int Comma(IReadOnlyList<string> tokens, int from, int to)
+        {
+            int depth = 0;
+            for (int k = from; k < to; k++)
+            {
+                if (tokens[k] == "(") depth++;
+                else if (tokens[k] == ")") depth--;
+                else if (tokens[k] == "," && depth == 0) return k;
+            }
+            return -1;
         }
 
         // The tokens of a to_string call rendered one by one (no to_string match at the start).
@@ -258,18 +315,31 @@ public sealed class ReportMessage
         public string? TryText(EvalContext ctx)
         {
             if (_error is not null) throw _error;
-            if (_expression is not null) return ParseTrace.FormatValue(_expression.Evaluate(ctx), null, _caller, _real);
-            var value = ctx.Read(_object!);
-            if (_slice is not var (high, low)) return ParseTrace.FormatValue(value, null, _caller, _real);
+            var value = _expression is not null ? _expression.Evaluate(ctx) : ctx.Read(_object!);
+            if (_time && PhysicalTime.TryFs(value, out long fs))
+                return _unit is { } unit ? ValueImage.Time(fs, unit.Fs, unit.Name) : PhysicalTime.Image(fs);
+            if (_real && (_format is not null || _digits is not null) && ValueImage.TryDouble(value, out double real))
+                return _format is not null ? ValueImage.RealFormat(real, _format, 0) : ValueImage.RealDigits(real, Digits(ctx));
+            if (_expression is not null || _slice is not var (high, low)) return ParseTrace.FormatValue(value, null, _caller, _real);
             var raw = value?.ToString() ?? string.Empty;
             var (startChar, length) = ctx.ShapeOf(_object!).SliceToSpan(high, low, raw.Length);
             if (startChar < 0 || length <= 0 || startChar + length > raw.Length) return null;
             return ParseTrace.FormatValue(value, raw.Substring(startChar, length), _caller);
         }
 
+        // The digits of to_string(real, digits), evaluated now.
+        private int Digits(EvalContext ctx)
+        {
+            var value = _digits!.Evaluate(ctx);
+            return HdlLiteral.TryInteger(value, out long n) && n is >= 0 and <= int.MaxValue ? (int)n
+                : throw new SimulationRuntimeException($"to_string(real, digits): the digits '{_digits.Text}' are '{value}', not a natural");
+        }
+
         public override string Text(EvalContext ctx) => TryText(ctx) ?? string.Empty;
 
-        public override IEnumerable<object> Reads => _expression is not null ? [_expression] : _object is not null ? [_object] : [];
+        public override IEnumerable<object> Reads => _expression is not null
+            ? _digits is not null ? [_expression, _digits] : [_expression]
+            : _object is not null ? [_object] : [];
     }
 
     /// <summary><c>T'image(e)</c>, optionally indexed by <c>(n)</c>.</summary>
@@ -322,7 +392,7 @@ public sealed class ReportMessage
             // The value packed: a boolean is written by its kind (VHDL's `true`), anything else by its text (v3.2.6 D8).
             var value = _value!.EvaluateArgument(ctx, out _);
             string raw = value.Kind == Ir.IrValueKind.Boolean ? (value.Bool ? "true" : "false") : value.ToString();
-            string text = _real ? ParseTrace.RealImage(value.Kind == Ir.IrValueKind.Real ? value.Double : raw) : _type switch
+            string text = _real ? ValueImage.Real(value.Kind == Ir.IrValueKind.Real ? value.Double : raw) : _type switch
             {
                 "time" => PhysicalTime.TryFs(raw, out long fs) ? PhysicalTime.Image(fs) : raw,
                 "std_logic" or "std_ulogic" or "bit" or "character" => $"'{raw.Trim('\'')}'",
