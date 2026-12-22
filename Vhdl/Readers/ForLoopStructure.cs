@@ -179,7 +179,7 @@ public class ForLoopStructure : ISControl
                 ExpectLoopKeyword();
                 Variable dynamicLoopVar = new(LoopVariableName, "0", Constants.DATATYPES.INTEGER);
                 _loopVar = dynamicLoopVar;
-                SyntetizeLoopBody(_variables.With([.. _variables, dynamicLoopVar]));
+                SyntetizeLoopBody(_variables.Nested([dynamicLoopVar]));
                 return;
             }
 
@@ -210,7 +210,7 @@ public class ForLoopStructure : ISControl
 
             Variable loopVar2 = new(LoopVariableName, RangeStart.ToString(CultureInfo.InvariantCulture), Constants.DATATYPES.INTEGER);
             _loopVar = loopVar2;
-            var loopVariables2 = _variables.With([.. _variables, loopVar2]);
+            var loopVariables2 = _variables.Nested([loopVar2]);
             SyntetizeLoopBody(loopVariables2);
             return;
         }
@@ -240,7 +240,7 @@ public class ForLoopStructure : ISControl
         // a parallel copy that body Operations don't see. Bench bug #14.
         Variable loopVar = new(LoopVariableName, RangeStart.ToString(CultureInfo.InvariantCulture), Constants.DATATYPES.INTEGER);
         _loopVar = loopVar;
-        var loopVariables = _variables.With([.. _variables, loopVar]);
+        var loopVariables = _variables.Nested([loopVar]);
 
         // Parse loop body
         SyntetizeLoopBody(loopVariables);

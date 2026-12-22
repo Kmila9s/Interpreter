@@ -36,7 +36,7 @@ public class VariableSyntetizer : ISControl
     {
         foreach (var definition in _regionBodies)
         {
-            try { SubprogramBody.For(definition, _comparator.With([.. _comparator, .. Variables])); }
+            try { SubprogramBody.For(definition, _comparator.Nested(Variables)); }
             catch (ParserException e) { BrokenCall.Report(definition, e, _comparator.Diagnostics); }
         }
         _regionBodies.Clear();
@@ -1226,7 +1226,7 @@ public class VariableSyntetizer : ISControl
             var stream = new TokenStream([.. decl, new Token("begin", KEYWORDS)]);
             try
             {
-                var parser = new VariableSyntetizer(stream, scope.With([.. scope, .. locals]), TypeRegistry: types) { _subprogramRegion = true };
+                var parser = new VariableSyntetizer(stream, scope.Nested(locals), TypeRegistry: types) { _subprogramRegion = true };
                 parser.Syntetize(_currentCt);
                 locals.AddRange(parser.Variables);
                 foreach (var t in parser.ParsedTypes.Types.Values) types.TryRegister(t);
@@ -1296,7 +1296,7 @@ public class VariableSyntetizer : ISControl
         string text = string.Join(" ", tokens);
         // Generics (`PERIOD`) and the objects declared so far; an expression over
         // signals is kept as text and evaluated where it is used (`wait for`, `after`).
-        return TimeExpr.TryEvaluateFs(text, _comparator.With([.. _comparator, .. Variables]), out long fs) ? fs : text;
+        return TimeExpr.TryEvaluateFs(text, _comparator.Nested(Variables), out long fs) ? fs : text;
     }
 
     /// <summary>

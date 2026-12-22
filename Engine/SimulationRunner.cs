@@ -108,7 +108,7 @@ public class SimulationRunner : IDisposable
         // The run reads the registries of the load its design comes from (config.Design.Context, v3.2.7 C1) and owns
         // its state (C2), which the engine passes to everything it evaluates (C3a).
         var simulation = new SimulationContext();
-        simulation.Reports.OnReport += msg => OnReport?.Invoke(msg.Format(config.MessageFile));
+        simulation.Reports.OnReport += msg => OnReport?.Invoke(msg.Located(config.Design.LineMap).Format(config.MessageFile));
 
         try
         {

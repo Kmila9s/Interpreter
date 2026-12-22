@@ -236,8 +236,8 @@ public partial class Process : ISControl
     /// <param name="cancellationToken">Cancellation token.</param>
     public void SyntetizeBehaviour(CancellationToken cancellationToken)
     {
-        // Signals/ports plus the process-local variables.
-        var allVariables = SignalsPorts.With([.. SignalsPorts, .. _variables]);
+        // Signals/ports plus the process-local variables, which hide a signal of the same name.
+        var allVariables = SignalsPorts.Nested(_variables);
         new SequentialStatementReader(_streamer, allVariables, SequentialBody.Process, cancellationToken)
             .ReadUntil(Tasks, "end");
         // A variable declared among the statements (rule 26) is a process variable too.

@@ -306,17 +306,32 @@ internal static class VhdlUnitText
 
     // ---------- Component-instantiation detection ----------
 
-    // `label : [entity|component|configuration] [lib.]name [(arch)] [generic map (...)] port map (...);`
+    // `label : [entity|component|configuration] [lib.]name [(arch)] [generic map (...)] [port map (...)];`
+    // Without a port map (an entity without ports, v3.3.2 D H5) a match is an instance only by IsInstance.
     internal static readonly Regex InstanceRe = new(
         @"(?<label>\b\w+)\s*:\s*" +
         @"(?:(?<kind>entity|component|configuration)\s+(?:(?<lib>\w+)\s*\.\s*)?)?(?<ent>\w+)(?:\s*\(\s*(?<arch>\w+)\s*\))?" +
         @"(?:\s*generic\s+map\s*\((?<gmap>.*?)\))?" +
-        @"\s*port\s+map\s*\((?<pmap>.*?)\)\s*;",
+        @"(?:\s*port\s+map\s*\((?<pmap>.*?)\))?\s*;",
         RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
-    /// <summary>True when <paramref name="body"/> holds a component/entity/configuration instance.</summary>
-    internal static bool HasComponentInstance(string body) =>
-        InstanceRe.Matches(body).Any(m => !IsControlFlowLabel(m.Groups["label"].Value, m.Groups["ent"].Value));
+    /// <summary>
+    /// True when a match of <see cref="InstanceRe"/> is an instance: not a labelled statement the pattern misreads, and with a
+    /// port map, or else (an entity without ports, <c>u : entity work.leaf;</c>, v3.3.2 D H5) with the word <c>entity</c>,
+    /// <c>component</c> or <c>configuration</c>, a generic map, or a name <paramref name="isUnit"/> knows as a component or an
+    /// entity (<c>u : leaf;</c>). That keeps <c>variable sent : boolean;</c> and a record field from reading as instances.
+    /// </summary>
+    internal static bool IsInstance(Match m, Func<string, bool>? isUnit) =>
+        !IsControlFlowLabel(m.Groups["label"].Value, m.Groups["ent"].Value)
+        && (m.Groups["pmap"].Success || m.Groups["kind"].Success || m.Groups["gmap"].Success
+            || isUnit?.Invoke(m.Groups["ent"].Value) == true);
+
+    /// <summary>
+    /// True when <paramref name="body"/> holds a component/entity/configuration instance (<see cref="IsInstance"/>, with
+    /// the names of components and entities <paramref name="isUnit"/> knows).
+    /// </summary>
+    internal static bool HasComponentInstance(string body, Func<string, bool>? isUnit = null) =>
+        InstanceRe.Matches(body).Any(m => IsInstance(m, isUnit));
 
     /// <summary>
     /// Filters out matches of the instance regex that are actually labelled
@@ -345,8 +360,9 @@ internal static class VhdlUnitText
     /// occurrence of a key in <paramref name="rename"/> with its mapped
     /// value. Identifiers are matched case-insensitively; substring matches
     /// (e.g. `clk` inside `clkx`), names after a <c>.</c> (record fields,
-    /// selected names) or a <c>'</c> (character literals, attributes) and text
-    /// inside string literals are NOT replaced.
+    /// selected names) or a <c>'</c> (character literals, attributes), the base
+    /// specifier of a bit string literal (the <c>x</c> of <c>x"A5"</c> beside a
+    /// signal <c>x</c>, v3.3.2 D H1) and text inside string literals are NOT replaced.
     /// </summary>
     internal static string RenameTokens(string source, Dictionary<string, string> rename)
     {
@@ -361,7 +377,8 @@ internal static class VhdlUnitText
         var keys = rename.Keys
                          .OrderByDescending(k => k.Length)
                          .Select(Regex.Escape);
-        var pattern = @"(?<![\w.'])(" + string.Join("|", keys) + @")\b";
+        // An identifier right before a `"` is a bit string literal's base specifier (`x"A5"`, `ux"0F"`).
+        var pattern = @"(?<![\w.'])(" + string.Join("|", keys) + @")\b(?!"")";
         var rx = new Regex(pattern, RegexOptions.IgnoreCase);
         var sb = new StringBuilder(source.Length);
         int last = 0;

@@ -18,7 +18,8 @@ namespace Interpreter.Vhdl.Models;
 /// any other token is its text.</description></item>
 /// <item><description><c>to_string</c>/<c>to_hstring</c>/<c>to_bstring</c> of an object, or of a
 /// slice <c>name(hi downto|to lo)</c>, are rendered from the object's value (range-aware
-/// slice); a slice outside the value renders its tokens one by one instead.</description></item>
+/// slice); a slice outside the value renders its tokens one by one instead. Any other argument
+/// (an element <c>q(i)</c>, an expression) is compiled once and rendered from its value (v3.3.2 D, H3).</description></item>
 /// <item><description><c>T'image(e)</c>, optionally indexed (<c>std_logic'image(x)(2)</c>):
 /// <c>e</c> compiled once and written as GHDL does (G81).</description></item>
 /// <item><description><c>&amp;</c> joins its operands without a blank, as GHDL prints them;
@@ -180,12 +181,14 @@ public sealed class ReportMessage
         public override IEnumerable<object> Reads => [v];
     }
 
-    /// <summary><c>to_string(name)</c> or <c>to_string(name(hi downto|to lo))</c>.</summary>
+    /// <summary><c>to_string(name)</c>, <c>to_string(name(hi downto|to lo))</c> or <c>to_string(expression)</c>.</summary>
     private sealed class TypedString : Part
     {
-        private readonly Variable _object;
+        private readonly Variable? _object;
         private readonly string _caller;
         private readonly (int High, int Low)? _slice;
+        private readonly IrExpr? _expression;
+        private readonly Exception? _error;
 
         /// <summary>The tokens it spans.</summary>
         public int Consumed { get; }
@@ -198,22 +201,43 @@ public sealed class ReportMessage
             _object = obj; _caller = caller; _slice = slice; Consumed = consumed; Fallback = fallback;
         }
 
+        private TypedString(IrExpr? expression, Exception? error, string caller, int consumed)
+        {
+            _expression = expression; _error = error; _caller = caller; Consumed = consumed; Fallback = [];
+        }
+
         public static TypedString? TryCompile(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope, string caller)
         {
             // Minimum: `<caller>` `(` `<name>` `)` → 4 tokens.
             if (start + 3 >= to || tokens[start + 1] != "(") return null;
             var v = scope.Find(tokens[start + 2]);
-            if (v is null) return null;
-            if (tokens[start + 3] == ")") return new TypedString(v, caller, null, 4, []);
+            if (v is not null && tokens[start + 3] == ")") return new TypedString(v, caller, null, 4, []);
 
             // <caller>(<name>(<hi> downto|to <lo>)) — 9 tokens.
-            if (start + 8 >= to || tokens[start + 3] != "(" || tokens[start + 7] != ")" || tokens[start + 8] != ")") return null;
-            var dir = tokens[start + 5].ToLowerInvariant();
-            if (dir != "downto" && dir != "to") return null;
-            if (!int.TryParse(tokens[start + 4], out int hi) || !int.TryParse(tokens[start + 6], out int lo)) return null;
-            int high = dir == "downto" ? hi : lo, low = dir == "downto" ? lo : hi;
-            if (high < low) return null;
-            return new TypedString(v, caller, (high, low), 9, FallbackParts(tokens, start, scope));
+            if (v is not null && start + 8 < to && tokens[start + 3] == "(" && tokens[start + 7] == ")" && tokens[start + 8] == ")"
+                && tokens[start + 5].ToLowerInvariant() is "downto" or "to"
+                && int.TryParse(tokens[start + 4], out int hi) && int.TryParse(tokens[start + 6], out int lo))
+            {
+                bool downto = tokens[start + 5].Equals("downto", StringComparison.OrdinalIgnoreCase);
+                int high = downto ? hi : lo, low = downto ? lo : hi;
+                if (high >= low) return new TypedString(v, caller, (high, low), 9, FallbackParts(tokens, start, scope));
+            }
+            return Expression(tokens, start, to, scope, caller);
+        }
+
+        /// <summary>
+        /// <c>&lt;caller&gt;(expression)</c>: an element (<c>q(i)</c>), a slice with computed bounds or any other value,
+        /// compiled once. A value that does not compile fails when the message is rendered, as <c>T'image</c> does.
+        /// </summary>
+        private static TypedString? Expression(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope, string caller)
+        {
+            int close = Close(tokens, start + 1, to);
+            if (close < 0) return null;
+            IrExpr? expression = null;
+            Exception? error = null;
+            try { expression = ExpressionCompiler.Compile(string.Join(" ", Enumerable.Range(start + 2, close - start - 2).Select(k => tokens[k])), scope); }
+            catch (Exception e) when (e is not SimulationRuntimeException) { error = e; }
+            return new TypedString(expression, error, caller, close - start + 1);
         }
 
         // The tokens of a to_string call rendered one by one (no to_string match at the start).
@@ -230,17 +254,19 @@ public sealed class ReportMessage
         /// <summary>The rendered value, or null when the slice falls outside it.</summary>
         public string? TryText(EvalContext ctx)
         {
-            var value = ctx.Read(_object);
+            if (_error is not null) throw _error;
+            if (_expression is not null) return ParseTrace.FormatValue(_expression.Evaluate(ctx), null, _caller);
+            var value = ctx.Read(_object!);
             if (_slice is not var (high, low)) return ParseTrace.FormatValue(value, null, _caller);
             var raw = value?.ToString() ?? string.Empty;
-            var (startChar, length) = ctx.ShapeOf(_object).SliceToSpan(high, low, raw.Length);
+            var (startChar, length) = ctx.ShapeOf(_object!).SliceToSpan(high, low, raw.Length);
             if (startChar < 0 || length <= 0 || startChar + length > raw.Length) return null;
             return ParseTrace.FormatValue(value, raw.Substring(startChar, length), _caller);
         }
 
         public override string Text(EvalContext ctx) => TryText(ctx) ?? string.Empty;
 
-        public override IEnumerable<object> Reads => [_object];
+        public override IEnumerable<object> Reads => _expression is not null ? [_expression] : _object is not null ? [_object] : [];
     }
 
     /// <summary><c>T'image(e)</c>, optionally indexed by <c>(n)</c>.</summary>

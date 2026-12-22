@@ -339,7 +339,7 @@ public class GenerateBlock : ISControl
         _parameters = new Dictionary<string, string>(_outer, StringComparer.OrdinalIgnoreCase) { [LoopVariableName] = iterationValue.ToString(System.Globalization.CultureInfo.InvariantCulture) };
         _copy = $"{_outerCopy}{Label}__{iterationValue}__";
         Copies.Add(_copy);
-        var iterationVariables = _variables.With([.. _variables, loopVar]);
+        var iterationVariables = _variables.Nested([loopVar]);
 
         // Create a new token stream from body tokens
         if (bodyTokens.Count == 0)

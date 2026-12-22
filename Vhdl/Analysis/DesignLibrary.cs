@@ -71,6 +71,7 @@ internal sealed class ArchRecord
     public int BodyLine { get; init; }                        // 1-based line in File where Body starts
     public List<string> LocalSignals { get; init; } = new();  // signals + constants of DeclPart (lowercased)
     public BlockConfig Specs { get; init; } = new();          // its configuration specifications
+    public IReadOnlySet<string> Components { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);  // the components its DeclPart declared (v3.3.2 D H5)
 }
 
 /// <summary>One entity declaration and every architecture analysed for it.</summary>
@@ -110,6 +111,12 @@ internal sealed class DesignLibrary
 
     public Dictionary<string, EntityRecord> Entities { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ConfigRecord> Configurations { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether a name, in the body of <paramref name="arch"/>, is a unit an instance can name: a component it declares or an
+    /// entity of the library (the default binding of a component declared in a package, v3.3.2 D H5).
+    /// </summary>
+    public Func<string, bool> UnitNamed(ArchRecord arch) => name => arch.Components.Contains(name) || Entities.ContainsKey(name);
 
     /// <summary>Entities named by architectures whose entity was not analysed (in these sources).</summary>
     public HashSet<string> ForeignEntities { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -284,6 +291,8 @@ internal sealed class DesignLibrary
                 specs.Add(sm.Groups["labels"].Value.Split(','), sm.Groups["comp"].Value,
                     new ComponentConfig { Binding = ParseBinding(sm.Groups["binding"].Value, declLines.LineOf(sm.Index), file) });
             int bodyLine = lines.LineOf(am.Index + am.Length + decl.Length + "begin".Length);
+            // The components it declares, before they are removed (an instance without a port map, `u : leaf;`, v3.3.2 D H5).
+            var components = ComponentDeclRe.Matches(decl).Select(m => m.Groups["cname"].Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
             // Removed text keeps its line breaks, so DeclPart's lines stay those of the file (G82).
             decl = ConfigSpecRe.Replace(ComponentDeclRe.Replace(decl, KeepLineBreaks), KeepLineBreaks);
 
@@ -301,6 +310,7 @@ internal sealed class DesignLibrary
                 BodyLine = bodyLine,
                 LocalSignals = VhdlUnitText.DeclaredNames(decl),
                 Specs = specs,
+                Components = components,
             });
         }
     }

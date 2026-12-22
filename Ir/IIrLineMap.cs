@@ -11,4 +11,10 @@ public interface IIrLineMap
     /// line of the flattened text; any other error as it is.
     /// </summary>
     Exception Locate(Exception error);
+
+    /// <summary>
+    /// The file and line the user wrote of 1-based line <paramref name="flatLine"/> of the flattened text; null when unknown
+    /// (a line of an unrolled generate, G82). A <c>report</c> of an instantiated unit is placed with it (v3.3.2 D, H4).
+    /// </summary>
+    (string File, int Line)? Origin(int flatLine);
 }

@@ -45,7 +45,7 @@ public sealed partial class SourceElaborator
         var arch = DesignLibrary.SelectArchitecture(top, block?.Architecture);
         if (arch == null) return null;
         if (block == null && arch.File == top.File
-            && !VhdlUnitText.HasComponentInstance(arch.Body) && !GenerateUnroller.NeedsUnroll(arch.Body))
+            && !VhdlUnitText.HasComponentInstance(arch.Body, lib.UnitNamed(arch)) && !GenerateUnroller.NeedsUnroll(arch.Body))
             return null;
 
         var generics = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -209,6 +209,7 @@ public sealed partial class SourceElaborator
         }
 
         var specs = arch.Specs;
+        var isUnit = lib.UnitNamed(arch);   // `u : leaf;` without a port map is an instance of a component or entity (v3.3.2 D H5)
         var unrolled = GenerateUnroller.Unroll(decl, body, Lookup(design.Packages, decl, generics));
         foreach (var copy in unrolled.Copies) design.Scopes.RegisterCopy(pathPrefix + copy.Prefix, copy.Block, copy.Names);   // v3.3.2 B
         // Statement lines map back to the file only while the text is the file's: an
@@ -247,8 +248,9 @@ public sealed partial class SourceElaborator
                 string portMapRaw = im.Groups["pmap"].Value;
                 string genericMapRaw = im.Groups["gmap"].Success ? im.Groups["gmap"].Value : string.Empty;
 
-                // Labelled concurrent statements the instance regex misreads.
-                if (VhdlUnitText.IsControlFlowLabel(label, entName)) { bodySb.Append(im.Value); continue; }
+                // Labelled concurrent statements the instance regex misreads, and a declaration without a port map
+                // (`variable sent : boolean;`) that is not an instance.
+                if (!VhdlUnitText.IsInstance(im, isUnit)) { bodySb.Append(im.Value); continue; }
 
                 var resolved = Resolve(im, specs, config, lib, out bool open);
                 if (open)

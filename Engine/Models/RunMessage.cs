@@ -17,6 +17,14 @@ namespace Interpreter.Engine.Models;
 public sealed record RunMessage(string Text, string? Severity, ulong AtFs, int Line = 0, int Column = 0, string? File = null)
 {
     /// <summary>
+    /// This message at the file and line the user wrote (<paramref name="lines"/>, an elaborated design's map) when it names
+    /// a line of the flattened text and no file of its own: a <c>report</c> of an instantiated unit names that unit's file
+    /// (v3.3.2 D, H4), as GHDL does.
+    /// </summary>
+    public RunMessage Located(Interpreter.Ir.IIrLineMap? lines) =>
+        File is null && Line > 0 && lines?.Origin(Line) is var (file, line) ? this with { File = file, Line = line } : this;
+
+    /// <summary>
     /// The message as GHDL writes it, in <paramref name="designFile"/> unless it names its own
     /// file: <c>file:line:col:@t:(severity): text</c>; the line and column are left out when unknown.
     /// </summary>
