@@ -529,9 +529,11 @@ public class GenerateBlock : ISControl
 
     /// <summary>
     /// <c>label : block [(guard)] [is] declarations begin statements end block [label];</c> inside a
-    /// generate (C2): its declarations are local to this copy, its statements part of the body.
+    /// generate (C2): its declarations are local to this copy, its statements part of the body. Its
+    /// <paramref name="label"/> is the one <c>end block</c> may repeat (v3.3.2 Z: it was not passed, so
+    /// <c>end block b;</c> was reported as the end label of an unlabeled block, which GHDL accepts).
     /// </summary>
-    private void ParseBlock(TokenStream stream, AnalysisScope variables)
+    private void ParseBlock(TokenStream stream, AnalysisScope variables, string? label)
     {
         stream.MoveNext(); // block
         // A guard expression: the block's statements here are not guarded (no guarded assignment in a generate copy).
@@ -550,7 +552,7 @@ public class GenerateBlock : ISControl
                 BrokenStatement.Skip(stream, start, e, variables.Diagnostics);
             }
         }
-        EndClause.Consume(stream, variables.Diagnostics, "block");
+        EndClause.Consume(stream, variables.Diagnostics, "block", label);
     }
 
     /// <summary>
@@ -675,7 +677,7 @@ public class GenerateBlock : ISControl
                         Tasks.Add(ConcurrentStatements.ProcessOrAssert(stream, variables, stmtLabel));
                         break;
                     case "block":
-                        ParseBlock(stream, variables);
+                        ParseBlock(stream, variables, stmtLabel);
                         break;
                 }
             }
