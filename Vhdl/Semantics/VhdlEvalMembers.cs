@@ -84,7 +84,7 @@ public static class VhdlEvalMembers
         public object Read(Parser.Models.Variable v)
         {
             var (cell, o) = ctx.Locate(v);
-            return cell is not null ? cell.Value : o.Value;
+            return cell is not null ? VhdlBoxing.Read(cell) : o.Value;
         }
 
         /// <summary>The packed value of <paramref name="v"/> in this run now (its store cell's, or the object's value read with its type).</summary>
@@ -101,7 +101,7 @@ public static class VhdlEvalMembers
         public void Write(Parser.Models.Variable v, object value)
         {
             var (cell, o) = ctx.Locate(v);
-            if (cell is not null) cell.Value = o.Transform(value);
+            if (cell is not null) VhdlBoxing.Write(cell, o.Transform(value));
             else o.Value = value;
         }
     }

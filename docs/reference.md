@@ -258,8 +258,9 @@ IR Namespace (Interpreter.Ir) - the language-neutral design the engine runs (Fas
 │                             object (v3.2.5); SignalOf
 ├── SignalStore             - Per run (v3.2.5): one cell per object index, created by
 │                             DeltaCycleEngine.Initialize(design, RunSeed); Read/Write as IrValue;
-│                             a StoreCell holds the value as last written (packed by the scheduler,
-│                             StoreCell.Write; boxed only when a parsed reader asks, v3.2.6 R2)
+│                             a StoreCell holds only the packed value and the front-end's mark of
+│                             how its readers take it (VHDL: char/long/default; v3.3.2 G1, no object
+│                             form); VhdlBoxing boxes it for VHDL's readers (golden: store.tsv.gz)
 ├── EvalContext             - Per run: store, strict rule, design and simulation contexts, activation
 │                             chain and call depth; always a parameter (v3.2.7; replaced RunRules in v3.2.5)
 ├── Statements/             - IrStatement and its kinds, each runs itself on the executor (v3.2.3):

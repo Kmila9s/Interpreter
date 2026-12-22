@@ -68,11 +68,11 @@ internal sealed class DesignCells : IrCells
     public override StoreCell NewCell(IrSignal signal)
     {
         var v = Cell(signal);
-        return new StoreCell(v.Value, VhdlTypes.KindOf(v), v.EnumLiterals, Interpreter.Vhdl.Semantics.VhdlBoxing.Instance);
+        return Interpreter.Vhdl.Semantics.VhdlBoxing.NewCell(v.Value, VhdlTypes.KindOf(v), v.EnumLiterals);
     }
 
     /// <inheritdoc />
-    public override object Box(IrValue packed) => Interpreter.Vhdl.Semantics.VhdlBoxing.Instance.Box(packed);
+    public override object Box(IrValue packed) => Interpreter.Vhdl.Semantics.VhdlBoxing.Box(packed);
 
     /// <inheritdoc />
     /// <remarks>The whole signal's cell in the run's store, as its object holds the value (the run's <c>Write</c>).</remarks>

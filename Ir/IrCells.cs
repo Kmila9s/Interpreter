@@ -33,10 +33,3 @@ internal abstract class IrCells
     /// </summary>
     public abstract void WriteWhole(EvalContext ctx, IrSignal signal, IrValue packed);
 }
-
-/// <summary>How a value a cell holds packed is handed to the front-end's readers (its evaluator's boxed form, v3.3.1 G2).</summary>
-internal interface IIrBoxing
-{
-    /// <summary>A packed value in the form the front-end's readers take it.</summary>
-    object Box(IrValue packed);
-}
