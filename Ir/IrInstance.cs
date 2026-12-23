@@ -58,18 +58,18 @@ public sealed class IrInstance
     /// name or by position (a port the map does not name is open). A formal the child does
     /// not declare is an error that names the instance and the formal.
     /// </summary>
-    public IReadOnlyList<(IrSignal Formal, IrActual Actual)> Bind(IrDesign child) => Pair(Ports, child.Ports, "port");
+    public IReadOnlyList<(IrSignal Formal, IrActual Actual)> Bind(IrDesign child) => Pair(Ports, child.Ports, child.Names, "port");
 
     /// <summary>The generic map paired with <paramref name="child"/>'s generics (unmapped generics keep their default: open).</summary>
-    public IReadOnlyList<(IrSignal Formal, IrActual Actual)> BindGenerics(IrDesign child) => Pair(Generics, child.Generics, "generic");
+    public IReadOnlyList<(IrSignal Formal, IrActual Actual)> BindGenerics(IrDesign child) => Pair(Generics, child.Generics, child.Names, "generic");
 
-    private IReadOnlyList<(IrSignal, IrActual)> Pair(IReadOnlyList<IrAssociation> map, IReadOnlyList<IrSignal> formals, string what)
+    private IReadOnlyList<(IrSignal, IrActual)> Pair(IReadOnlyList<IrAssociation> map, IReadOnlyList<IrSignal> formals, IrNames names, string what)
     {
         var actuals = new IrActual?[formals.Count];
         foreach (var association in map)
         {
             int index = association.FormalName is { } name
-                ? IndexOf(formals, name)
+                ? IndexOf(formals, name, names)
                 : association.Position;
             if (index < 0 || index >= formals.Count)
                 throw new InvalidOperationException(association.FormalName is { } formal
@@ -80,10 +80,10 @@ public sealed class IrInstance
         return [.. formals.Select((f, i) => (f, actuals[i] ?? IrActual.Open(string.Empty)))];
     }
 
-    private static int IndexOf(IReadOnlyList<IrSignal> formals, string name)
+    private static int IndexOf(IReadOnlyList<IrSignal> formals, string name, IrNames names)
     {
         for (int i = 0; i < formals.Count; i++)
-            if (formals[i].Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return i;
+            if (names.Same(formals[i].Name, name)) return i;
         return -1;
     }
 }

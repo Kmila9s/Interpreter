@@ -115,10 +115,12 @@ public static class ParseTrace
     /// <item><description><c>to_bstring</c> — explicit binary; same as
     /// <c>to_string</c> for vectors, forces binary for integers.</description></item>
     /// </list>
-    /// Shared by <c>report</c> and the textio <c>write</c>/<c>hwrite</c>.
+    /// Shared by <c>report</c> and the textio <c>write</c>/<c>hwrite</c>. A real (<paramref name="real"/>: the value's
+    /// static type; or a double) as GHDL writes it (<see cref="Interpreter.Vhdl.Models.ValueImage.Real"/>).
     /// </summary>
-    internal static string FormatValue(object? value, string? wholeBitstring, string caller)
+    internal static string FormatValue(object? value, string? wholeBitstring, string caller, bool real = false)
     {
+        if (wholeBitstring is null && (real || value is double)) return Interpreter.Vhdl.Models.ValueImage.Real(value);
         // If we have an explicit bit-string (from a slice), format that
         // as bits or hex depending on caller; else look at Value's type.
         string? bits = wholeBitstring;

@@ -62,6 +62,14 @@ public sealed class AnalysisScope : HashSet<Variable>
         new(Design, objects, localTypes ?? LocalTypes, file ?? File, visibility ?? Visibility);
 
     /// <summary>
+    /// The region nested in this one that declares <paramref name="inner"/> (a process, a subprogram, a loop or generate
+    /// parameter): its declarations hide the outer ones of the same name (LRM 12.3: a process variable <c>sent</c> hides a
+    /// signal <c>sent</c>, as GHDL resolves it with <c>-Whide</c>); every other outer object stays visible. Objects are
+    /// equal by name, so the inner one is added first and kept (v3.3.2 D, H2).
+    /// </summary>
+    public AnalysisScope Nested(IEnumerable<Variable> inner) => With([.. inner, .. this]);
+
+    /// <summary>
     /// Reports that <paramref name="name"/>, at <paramref name="line"/>, is resolved although no region or <c>use</c>
     /// clause of the text makes it visible (rule 26: it runs; GHDL rejects it), when the text's context is known.
     /// </summary>

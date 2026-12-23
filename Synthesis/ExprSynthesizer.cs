@@ -384,7 +384,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             {
                 var y = ctx.NewInternal(1, SourceLine);
                 var attrs = node.TimeFs is long fs
-                    ? new Dictionary<string, string> { ["TimeNs"] = (fs / (double)Interpreter.Vhdl.Models.PhysicalTime.FsPerNs).ToString(CultureInfo.InvariantCulture) }
+                    ? new Dictionary<string, string> { ["TimeNs"] = (fs / (double)Interpreter.Ir.IrTime.FsPerNs).ToString(CultureInfo.InvariantCulture) }
                     : null;
                 ctx.AddCell(CellKind.STABLE, [new Pin("Src", src.Id)], [new Pin("Y", y.Id)], SourceLine, attrs);
                 return y;

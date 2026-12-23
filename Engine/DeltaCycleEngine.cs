@@ -463,6 +463,8 @@ public class DeltaCycleEngine : IDisposable
         // consumers do. Default = record (backward compat).
         var disableHistory = Environment.GetEnvironmentVariable("KMILA_SIM_NO_HISTORY") == "1";
         _signalHistory.IsRecording = !disableHistory;
+        _signalHistory.Names = design.Names;
+        _signalHistory.Scopes = design.ScopeTree;
 
         // F-G-08 pass 3 diag (2026-07-16): opt-in truncate-on-cap mode for
         // measuring delta-cap behaviour past the first hit.

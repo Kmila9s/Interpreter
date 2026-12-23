@@ -466,19 +466,25 @@ public partial class Operator
     /// text as strings, an integer as <c>int</c> (a time, or one beyond 32 bits, as <c>long</c>),
     /// booleans and reals as themselves.
     /// </summary>
-    internal static object? Box(IrValue v, OperandForm? form) => v.Kind switch
+    internal static object? Box(IrValue v, OperandForm? form) => Box(v, form?.Boxed ?? BoxedShape.Default);
+
+    /// <summary><see cref="Box(IrValue, OperandForm?)"/> in the CLR shape <paramref name="shape"/> (a store cell's, v3.3.2 G1).</summary>
+    internal static object? Box(IrValue v, BoxedShape shape) => v.Kind switch
     {
         IrValueKind.None => null,
         IrValueKind.Boolean => v.Bool,
         IrValueKind.Real => v.Double,
         IrValueKind.Time => v.Int64,
         IrValueKind.Integer when v.IsBig => v.Big,
-        IrValueKind.Integer when form is { Boxed: BoxedShape.Long } => v.Int64,
+        IrValueKind.Integer when shape == BoxedShape.Long => v.Int64,
         IrValueKind.Integer => v.Int64 is >= int.MinValue and <= int.MaxValue ? (object)(int)v.Int64 : v.Int64,
-        _ when form is { Boxed: BoxedShape.Char } && v.ToString() is { Length: 1 } c => c[0],
+        _ when shape == BoxedShape.Char && v.ToString() is { Length: 1 } c => c[0],
         _ => v.ToString(),
     };
 
     /// <summary><see cref="Box"/>, with an empty object for no value (what a boxed reader that never takes null holds).</summary>
     internal static object BoxObject(IrValue v, OperandForm? form) => Box(v, form) ?? new object();
+
+    /// <summary><see cref="Box(IrValue, BoxedShape)"/>, with an empty object for no value.</summary>
+    internal static object BoxObject(IrValue v, BoxedShape shape) => Box(v, shape) ?? new object();
 }

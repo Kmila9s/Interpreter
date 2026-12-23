@@ -39,6 +39,9 @@ public sealed class DesignContext : Interpreter.Ir.IrRuntime
     /// <summary>The packages the scan and the parse found: their constants, types, subprograms and context clauses.</summary>
     public PackageRegistry Packages { get; } = new();
 
+    /// <summary>The instances the elaboration inlined, to place each flat object back in its scope (v3.3.2 B).</summary>
+    public ElaborationScopes Scopes { get; } = new();
+
     /// <summary>The entities the scan found, by name.</summary>
     public EntityRegistry Entities { get; }
 
@@ -97,6 +100,15 @@ public sealed class DesignContext : Interpreter.Ir.IrRuntime
 
     /// <inheritdoc />
     public override long CompileCount => Parser.Profile.CompileCount;
+
+    /// <inheritdoc />
+    internal override Interpreter.Ir.IrDesign? UnitInterface(string unit) =>
+        Entities.GetEntity(unit) is { } entity
+            ? Interpreter.Vhdl.Lowering.VhdlDesignAdapter.Interface(this, entity.Name, entity.Ports, entity.Generics)
+            : null;
+
+    /// <summary>VHDL identifiers ignore case (LRM 15.4).</summary>
+    public override Interpreter.Ir.IrNames Names => Interpreter.Ir.IrNames.CaseInsensitive;
 
     /// <inheritdoc />
     internal override Interpreter.Ir.Values.EvalContext StartRun(Interpreter.Ir.IrDesign design, Interpreter.Engine.RunSeed seed,

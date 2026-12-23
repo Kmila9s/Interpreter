@@ -36,6 +36,9 @@ public sealed class IrDesign
     /// <summary>The language's logic system: how drivers resolve and what an edge is (v3.3.1 C; VHDL's is IEEE 1164).</summary>
     public required IrLogicSystem Logic { get; init; }
 
+    /// <summary>How the design's language compares its identifiers (G45): its runtime's rule.</summary>
+    public IrNames Names => Runtime.Names;
+
     /// <summary>The body's name (the VHDL architecture); null for a design described by its interface only.</summary>
     public string? BodyName { get; init; }
 
@@ -44,6 +47,12 @@ public sealed class IrDesign
 
     /// <summary>The components and entities the body instantiates, in source order (v3.2.4 D).</summary>
     public IReadOnlyList<IrInstance> Instances { get; init; } = [];
+
+    /// <summary>
+    /// The scopes of the flattened design (v3.3.2 B): every inlined instance, generate copy and block, in order, also an
+    /// empty one. Only the top node when nothing was inlined. Each object's own place is its <see cref="IrSignal.Place"/>.
+    /// </summary>
+    public IrScopeNode ScopeTree { get; init; } = new(null, []);
 
     /// <summary>The concurrent units, in declaration order, generates unrolled.</summary>
     public IReadOnlyList<IrProcess> Processes { get; init; } = [];

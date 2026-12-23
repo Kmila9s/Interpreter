@@ -154,6 +154,10 @@ public sealed class WaitForStatement : ISControl
         }
         if (_streamer.Current is null)
             throw new ParserException("';' expected at the end of the wait statement", _streamer.Previous);
+        // `wait for ;` (engine queue M15): GHDL rejects the empty timeout at the ';'; Kmila runs it as the wait without it (rule 26).
+        if (clause == "for" && forTokens.Count == 0)
+            _variables.Diagnostics.AddConformance("GHDL-WAIT-FOR-EMPTY", _streamer.Current,
+                "primary expression expected", $"runs it as 'wait{(on.Count > 0 ? " on …" : "")}{(until.Count > 0 ? " until …" : "")};' (without a timeout)");
 
         bool RestHasTimeUnit()
         {

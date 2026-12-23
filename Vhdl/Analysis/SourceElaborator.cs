@@ -3,6 +3,8 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Parser.Models;
 using Interpreter.Engine;
+using Interpreter.Ir;
+using Interpreter.Vhdl.Models;
 
 namespace Interpreter.Vhdl.Analysis;
 
@@ -43,7 +45,7 @@ public sealed partial class SourceElaborator
         var arch = DesignLibrary.SelectArchitecture(top, block?.Architecture);
         if (arch == null) return null;
         if (block == null && arch.File == top.File
-            && !VhdlUnitText.HasComponentInstance(arch.Body) && !GenerateUnroller.NeedsUnroll(arch.Body))
+            && !VhdlUnitText.HasComponentInstance(arch.Body, lib.UnitNamed(arch)) && !GenerateUnroller.NeedsUnroll(arch.Body))
             return null;
 
         var generics = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -179,8 +181,11 @@ public sealed partial class SourceElaborator
             return null;
         }
         var arch = DesignLibrary.SelectArchitecture(entity, archName ?? block?.Architecture);
-        if (arch == null && kind == "entity")
-            throw new ParserException($"entity \"{entityName}\" of instance \"{label}\" has no architecture{(archName is null ? "" : $" \"{archName}\"")}", 0, 0, label);
+        // An entity it binds to (named, or a component's default binding) without the architecture: GHDL rejects it when it
+        // elaborates («no architecture in library for entity», v3.3.2 E); before, a component instance stayed open in silence.
+        if (arch == null)
+            throw new ParserException($"entity \"{entityName}\" of instance \"{label}\" has no architecture{(archName is null ? "" : $" \"{archName}\"")}" +
+                (kind == "entity" ? "" : " (GHDL: no architecture in library for entity)"), 0, 0, label);
         return arch == null ? null : new Resolved(entity, arch, block, binding);
     }
 
@@ -204,10 +209,13 @@ public sealed partial class SourceElaborator
         }
 
         var specs = arch.Specs;
+        var isUnit = lib.UnitNamed(arch);   // `u : leaf;` without a port map is an instance of a component or entity (v3.3.2 D H5)
         var unrolled = GenerateUnroller.Unroll(decl, body, Lookup(design.Packages, decl, generics));
+        foreach (var copy in unrolled.Copies) design.Scopes.RegisterCopy(pathPrefix + copy.Prefix, copy.Block, copy.Names);   // v3.3.2 B
         // Statement lines map back to the file only while the text is the file's: an
-        // unrolled generate repeats its statements, so its body gets no origin (G82).
-        bool linesExact = unrolled.Body == body;
+        // unrolled generate repeats its statements, so its body gets no origin (G82); a
+        // block's renamed names keep every line where it was (v3.3.2 C).
+        bool linesExact = unrolled.LinesKept;
         decl = unrolled.Decl;
         body = unrolled.Body;
         var bodyLines = new DesignLibrary.LineIndex(body, arch.BodyLine);
@@ -240,8 +248,9 @@ public sealed partial class SourceElaborator
                 string portMapRaw = im.Groups["pmap"].Value;
                 string genericMapRaw = im.Groups["gmap"].Success ? im.Groups["gmap"].Value : string.Empty;
 
-                // Labelled concurrent statements the instance regex misreads.
-                if (VhdlUnitText.IsControlFlowLabel(label, entName)) { bodySb.Append(im.Value); continue; }
+                // Labelled concurrent statements the instance regex misreads, and a declaration without a port map
+                // (`variable sent : boolean;`) that is not an instance.
+                if (!VhdlUnitText.IsInstance(im, isUnit)) { bodySb.Append(im.Value); continue; }
 
                 var resolved = Resolve(im, specs, config, lib, out bool open);
                 if (open)
@@ -322,6 +331,23 @@ public sealed partial class SourceElaborator
                 var genericValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 ExtractGenericDefaults(genericValues, child.EntityText);
                 ApplyGenericMap(genericValues, child.Generics, genericMapRaw);
+                // P4: port type text may reference the child's generics (`STD_LOGIC_VECTOR(WIDTH-1 downto 0)`):
+                // substituted, so the parent's parser sees concrete bounds.
+                string TypeTextOf(PortInfo info)
+                {
+                    string typeText = info.TypeText;
+                    foreach (var gv in genericValues)
+                        typeText = VhdlUnitText.RenameTokens(typeText,
+                            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [gv.Key] = gv.Value });
+                    return typeText;
+                }
+
+                // Where its objects go back to (v3.3.2 B): the ports in the entity's order, then its architecture's signals; an
+                // inout formal is its actual, a whole signal or a part of one, with its own declared range (v3.3.2 C).
+                var formalLookup = Lookup(design.Packages, childArch.DeclPart, genericValues);
+                design.Scopes.Register(aliasPrefix, pathPrefix, label, child.Name, [.. child.Ports, .. childArch.LocalSignals],
+                    [.. inoutActuals.Concat(inoutParts).Select(kv => new ElaborationScopes.InoutFormal(kv.Key, kv.Value,
+                        portInfo.TryGetValue(kv.Key, out var formalInfo) ? DeclaredRange(TypeTextOf(formalInfo), formalLookup) : null))]);
 
                 // Flatten the child's own instances and generates first, so the
                 // fragments renamed here already have every descendant inlined.
@@ -354,16 +380,7 @@ public sealed partial class SourceElaborator
                     var aliasName = aliasPrefix + formal;
                     if (portInfo.TryGetValue(formal, out var info))
                     {
-                        // P4: port type text may reference the child's generics
-                        // (`STD_LOGIC_VECTOR(WIDTH-1 downto 0)`): substitute them so the
-                        // parent's parser sees concrete bounds.
-                        string typeText = info.TypeText;
-                        foreach (var gv in genericValues)
-                        {
-                            typeText = VhdlUnitText.RenameTokens(typeText,
-                                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                                    { [gv.Key] = gv.Value });
-                        }
+                        string typeText = TypeTextOf(info);
                         // An unassociated port starts at its default; an input associated with a
                         // plain signal is that signal (one object in the LRM), so its alias starts
                         // at the actual's value, not at 'U' for the first delta (G88).
@@ -463,6 +480,19 @@ public sealed partial class SourceElaborator
     /// Information about a single port: direction (in/out/inout) and type text.
     /// Extracted from a child entity's `port (...)` clause.
     /// </summary>
+    /// <summary>The range a type mark with an index constraint declares (<c>std_logic_vector(3 downto 0)</c>), when its bounds are static; else null.</summary>
+    private static IrRange? DeclaredRange(string typeText, Func<string, string?> lookup)
+    {
+        var m = ConstraintRangeRe().Match(typeText);
+        return m.Success && StaticExpression.TryEvaluate(m.Groups["l"].Value, lookup, out long left)
+            && StaticExpression.TryEvaluate(m.Groups["r"].Value, lookup, out long right)
+            ? new IrRange(checked((int)left), checked((int)right), m.Groups["dir"].Value.Equals("downto", StringComparison.OrdinalIgnoreCase))
+            : null;
+    }
+
+    [GeneratedRegex(@"\(\s*(?<l>[^()]+?)\s+(?<dir>downto|to)\s+(?<r>[^()]+?)\s*\)\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex ConstraintRangeRe();
+
     private sealed class PortInfo
     {
         public string TypeText { get; init; } = "STD_LOGIC";

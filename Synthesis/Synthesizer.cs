@@ -1,6 +1,4 @@
 using Interpreter.Ir;
-using Interpreter.Vhdl.Analysis;
-using Interpreter.Vhdl.Semantics;
 
 namespace Interpreter.Synthesis;
 
@@ -21,17 +19,11 @@ public static class Synthesizer
     public static Netlist Synthesize(IrDesign design, Func<IrInstance, IrDesign?>? resolve = null)
     {
         ArgumentNullException.ThrowIfNull(design);
-        var ctx = new SynthesisContext(design.Name);
+        var ctx = new SynthesisContext(design.Name, design.Names);
         foreach (var port in design.Ports) ctx.AddPort(port);
         foreach (var signal in design.Signals.Where(s => s.Kind != IrObjectKind.Constant)) ctx.NetOf(signal);
-        foreach (var instance in design.Instances) ComponentSynthesizer.Synthesize(instance, resolve?.Invoke(instance) ?? ByName(design.Context, instance), ctx);
+        foreach (var instance in design.Instances) ComponentSynthesizer.Synthesize(instance, resolve?.Invoke(instance) ?? design.Runtime.UnitInterface(instance.Unit), ctx);
         foreach (var process in design.Processes) ProcessSynthesizer.Synthesize(process, ctx);
         return ctx.Build();
     }
-
-    // A unit outside the hierarchy (another file the build scanned): its interface, by name.
-    private static IrDesign? ByName(DesignContext load, IrInstance instance) =>
-        load.Entities.GetEntity(instance.Unit) is { } entity
-            ? Interpreter.Vhdl.Lowering.VhdlDesignAdapter.Interface(load, entity.Name, entity.Ports, entity.Generics)
-            : null;
 }

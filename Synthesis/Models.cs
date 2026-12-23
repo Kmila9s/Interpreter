@@ -233,6 +233,12 @@ public sealed record Netlist(
 )
 {
     /// <summary>
+    /// How the synthesised design's language compares its identifiers (G45): net and signal names, attribute sources. The
+    /// synthesizer sets it from the design; a netlist built by hand compares exactly.
+    /// </summary>
+    public Interpreter.Ir.IrNames Names { get; init; } = Interpreter.Ir.IrNames.CaseSensitive;
+
+    /// <summary>
     /// The cell that drives each net, by net id: the last of <see cref="Cells"/> (in order) with it as an output, among
     /// the cells <paramref name="include"/> accepts (all when null).
     /// </summary>

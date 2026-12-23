@@ -40,6 +40,18 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     private readonly string? _literal;
     /// <summary>The value expression (built once at analysis); null for a literal or <c>writeline</c>.</summary>
     private readonly Ir.IrExpr? _value;
+    /// <summary>The value is a real by its static type: written as GHDL writes a real (v3.3.2 D, H7).</summary>
+    private readonly bool _real;
+    /// <summary>
+    /// <c>write</c>'s optional arguments (LRM 16.4, v3.3.2 D, H8): <c>justified</c> (right unless <c>left</c>), <c>field</c>
+    /// (null: 0), and a real's <c>digits</c> or a time's <c>unit</c> (ns when left out; <see cref="_time"/>).
+    /// </summary>
+    private readonly WriteFormat? _format;
+    /// <summary>The value is a time by its static type: written in its unit (H8).</summary>
+    private readonly bool _time;
+
+    /// <summary><c>write</c>'s <c>justified</c>, <c>field</c> and <c>digits</c>/<c>unit</c>, compiled once.</summary>
+    private sealed record WriteFormat(bool Right, Ir.IrExpr? Field, Ir.IrExpr? Digits, (long Fs, string Name) Unit);
 
     /// <summary>What the call reads among the design's objects: the value it writes (v3.2.5 D6).</summary>
     internal IEnumerable<object> ReadItems => _value is { } value ? [value] : [];
@@ -60,9 +72,13 @@ public sealed class TextioCall : ISControl, ISimpleStatement
 
     private TextioCall(string procedure, Variable line, string? literal, Ir.IrExpr? value,
         Variable? file = null, AssignmentTarget? target = null, int sourceLine = 0,
-        string? fileName = null, Variable? fileNameObject = null, TextioFiles.Mode mode = TextioFiles.Mode.Read, AssignmentTarget? status = null)
+        string? fileName = null, Variable? fileNameObject = null, TextioFiles.Mode mode = TextioFiles.Mode.Read, AssignmentTarget? status = null,
+        bool real = false, bool time = false, WriteFormat? format = null)
     {
         _procedure = procedure;
+        _real = real;
+        _time = time;
+        _format = format;
         _fileName = fileName;
         _fileNameObject = fileNameObject;
         _mode = mode;
@@ -115,12 +131,64 @@ public sealed class TextioCall : ISControl, ISimpleStatement
             // string'("…") or "…" [& …]: rendered once by the shared report renderer.
             var literal = value.SkipWhile(t => !t.IsStringLiteral).Select(t => t.Value).ToList();
             if (literal.Count > 0 && literal[^1] == ")") literal.RemoveAt(literal.Count - 1);
-            return new TextioCall(name, LineVariable(args[0][0], scope), ReportMessage.Compile(literal, scope).Render(Ir.Values.EvalContext.Elaboration(scope.Design)), null, sourceLine: line);
+            return new TextioCall(name, LineVariable(args[0][0], scope), ReportMessage.Compile(literal, scope).Render(Ir.Values.EvalContext.Elaboration(scope.Design)), null, sourceLine: line,
+                format: Format(name, args, scope, line, time: false));
         }
         if (value.Count == 1 && value[0].Value is { Length: 3 } c && c[0] == '\'' && c[2] == '\'')
-            return new TextioCall(name, LineVariable(args[0][0], scope), c[1].ToString(), null, sourceLine: line);
-        return new TextioCall(name, LineVariable(args[0][0], scope), null,
-            ExpressionCompiler.Compile(string.Join(' ', value.Select(t => t.Value)), scope, line), sourceLine: line);
+            return new TextioCall(name, LineVariable(args[0][0], scope), c[1].ToString(), null, sourceLine: line, format: Format(name, args, scope, line, time: false));
+        var compiled = ExpressionCompiler.Compile(string.Join(' ', value.Select(t => t.Value)), scope, line);
+        bool isTime = OverloadResolution.IsTime(compiled);
+        return new TextioCall(name, LineVariable(args[0][0], scope), null, compiled, sourceLine: line, real: OverloadResolution.IsReal(scope, compiled),
+            time: isTime, format: Format(name, args, scope, line, isTime));
+    }
+
+    /// <summary>
+    /// <c>write(L, value, justified, field, digits|unit)</c>'s optional arguments (LRM 16.4, v3.3.2 D, H8); null when there are
+    /// none and the value is not a time (it is written as it always was).
+    /// </summary>
+    /// <exception cref="ParserException"><c>justified</c> is not <c>left</c> or <c>right</c>, or a time's unit is not one.</exception>
+    private static WriteFormat? Format(string name, IReadOnlyList<IReadOnlyList<Token>> args, AnalysisScope scope, int line, bool time)
+    {
+        (long Fs, string Name) ns = (PhysicalTime.UnitFs["ns"], "ns");
+        if (args.Count <= 2) return time ? new WriteFormat(true, null, null, ns) : null;
+        string Joined(int i) => string.Join(' ', args[i].Select(t => t.Value));
+        string side = Joined(2);
+        if (!side.Equals("left", StringComparison.OrdinalIgnoreCase) && !side.Equals("right", StringComparison.OrdinalIgnoreCase))
+            throw new ParserException($"'{name}': justified is left or right (type side, LRM 16.4); '{side}' is neither", args[2][0]);
+        var field = args.Count > 3 ? ExpressionCompiler.Compile(Joined(3), scope, line) : null;
+        Ir.IrExpr? digits = null;
+        var unit = ns;
+        if (args.Count > 4 && time)
+        {
+            if (args[4].Count != 1 || !PhysicalTime.UnitFs.TryGetValue(args[4][0].Value, out long fs))
+                throw new ParserException($"'{name}' of a time: the unit is one of {string.Join(", ", PhysicalTime.UnitFs.Keys)}; '{Joined(4)}' is not", args[4][0]);
+            unit = (fs, args[4][0].Value);
+        }
+        else if (args.Count > 4) digits = ExpressionCompiler.Compile(Joined(4), scope, line);
+        return new WriteFormat(side.Equals("right", StringComparison.OrdinalIgnoreCase), field, digits, unit);
+    }
+
+    // The text of the value now (H7/H8): a time in its unit, a real with its digits, anything else as before.
+    private string Render(Ir.Values.EvalContext ctx)
+    {
+        var value = _value!.Evaluate(ctx);
+        if (_time && _format is { } f && PhysicalTime.TryFs(value, out long fs)) return ValueImage.Time(fs, f.Unit.Fs, f.Unit.Name);
+        if (_real && _format?.Digits is { } digits && ValueImage.TryDouble(value, out double real))
+            return ValueImage.RealDigits(real, Natural(ctx, digits, "digits"));
+        return ParseTrace.FormatValue(value, null, _procedure switch
+        {
+            "hwrite" => "to_hstring",
+            "owrite" => "to_ostring",
+            _ => "to_string",
+        }, _real);
+    }
+
+    // A natural argument of write (field, digits), evaluated now.
+    private int Natural(Ir.Values.EvalContext ctx, Ir.IrExpr argument, string what)
+    {
+        var value = argument.Evaluate(ctx);
+        return ValueImage.TryNatural(value, out int n) ? n
+            : throw new SimulationRuntimeException($"'{_procedure}': {what} '{argument.Text}' is '{value}', not a natural (LRM 16.4)", _sourceLine);
     }
 
     /// <summary>
@@ -198,12 +266,8 @@ public sealed class TextioCall : ISControl, ISimpleStatement
         }
         else
         {
-            text.Append(_literal ?? ParseTrace.FormatValue(_value!.Evaluate(ctx), null, _procedure switch
-            {
-                "hwrite" => "to_hstring",
-                "owrite" => "to_ostring",
-                _ => "to_string",
-            }));
+            string piece = _literal ?? Render(ctx);
+            text.Append(_format?.Field is { } field ? ValueImage.Justify(piece, _format.Right, Natural(ctx, field, "field")) : piece);
         }
         return null;
     }

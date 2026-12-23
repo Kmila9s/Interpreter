@@ -98,9 +98,10 @@ internal sealed class LutMapper
     private readonly List<sbyte[]?> _constant = [];   // per bit: 0, 1, or -1 (not a 0/1 constant); null: not constant
     private readonly List<Cell?> _driver = [];
     private readonly HashSet<int> _undefined = [];   // constants wholly undefined (SynthesisContext.IsUndefined)
-    private readonly Dictionary<string, List<int>> _parts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<int>> _parts;
     private readonly Dictionary<(int Whole, int Index), Bit> _partOf = [];   // bit i of a signal driven on its own net
-    private readonly HashSet<string> _bram = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _bram;
+    private readonly Interpreter.Ir.IrNames _names;   // the language's rule for net names and memory sources (G45)
     private readonly HashSet<int> _chained = [];   // nets a multiplexer reads as its D0 (the rest of a chain)
     private readonly Dictionary<Bit, Bit> _alias = [];
     private readonly Dictionary<Bit, Lit> _lit = [];
@@ -127,6 +128,9 @@ internal sealed class LutMapper
             throw new ArgumentOutOfRangeException(nameof(fabric), $"a LUT needs at least 2 inputs (the profile of {fabric.Family} says {fabric.LutInputs})");
         _fabric = fabric;
         _k = fabric.LutInputs;
+        _names = netlist.Names;
+        _parts = new(_names.Comparer);
+        _bram = new(_names.Comparer);
         // An enumeration literal (a name as constant) is encoded by its order among the names of its width: the
         // netlist does not keep the type, and distinct codes are what the logic needs (GHDL uses the position).
         var symbols = new Dictionary<(int, string), int>();
@@ -153,7 +157,7 @@ internal sealed class LutMapper
                 _constant[id] = Enumerable.Repeat((sbyte)-1, _width[id]).ToArray();
         var read = netlist.Cells.SelectMany(c => c.Inputs).Select(p => p.NetId).ToHashSet(StringComparer.Ordinal);
         // A part of a signal driven on its own net (`y(0) <= …` drives "y_idx_0") is read through the signal.
-        var byName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var byName = new Dictionary<string, int>(_names.Comparer);
         foreach (var n in netlist.Nets)
             if (_driver[N(n.Id)] is null) byName.TryAdd(n.Name, N(n.Id));
         foreach (var n in netlist.Nets)
@@ -576,7 +580,7 @@ internal sealed class LutMapper
             if (dff.Attrs!.GetValueOrDefault("Source") is not { } source || dff.Outputs.Count == 0) continue;
             if (W(N(dff.Outputs[0].NetId)) < _fabric.MinBramBits) continue;
             var reads = netlist.Cells.Where(c => c.Kind == CellKind.RAM_READ
-                && string.Equals(c.Attrs?.GetValueOrDefault("Source"), source, StringComparison.OrdinalIgnoreCase)).ToList();
+                && _names.Same(c.Attrs?.GetValueOrDefault("Source"), source)).ToList();
             bool registered = reads.All(r => r.Outputs.Count > 0
                 && readers.GetValueOrDefault(r.Outputs[0].NetId) is { Count: > 0 } rs
                 && rs.All(x => x.Kind == CellKind.DFF && x.Inputs.Any(p => p.Name == "D" && p.NetId == r.Outputs[0].NetId)));

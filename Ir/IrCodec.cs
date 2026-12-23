@@ -38,13 +38,33 @@ public static class IrCodec
     public static long IntegerOfBits(string bits, bool signed) =>
         !bits.AsSpan().ContainsAnyExcept('0', '1') && LogicVector.TryToInteger(bits, signed, out var v) ? (long)v : 0;
 
-    /// <summary>Position of the literal <paramref name="value"/> in <paramref name="literals"/> (a raw number passes through), or 0.</summary>
-    public static long EnumIndex(IReadOnlyList<string>? literals, object? value)
+    /// <summary>
+    /// The value a field or element of class <paramref name="kind"/> holds in <paramref name="bits"/> (the one decoding of
+    /// packed fields, v3.3.2 F): an integer (two's complement when <paramref name="signed"/>), a boolean (<c>"1"</c>), the
+    /// enumeration literal at the bits' index (the bits when there is none), a real (its 64 IEEE 754 bits; 0 for a
+    /// metavalue), or the bits as they are for any other class.
+    /// </summary>
+    public static object DecodeField(IrTypeKind kind, string bits, bool signed, IReadOnlyList<string>? literals) => kind switch
+    {
+        IrTypeKind.Integer => IntegerOfBits(bits, signed),
+        IrTypeKind.Boolean => bits == "1",
+        IrTypeKind.Enum => IntegerOfBits(bits, signed: false) is var index && literals is not null && index >= 0 && index < literals.Count
+            ? literals[(int)index]
+            : bits,
+        IrTypeKind.Real => bits.Length == 64 && bits.All(c => c is '0' or '1') ? BitConverter.Int64BitsToDouble(Convert.ToInt64(bits, 2)) : 0.0,
+        _ => bits,
+    };
+
+    /// <summary>
+    /// Position of the literal <paramref name="value"/> in <paramref name="literals"/> by the language's rule
+    /// (<see cref="IrNames.SameLiteral"/>; a raw number passes through), or 0.
+    /// </summary>
+    public static long EnumIndex(IReadOnlyList<string>? literals, object? value, IrNames names)
     {
         string text = value?.ToString() ?? string.Empty;
         literals ??= [];
         for (int i = 0; i < literals.Count; i++)
-            if (literals[i].Equals(text, StringComparison.OrdinalIgnoreCase)) return i;
+            if (names.SameLiteral(literals[i], text)) return i;
         return TryParseInt(text, out long raw) ? raw : 0;
     }
 

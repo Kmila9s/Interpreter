@@ -49,7 +49,8 @@ public static class VhdlDesignAdapter
         var scope = new VhdlScope();
         IrSignal Lower(Variable v, IrObjectKind kind)
         {
-            var signal = VhdlTypes.SignalOf(v, kind);
+            var signal = VhdlTypes.SignalOf(v, kind, numericIsBit: load.Packages.NumericIsBit,
+                origin: kind == IrObjectKind.Port ? TypeOrigin(load, null, v) : null);
             cells[signal] = v;
             scope.Bind(v, signal);
             return signal;
@@ -69,14 +70,40 @@ public static class VhdlDesignAdapter
         };
     }
 
+    /// <summary>
+    /// The package that declares the type of port <paramref name="v"/> (<see cref="IrType.Origin"/>, v3.3.2 F): one the
+    /// unit's context clause names first (the LRM makes a port's type visible there), else the only package of the load
+    /// that declares it; null for a standard type (std_logic_1164, numeric_std…), one the unit declares or none found.
+    /// </summary>
+    private static string? TypeOrigin(DesignContext load, Visibility? visibility, Variable v)
+    {
+        string? name = v.EnumTypeName ?? v.Layout?.TypeName ?? v.TypeMark;
+        if (string.IsNullOrWhiteSpace(name) || load.Packages.PackageType(name) is null) return null;
+        var declaring = load.Packages.RegionsDeclaring(name).OfType<string>()
+            .Where(p => load.Packages.TypeIn(p, name) is not null && !StandardLibraries.IsStandard(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        return visibility?.Uses.Select(u => u.Package).FirstOrDefault(u => declaring.Contains(u, StringComparer.OrdinalIgnoreCase))
+            ?? (declaring.Count == 1 ? declaring[0] : null);
+    }
+
     private static IrDesign Lower(Entity entity, ElaborationLineMap? lineMap)
     {
         var arch = entity.Architecture;
         var cells = new Dictionary<IrSignal, Variable>();
         var scope = new VhdlScope();
+        bool numericIsBit = entity.Design.Packages.NumericIsBit;
+        // The objects of the top in order — its ports, then its own signals (the inlined ones hold the separator) — to place
+        // every flat object back in its scope (v3.3.2 B).
+        var places = entity.Design.Scopes;
+        // The copies of the generates the parser elaborates itself (those without declarations): scopes, even empty.
+        foreach (var copy in GenerateBlock.CopiesOf(arch?.Tasks ?? [])) places.RegisterCopy(copy);
+        List<string> topNames = [.. entity.Ports.Where(p => p is not null).Select(p => p.Name),
+            .. (arch?.Signals ?? []).Select(s => s.Name).Where(n => !ElaborationScopes.IsFlattened(n))];
         IrSignal Lower(Variable v, IrObjectKind kind)
         {
-            var signal = VhdlTypes.SignalOf(v, kind);
+            var signal = VhdlTypes.SignalOf(v, kind, numericIsBit: numericIsBit,
+                origin: kind == IrObjectKind.Port ? TypeOrigin(entity.Design, entity.Visibility, v) : null,
+                // An implicit signal (`S'delayed(T)`) is no declared object: it has no place in a scope (GHDL dumps none).
+                place: kind is IrObjectKind.Port or IrObjectKind.Signal or IrObjectKind.Constant && v is not ImplicitSignal ? places.Place(v.Name, topNames) : null);
             cells[signal] = v;
             scope.Bind(v, signal);
             return signal;
@@ -106,7 +133,7 @@ public static class VhdlDesignAdapter
         // A concurrent assignment is lowered once, here: its body gives both what it reads and its unit.
         // The signals of each copy of a generate's body (v3.2.8 L2): described so that its statements name them apart (one
         // object per iteration); the run reads them through the parser's objects, as before.
-        foreach (var local in GenerateBlock.LocalsOf(arch.Tasks)) scope.Declare(local, v => VhdlTypes.SignalOf(v, IrObjectKind.Signal));
+        foreach (var local in GenerateBlock.LocalsOf(arch.Tasks)) scope.Declare(local, v => VhdlTypes.SignalOf(v, IrObjectKind.Signal, numericIsBit: numericIsBit));
         var tasks = GenerateBlock.Flatten(arch.Tasks).Select(t => (Task: t, Body: t is IAssignment ? VhdlStatementLowering.Lower([t]) : null)).ToList();
         var implicitSignals = tasks.SelectMany(t => IrWalk.Descendants(t.Body ?? (t.Task as Process)?.Statements ?? []))
             .SelectMany(s => VhdlReads.Objects(s.ReadItems)).OfType<ImplicitSignal>().Distinct().ToList();
@@ -138,6 +165,8 @@ public static class VhdlDesignAdapter
             Language = LanguageId,
             Logic = Interpreter.Vhdl.Semantics.Std1164.Instance,
             Name = entity.Name,
+            ScopeTree = places.Tree(ports.Concat(signals).Select(s => s.Place).OfType<IrPlace>(),
+                flat => ports.Concat(signals).Any(s => string.Equals(s.Name, flat, StringComparison.OrdinalIgnoreCase))),
             Ports = ports,
             Generics = generics,
             Signals = signals,

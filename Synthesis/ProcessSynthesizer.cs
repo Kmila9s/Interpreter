@@ -126,11 +126,11 @@ internal static class ProcessSynthesizer
     /// <summary>The process as one opaque cell: its sensitivity in, the signals it writes out.</summary>
     private static void Blackbox(IrProcess process, SynthesisContext ctx, string group, string kind, string reason)
     {
-        var inputs = process.Sensitivity.DistinctBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+        var inputs = process.Sensitivity.DistinctBy(s => s.Name, ctx.Names.Comparer)
             .Select(s => new Pin(s.Name, ctx.NetOf(s).Id)).ToList();
         var outputs = IrWalk.Writes(process.Body).Select(w => w.Target).OfType<IrObjectTarget>()
             .Where(t => t.Signal is { Kind: IrObjectKind.Port or IrObjectKind.Signal })
-            .Select(t => t.Signal!).DistinctBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(t => t.Signal!).DistinctBy(s => s.Name, ctx.Names.Comparer)
             .Select(s => new Pin(s.Name, ctx.NetOf(s).Id)).ToList();
         ctx.AddCell(CellKind.BLACKBOX_PROCESS, inputs, outputs, group, new Dictionary<string, string> { ["Reason"] = reason });
         ctx.AddDiagnostic(kind, reason, group);

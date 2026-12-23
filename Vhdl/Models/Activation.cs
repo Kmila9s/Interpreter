@@ -31,19 +31,19 @@ public sealed class Activation : Interpreter.Engine.Execution.IIrFrame
     /// A slot's cell: in the innermost activation of its body, from <paramref name="innermost"/> outward
     /// (null outside any: the slot is not running).
     /// </summary>
-    internal static Variable? CellOf(Activation? innermost, Variable slot) => Of(innermost, slot)?._cells[slot.SlotIndex];
+    internal static Variable? CellOf(Activation? innermost, ObjectSlots.Slot slot) => Of(innermost, slot.Owner)?._cells[slot.Index];
 
     /// <summary>
     /// One step along a slot's chain: the cell the innermost activation of its body gives <paramref name="slot"/> (null when
     /// the slot is not running), and in <paramref name="own"/> the store cell that activation owns for it — null when the cell
     /// stands for an object outside the call (a signal formal's actual, a slot passed on to an outer call), to follow.
     /// </summary>
-    internal static Variable? Step(Activation? innermost, Variable slot, out Ir.StoreCell? own)
+    internal static Variable? Step(Activation? innermost, ObjectSlots.Slot slot, out Ir.StoreCell? own)
     {
         own = null;
-        if (Of(innermost, slot) is not { } a) return null;
-        own = a._values[slot.SlotIndex];
-        return a._cells[slot.SlotIndex];
+        if (Of(innermost, slot.Owner) is not { } a) return null;
+        own = a._values[slot.Index];
+        return a._cells[slot.Index];
     }
 
     /// <summary>
@@ -52,8 +52,8 @@ public sealed class Activation : Interpreter.Engine.Execution.IIrFrame
     /// </summary>
     internal static AssignmentTarget? PartActualOf(Activation? innermost, Variable slot)
     {
-        for (var v = slot; v.SlotOwner is SubprogramBody && Of(innermost, v) is { } a; v = a._cells[v.SlotIndex])
-            if (a._partActuals is { } parts && (uint)v.SlotIndex < (uint)parts.Length && parts[v.SlotIndex] is { } part) return part;
+        for (var s = ObjectSlots.Of(slot); s is { Owner: SubprogramBody } && Of(innermost, s.Owner) is { } a; s = ObjectSlots.Of(a._cells[s.Index]))
+            if (a._partActuals is { } parts && (uint)s.Index < (uint)parts.Length && parts[s.Index] is { } part) return part;
         return null;
     }
 
@@ -64,26 +64,26 @@ public sealed class Activation : Interpreter.Engine.Execution.IIrFrame
     /// </summary>
     internal static Ir.IrExpr? PartReadOf(Activation? innermost, Variable slot)
     {
-        for (var v = slot; v.SlotOwner is SubprogramBody && Of(innermost, v) is { } a; v = a._cells[v.SlotIndex])
+        for (var s = ObjectSlots.Of(slot); s is { Owner: SubprogramBody } && Of(innermost, s.Owner) is { } a; s = ObjectSlots.Of(a._cells[s.Index]))
             foreach (var (formal, actual) in a._refreshed)
-                if (formal == v.SlotIndex) return actual;
+                if (formal == s.Index) return actual;
         return null;
     }
 
-    // The innermost activation of the slot's body, from innermost outward (null outside any: the slot is not running).
-    private static Activation? Of(Activation? innermost, Variable slot)
+    // The innermost activation of body, from innermost outward (null outside any: its slots are not running).
+    private static Activation? Of(Activation? innermost, object body)
     {
         for (var a = innermost; a is not null; a = a._outer)
-            if (ReferenceEquals(a.Body, slot.SlotOwner)) return a;
+            if (ReferenceEquals(a.Body, body)) return a;
         return null;
     }
 
     // A cell this call owns, packed with its type from the value it holds now.
     private static Ir.StoreCell Own(Variable cell) =>
-        new(cell.Value, Interpreter.Vhdl.Lowering.VhdlTypes.KindOf(cell), cell.EnumLiterals, Interpreter.Vhdl.Semantics.VhdlBoxing.Instance);
+        VhdlBoxing.NewCell(cell.Value, Interpreter.Vhdl.Lowering.VhdlTypes.KindOf(cell), cell.EnumLiterals);
 
     // Writes value to cell at (the cell's rule: its type's form, Variable.Transform).
-    private void Set(int at, object value) => _values[at]!.Value = _cells[at].Transform(value);
+    private void Set(int at, object value) => VhdlBoxing.Write(_values[at]!, _cells[at].Transform(value));
 
     /// <summary>The body this call runs.</summary>
     public SubprogramBody Body { get; }

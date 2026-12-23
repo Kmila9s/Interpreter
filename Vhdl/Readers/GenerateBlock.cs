@@ -103,6 +103,16 @@ public class GenerateBlock : ISControl
     /// </summary>
     public List<Variable> Locals { get; } = [];
 
+    /// <summary>
+    /// The name prefix of each copy of the body that elaboration keeps (<c>g__0__</c>, <c>small__</c>), in order: a scope of
+    /// the design even when it declares nothing (v3.3.2 B).
+    /// </summary>
+    public List<string> Copies { get; } = [];
+
+    /// <summary>The <see cref="Copies"/> of every (nested) generate of <paramref name="tasks"/>, outer ones first.</summary>
+    public static IEnumerable<string> CopiesOf(IEnumerable<object> tasks) =>
+        tasks.OfType<GenerateBlock>().SelectMany(g => g.Copies.Concat(CopiesOf(g.Tasks)));
+
     /// <summary>The <see cref="Locals"/> of every (nested) generate of <paramref name="tasks"/>.</summary>
     public static IEnumerable<Variable> LocalsOf(IEnumerable<object> tasks) =>
         tasks.OfType<GenerateBlock>().SelectMany(g => g.Locals.Concat(LocalsOf(g.Tasks)));
@@ -328,7 +338,8 @@ public class GenerateBlock : ISControl
         Variable loopVar = new(LoopVariableName, iterationValue.ToString(CultureInfo.InvariantCulture), Constants.DATATYPES.INTEGER) { IsConstant = true };
         _parameters = new Dictionary<string, string>(_outer, StringComparer.OrdinalIgnoreCase) { [LoopVariableName] = iterationValue.ToString(System.Globalization.CultureInfo.InvariantCulture) };
         _copy = $"{_outerCopy}{Label}__{iterationValue}__";
-        var iterationVariables = _variables.With([.. _variables, loopVar]);
+        Copies.Add(_copy);
+        var iterationVariables = _variables.Nested([loopVar]);
 
         // Create a new token stream from body tokens
         if (bodyTokens.Count == 0)
@@ -468,6 +479,7 @@ public class GenerateBlock : ISControl
 
         if (conditionTrue)
         {
+            Copies.Add($"{_outerCopy}{Label}__");
             // Parse body as we would for for-generate
             List<Token> bodyTokens = CollectBodyTokens();
             if (bodyTokens.Count > 0)
@@ -517,9 +529,11 @@ public class GenerateBlock : ISControl
 
     /// <summary>
     /// <c>label : block [(guard)] [is] declarations begin statements end block [label];</c> inside a
-    /// generate (C2): its declarations are local to this copy, its statements part of the body.
+    /// generate (C2): its declarations are local to this copy, its statements part of the body. Its
+    /// <paramref name="label"/> is the one <c>end block</c> may repeat (v3.3.2 Z: it was not passed, so
+    /// <c>end block b;</c> was reported as the end label of an unlabeled block, which GHDL accepts).
     /// </summary>
-    private void ParseBlock(TokenStream stream, AnalysisScope variables)
+    private void ParseBlock(TokenStream stream, AnalysisScope variables, string? label)
     {
         stream.MoveNext(); // block
         // A guard expression: the block's statements here are not guarded (no guarded assignment in a generate copy).
@@ -538,7 +552,7 @@ public class GenerateBlock : ISControl
                 BrokenStatement.Skip(stream, start, e, variables.Diagnostics);
             }
         }
-        EndClause.Consume(stream, variables.Diagnostics, "block");
+        EndClause.Consume(stream, variables.Diagnostics, "block", label);
     }
 
     /// <summary>
@@ -663,7 +677,7 @@ public class GenerateBlock : ISControl
                         Tasks.Add(ConcurrentStatements.ProcessOrAssert(stream, variables, stmtLabel));
                         break;
                     case "block":
-                        ParseBlock(stream, variables);
+                        ParseBlock(stream, variables, stmtLabel);
                         break;
                 }
             }

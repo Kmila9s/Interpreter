@@ -230,6 +230,7 @@ Models
 ├── TimeExpr                - Time expression compiled once (after, reject, wait for)
 ├── CompiledChoice          - A case/select choice resolved once (value, range, live object)
 ├── ReportMessage           - A report/assert message compiled once into parts
+├── ValueImage              - The text of a real or a time as GHDL writes it: 'image/to_string, digits, printf format, unit, write's field (v3.3.2 H7/H8)
 ├── ScopeLookup             - Find(name) over a scope (case-insensitive)
 ├── DeferredAttribute       - Signal/array attribute resolved at run time (Tier 4.1)
 ├── DeferredIndex           - Deferred array/vector index resolution
@@ -255,11 +256,12 @@ IR Namespace (Interpreter.Ir) - the language-neutral design the engine runs (Fas
 │                             evaluated against current values (v3.2.2); the single evaluator
 ├── IrPath                  - A part of a port (v(3), v(7 downto 4), p.lo) resolved once (v3.2.3)
 ├── DesignCells             - Owner of a design's runnable objects: IrSignal.Index, slot of each
-│                             object (v3.2.5); SignalOf
+│                             object (v3.2.5; bound with ObjectSlots, not on Variable, v3.3.2 G2); SignalOf
 ├── SignalStore             - Per run (v3.2.5): one cell per object index, created by
 │                             DeltaCycleEngine.Initialize(design, RunSeed); Read/Write as IrValue;
-│                             a StoreCell holds the value as last written (packed by the scheduler,
-│                             StoreCell.Write; boxed only when a parsed reader asks, v3.2.6 R2)
+│                             a StoreCell holds only the packed value and the front-end's mark of
+│                             how its readers take it (VHDL: char/long/default; v3.3.2 G1, no object
+│                             form); VhdlBoxing boxes it for VHDL's readers (golden: store.tsv.gz)
 ├── EvalContext             - Per run: store, strict rule, design and simulation contexts, activation
 │                             chain and call depth; always a parameter (v3.2.7; replaced RunRules in v3.2.5)
 ├── Statements/             - IrStatement and its kinds, each runs itself on the executor (v3.2.3):
@@ -343,7 +345,8 @@ Façade
 **Simulation Engine:**
 *   **`DeltaCycleEngine.cs`**: Coordinates the delta cycles over the IR: runs each unit's `ProcessState` on the executor, commits the drivers, records history and attributes, wakes by `IrSignal`. Time is a `SimTime` (fs, delta). Writes from outside the design go through `Deposit(IrSignal, value, IrPath?)` / `ToggleClock`, reads through `Read(IrSignal)` (v3.2.3). `NextEventFs` is the one definition of the design's next instant (a driver's transaction or a timed wake) and `RunUntilAsync(fs)` runs every such instant before `fs` at its exact time (v3.2.6 A); `RunInstantAsync(fs, writes)` is one instant of a driver that writes from outside (the design's instants before it, then the writes and the step, unless the design ended the run): Visual Run (10 ns frames) and the development runner call it, and `SimulationRunner` reads `NextEventFs`, so no delay is rounded to their own instants. Live-replay hooks: `OnFrameEmitted(FrameEmittedArgs)` (per-delta changed signals + their source lines), `Pause()`/`Resume()`/`StepOneDelta()`, `History`, and — 2026-05-27 — `OnConditionEvaluated(int line)` which fires when an `if`/`elsif` branch is taken or a `case` arm matches, so breakpoints can pause on a condition line that has no signal assignment.
 *   **`SignalScheduler.cs`**: Manages signal update scheduling for current and future delta cycles (`after` clause support)
-*   **`SignalHistory.cs`**: Records each `IrSignal`'s changes at their `SimTime` (fs, delta) for waveform export (VCD, CSV, Text); the VCD reads its metadata from the IR and each column formats the packed `IrValue` by its kind (v3.2.6 R3). v3.2.3 replaced the packed `tick*1000+delta` key, which aliased a commit at delta 1000 with the next tick and overflowed past ~9.2 s at 1 fs.
+*   **`SignalHistory.cs`**: Records each `IrSignal`'s changes at their `SimTime` (fs, delta) for waveform export (VCD, CSV, Text); `ExportToVcd(module, signalNames?)` hands the history to `VcdWriter`. v3.2.3 replaced the packed `tick*1000+delta` key, which aliased a commit at delta 1000 with the next tick and overflowed past ~9.2 s at 1 fs.
+*   **`VcdWriter.cs`** (v3.3.2 C): writes the VCD with the hierarchy GHDL dumps, from `IrDesign.ScopeTree` and each signal's `IrPlace`: one `$scope module` per instance, generate copy (`g(0)`) and block; in each, the ports in the entity's order, then the signals in declaration order, then the child scopes; `reg` for every logic value (`std_logic`, `bit`, `boolean`, vectors) with the declared range in the name (`s[3:0]`, `v[0:3]`, `f[8:-23]`), `integer 32`, `real 64`; an `inout` formal has its actual's identifier (a column of its own for a part of it). What GHDL marks «not handled» Kmila still dumps: an enumeration as its literal's index, a record as a scope of its fields. No scopes of library packages; `$version` is `Kmila` without a number, so the bench hashes do not change with each release. The filter `signalNames` takes flat names (`m0__c`) or paths (`m0.c`). `VcdFormat` keeps the one rule for timescale, identifiers and value text (`Range`, `Integer`, `Real`, `Bits`).
 
 **Services and Registries:**
 *   **`StandardFunctions.cs`**: Implements IEEE standard library functions (edge detection, type conversions, vector operations)
@@ -1561,6 +1564,14 @@ Bench VCDs unchanged (hashes identical to `2026-11-24-v320`, per-delta history i
     `CompiledChoice.Select` is the single selection rule of the three case paths
     and with…select (G107: choices inside subprograms now match).
 *   **`ReportMessage`** compiles report/assert messages into parts that only read values.
+    A real's `'image`/`to_string` and textio `write` use GHDL's text of a real (`VcdFormat.RealText`, the VCD's rule:
+    `5.0e-1`, `4.0`); `to_string(real, digits|format)`, `to_string(time[, unit])` and `write`'s `justified`/`field`/
+    `digits`/`unit` go through `ValueImage` (v3.3.2 H7/H8). Whether an argument is a real or a time is its static type
+    (`OverloadResolution.IsReal`/`IsTime`), never the text its value is kept as.
+*   **Initial values (v3.3.2 H6):** an object without `:=` starts at its type's `'left` (`VariableSyntetizer.LrmDefault`):
+    a real at `real'left` (the most negative real) or the left bound of its range, real subtype or floating type
+    (`TypeDefinition.RealLeft`); `type t is range L to R` registers an integer type (its range and `'left`, `integer 32` in
+    the VCD) or a floating one.
 *   **Subprograms run in activations.** `SubprogramBody` compiles a body once
     per shape of its unconstrained formals over *slots* (formals, locals, loop
     parameters); `Activation` gives each call its own cells — copy-in for
@@ -2381,15 +2392,19 @@ sequenceDiagram
     participant Map as signalIds (Dict)
     participant FS as Filesystem
 
-    SR->>SH: ExportToVcd(moduleName, tickFs)
-    SH->>SH: Escribir $date / $version / $timescale
+    SR->>SH: ExportToVcd(moduleName, señales?)
+    SH->>SH: VcdWriter: escribir $date / $version / $timescale
     SH->>Map: idCounter = 0
-    loop Por cada Senal ordenada por nombre
-        SH->>SH: GenerateVcdId(idCounter)
-        Note right of SH: ASCII 33..126 con<br/>wraparound: !, ", #, ...,<br/>~, !!, "!, ...
-        SH->>Map: signalIds[signal] = id
-        SH->>SH: Emitir $var wire/reg width id name $end
-        SH->>SH: idCounter++
+    loop Por cada scope de IrDesign.ScopeTree (v3.3.2: instancia, g(i), bloque)
+        SH->>SH: Emitir $scope module nombre $end
+        loop Puertos en el orden de la entidad, luego señales en orden de declaración
+            SH->>SH: GenerateVcdId(idCounter)
+            Note right of SH: ASCII 33..126 con<br/>wraparound: !, ", #, ...,<br/>~, !!, "!, ...
+            SH->>Map: signalIds[signal] = id (un formal inout reusa el de su actual)
+            SH->>SH: Emitir $var reg/integer/real width id nombre[rango] $end
+            SH->>SH: idCounter++
+        end
+        SH->>SH: Scopes hijos, luego $upscope $end
     end
     SH->>SH: Escribir $dumpvars (valor inicial por senal)
     loop Por cada tiempo unico en el historial

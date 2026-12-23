@@ -12,8 +12,14 @@ namespace Interpreter.Vhdl.Lowering;
 internal static class VhdlTypes
 {
     /// <summary>The IR description of <paramref name="v"/> as a <paramref name="kind"/> (its shape, never its value).</summary>
-    public static IrSignal SignalOf(Variable v, IrObjectKind kind, IrPortMode? mode = null) => new()
+    /// <param name="numericIsBit">The load's <see cref="Interpreter.Vhdl.Analysis.PackageRegistry.NumericIsBit"/>, for the starting
+    /// bits of a record's leaves (<see cref="IrRecordLeaf.InitialBits"/>); objects of a subprogram take numeric_std's.</param>
+    /// <param name="origin">The package that declares the object's type (<see cref="IrType.Origin"/>), when the caller placed it.</param>
+    /// <param name="place">Where the object comes from in the design's hierarchy (<see cref="IrSignal.Place"/>).</param>
+    public static IrSignal SignalOf(Variable v, IrObjectKind kind, IrPortMode? mode = null, bool numericIsBit = false, string? origin = null,
+        IrPlace? place = null) => new()
     {
+        Place = place,
         Name = v.Name,
         Kind = kind,
         PortMode = kind == IrObjectKind.Port ? ModeOf(v.PortType) : mode,
@@ -22,10 +28,8 @@ internal static class VhdlTypes
         Range = v.HasDeclaredRange ? new IrRange(v.LeftBound!.Value, v.RightBound!.Value, v.IsDownto) : null,
         DeclaredType = new IrType(v.EnumTypeName ?? v.TypeMark, TypeMarks.IsResolved(v))
         {
-            RecordLeaves = v.Layout is { } layout
-                ? [.. layout.Leaves().Select(l => new IrRecordLeaf(l.Path, l.Field.Name, l.Offset, l.Field.Width,
-                    l.Field.Kind == Parser.Models.FieldKind.Integer, l.Field.Signed))]
-                : null,
+            Origin = origin,
+            RecordLeaves = v.Layout is { } layout ? [.. layout.Leaves().Select(l => LeafOf(l.Path, l.Offset, l.Field, numericIsBit))] : null,
         },
         Signed = TypeMarks.SignednessOf(v.TypeMark) == Signedness.Signed,
         Layout = v.Layout,
@@ -64,6 +68,27 @@ internal static class VhdlTypes
         formal.IsSignal ? IrParameterClass.Signal
         : formal.Mode == Interpreter.Vhdl.Models.ParameterMode.In ? IrParameterClass.Constant
         : IrParameterClass.Variable;
+
+    /// <summary>
+    /// A leaf of a record as the IR describes it (v3.3.2 F, engine queue M14): where it sits, its class, type and literals,
+    /// and its starting bits — the field's <see cref="Interpreter.Vhdl.Models.FieldCodec"/> encoding, so the IR decodes what the record holds.
+    /// </summary>
+    private static IrRecordLeaf LeafOf(string path, int offset, Parser.Models.FieldSlot field, bool numericIsBit) =>
+        new(path, field.Name, offset, field.Width, field.Kind == Parser.Models.FieldKind.Integer, field.Signed)
+        {
+            Kind = field.Kind switch
+            {
+                Parser.Models.FieldKind.Integer => IrTypeKind.Integer,
+                Parser.Models.FieldKind.Boolean => IrTypeKind.Boolean,
+                Parser.Models.FieldKind.Enum => IrTypeKind.Enum,
+                Parser.Models.FieldKind.Real => IrTypeKind.Real,
+                Parser.Models.FieldKind.Logic => KindOf(field.Shape) == IrTypeKind.Bit ? IrTypeKind.Bit : IrTypeKind.Logic,
+                _ => KindOf(field.Shape) == IrTypeKind.Array ? IrTypeKind.Array : IrTypeKind.LogicVector,
+            },
+            Type = new IrType(field.Shape.EnumTypeName ?? field.Shape.TypeMark, TypeMarks.IsResolved(field.Shape)),
+            EnumLiterals = field.Shape.EnumLiterals,
+            InitialBits = Interpreter.Vhdl.Models.FieldCodec.DefaultBits(field, numericIsBit),
+        };
 
     /// <summary>The language-neutral type of <paramref name="v"/>.</summary>
     public static IrTypeKind KindOf(Variable v)

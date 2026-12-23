@@ -347,7 +347,7 @@ internal sealed class Executor
     {
         while (_frames.Count > 0 && _frames.Peek() is not CallFrame)
         {
-            if (_frames.Peek() is LoopFrame loop && (string.IsNullOrEmpty(label) || string.Equals(label, loop.Loop.Label, StringComparison.OrdinalIgnoreCase)))
+            if (_frames.Peek() is LoopFrame loop && (string.IsNullOrEmpty(label) || Context.Runtime.Names.Same(label, loop.Loop.Label)))
                 return loop;
             _frames.Pop();
         }

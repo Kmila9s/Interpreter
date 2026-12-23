@@ -10,7 +10,7 @@ namespace Interpreter.Synthesis;
 /// </summary>
 internal sealed class SynthesisContext
 {
-    private readonly Dictionary<string, Net> _netsByName = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Net> _netsByName;
     private readonly List<Net> _nets = new();
     private readonly List<Cell> _cells = new();
     private readonly List<PortPin> _ports = new();
@@ -58,7 +58,7 @@ internal sealed class SynthesisContext
         return net;
     }
 
-    private readonly Dictionary<string, IrSignal> _undescribed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IrSignal> _undescribed;
 
     /// <summary>
     /// An object the IR does not describe (declared where the front-end did not reach, such as a
@@ -171,7 +171,16 @@ internal sealed class SynthesisContext
     /// Initializes a new builder bound to a specific entity name.
     /// </summary>
     /// <param name="entityName">VHDL entity name; used as the netlist label.</param>
-    public SynthesisContext(string entityName) { EntityName = entityName; }
+    public SynthesisContext(string entityName, IrNames names)
+    {
+        EntityName = entityName;
+        Names = names;
+        _netsByName = new(names.Comparer);
+        _undescribed = new(names.Comparer);
+    }
+
+    /// <summary>How the design's language compares its identifiers (G45).</summary>
+    public IrNames Names { get; }
 
     /// <summary>
     /// Returns the existing net for a signal name, creating it lazily as
@@ -339,5 +348,5 @@ internal sealed class SynthesisContext
     /// </summary>
     /// <returns>A fully populated, immutable netlist.</returns>
     public Netlist Build()
-        => new(EntityName, _ports, _nets, _cells, _diagnostics);
+        => new(EntityName, _ports, _nets, _cells, _diagnostics) { Names = Names };
 }
