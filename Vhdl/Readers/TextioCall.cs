@@ -187,7 +187,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     private int Natural(Ir.Values.EvalContext ctx, Ir.IrExpr argument, string what)
     {
         var value = argument.Evaluate(ctx);
-        return HdlLiteral.TryInteger(value, out long n) && n is >= 0 and <= int.MaxValue ? (int)n
+        return ValueImage.TryNatural(value, out int n) ? n
             : throw new SimulationRuntimeException($"'{_procedure}': {what} '{argument.Text}' is '{value}', not a natural (LRM 16.4)", _sourceLine);
     }
 

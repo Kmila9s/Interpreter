@@ -32,10 +32,18 @@ internal sealed class StoreCell(IrValue value, IrTypeKind kind, IReadOnlyList<st
     /// <summary>Writes <paramref name="packed"/>, read in the default form (the scheduler's resolved values).</summary>
     public void Write(IrValue packed) => Write(packed, 0);
 
+    /// <summary>
+    /// The front-end's reading of the value last written (opaque here; v3.3.2 Z): what its readers box from
+    /// <see cref="Packed"/> and <see cref="Form"/>, kept until the next write so a value read many times between writes
+    /// is boxed once (the cell kept the object form until G1). Null until a reader sets it; every write clears it.
+    /// </summary>
+    public object? ReadMemo { get; set; }
+
     /// <summary>Writes <paramref name="packed"/>, read in the front-end's form <paramref name="form"/>.</summary>
     public void Write(IrValue packed, byte form)
     {
         Packed = packed;
         Form = form;
+        ReadMemo = null;
     }
 }

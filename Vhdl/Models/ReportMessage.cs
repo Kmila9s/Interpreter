@@ -248,7 +248,7 @@ public sealed class ReportMessage
         {
             int close = Close(tokens, start + 1, to);
             if (close < 0) return null;
-            int comma = Comma(tokens, start + 2, close);
+            int comma = VariableSyntetizer.TopLevelComma(tokens, start + 2, close);
             string first = Text(tokens, start + 2, comma < 0 ? close : comma);
             IrExpr? expression = null;
             Exception? error = null;
@@ -287,18 +287,6 @@ public sealed class ReportMessage
         // The tokens [from, to) as one text.
         private static string Text(IReadOnlyList<string> tokens, int from, int to) => string.Join(" ", Enumerable.Range(from, to - from).Select(k => tokens[k]));
 
-        // The first comma at depth 0 in [from, to), or -1.
-        private static int Comma(IReadOnlyList<string> tokens, int from, int to)
-        {
-            int depth = 0;
-            for (int k = from; k < to; k++)
-            {
-                if (tokens[k] == "(") depth++;
-                else if (tokens[k] == ")") depth--;
-                else if (tokens[k] == "," && depth == 0) return k;
-            }
-            return -1;
-        }
 
         // The tokens of a to_string call rendered one by one (no to_string match at the start).
         private static List<Part> FallbackParts(IReadOnlyList<string> tokens, int start, AnalysisScope scope)
@@ -331,7 +319,7 @@ public sealed class ReportMessage
         private int Digits(EvalContext ctx)
         {
             var value = _digits!.Evaluate(ctx);
-            return HdlLiteral.TryInteger(value, out long n) && n is >= 0 and <= int.MaxValue ? (int)n
+            return ValueImage.TryNatural(value, out int n) ? n
                 : throw new SimulationRuntimeException($"to_string(real, digits): the digits '{_digits.Text}' are '{value}', not a natural");
         }
 

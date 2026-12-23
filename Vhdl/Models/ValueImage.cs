@@ -87,6 +87,14 @@ internal static class ValueImage
     public static string Justify(string text, bool right, int field) =>
         text.Length >= field ? text : right ? text.PadLeft(field) : text.PadRight(field);
 
+    /// <summary>A natural (0 … int.MaxValue) from an integer or its text: a field width or a number of digits.</summary>
+    public static bool TryNatural(object? value, out int n)
+    {
+        bool ok = HdlLiteral.TryInteger(value, out long l) && l is >= 0 and <= int.MaxValue;
+        n = ok ? (int)l : 0;
+        return ok;
+    }
+
     /// <summary>A real from a double, an integer or a number's text.</summary>
     public static bool TryDouble(object? value, out double d)
     {
@@ -103,8 +111,7 @@ internal static class ValueImage
     {
         int from = i;
         while (i < s.Length && accept(s[i])) i++;
-        string taken = s[from..i];
-        return taken;
+        return s[from..i];
     }
 
     // C's %.Nf: N decimals of the exact value, half to even; a negative value keeps its sign (-0.00).

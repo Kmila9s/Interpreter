@@ -230,6 +230,7 @@ Models
 ├── TimeExpr                - Time expression compiled once (after, reject, wait for)
 ├── CompiledChoice          - A case/select choice resolved once (value, range, live object)
 ├── ReportMessage           - A report/assert message compiled once into parts
+├── ValueImage              - The text of a real or a time as GHDL writes it: 'image/to_string, digits, printf format, unit, write's field (v3.3.2 H7/H8)
 ├── ScopeLookup             - Find(name) over a scope (case-insensitive)
 ├── DeferredAttribute       - Signal/array attribute resolved at run time (Tier 4.1)
 ├── DeferredIndex           - Deferred array/vector index resolution
@@ -1563,6 +1564,14 @@ Bench VCDs unchanged (hashes identical to `2026-11-24-v320`, per-delta history i
     `CompiledChoice.Select` is the single selection rule of the three case paths
     and with…select (G107: choices inside subprograms now match).
 *   **`ReportMessage`** compiles report/assert messages into parts that only read values.
+    A real's `'image`/`to_string` and textio `write` use GHDL's text of a real (`VcdFormat.RealText`, the VCD's rule:
+    `5.0e-1`, `4.0`); `to_string(real, digits|format)`, `to_string(time[, unit])` and `write`'s `justified`/`field`/
+    `digits`/`unit` go through `ValueImage` (v3.3.2 H7/H8). Whether an argument is a real or a time is its static type
+    (`OverloadResolution.IsReal`/`IsTime`), never the text its value is kept as.
+*   **Initial values (v3.3.2 H6):** an object without `:=` starts at its type's `'left` (`VariableSyntetizer.LrmDefault`):
+    a real at `real'left` (the most negative real) or the left bound of its range, real subtype or floating type
+    (`TypeDefinition.RealLeft`); `type t is range L to R` registers an integer type (its range and `'left`, `integer 32` in
+    the VCD) or a floating one.
 *   **Subprograms run in activations.** `SubprogramBody` compiles a body once
     per shape of its unconstrained formals over *slots* (formals, locals, loop
     parameters); `Activation` gives each call its own cells — copy-in for

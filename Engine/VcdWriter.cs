@@ -178,7 +178,7 @@ internal sealed class VcdWriter
             foreach (var child in node.Children)
             {
                 string display = child.Segment!.Display;
-                Mirror(child, scope.Child(display), path.Length == 0 ? display : $"{path}.{display}");
+                Mirror(child, scope.Child(display), PathOf(path, display));
             }
         }
     }

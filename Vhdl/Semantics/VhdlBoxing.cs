@@ -13,8 +13,11 @@ internal static class VhdlBoxing
     public static StoreCell NewCell(object value, IrTypeKind kind, IReadOnlyList<string>? enumLiterals) =>
         new(IrValues.Of(value, kind, enumLiterals), kind, enumLiterals, (byte)BoxedShapes.Of(value));
 
-    /// <summary>The value <paramref name="cell"/> holds, boxed in the shape it was written in.</summary>
-    public static object Read(StoreCell cell) => Operator.BoxObject(cell.Packed, (BoxedShape)cell.Form);
+    /// <summary>
+    /// The value <paramref name="cell"/> holds, boxed in the shape it was written in: once per write (the cell's
+    /// <see cref="StoreCell.ReadMemo"/>), not once per read (a vector is a new string each time it is boxed).
+    /// </summary>
+    public static object Read(StoreCell cell) => cell.ReadMemo ??= Operator.BoxObject(cell.Packed, (BoxedShape)cell.Form);
 
     /// <summary>Writes <paramref name="value"/> (already in the object's form, <c>Variable.Transform</c>) to <paramref name="cell"/>.</summary>
     public static void Write(StoreCell cell, object value) =>

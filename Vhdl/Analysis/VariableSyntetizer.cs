@@ -1869,10 +1869,13 @@ public class VariableSyntetizer : ISControl
     }
 
     // The index of the first comma outside parentheses, or -1.
-    private static int TopLevelComma(List<string> tokens)
+    private static int TopLevelComma(List<string> tokens) => TopLevelComma(tokens, 0, tokens.Count);
+
+    /// <summary>The first comma at parenthesis depth 0 among <paramref name="tokens"/> [from, to), or -1.</summary>
+    internal static int TopLevelComma(IReadOnlyList<string> tokens, int from, int to)
     {
         int depth = 0;
-        for (int i = 0; i < tokens.Count; i++)
+        for (int i = from; i < to; i++)
         {
             if (tokens[i] == "(") depth++;
             else if (tokens[i] == ")") depth--;
