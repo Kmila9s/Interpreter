@@ -17,7 +17,7 @@ internal sealed class VhdlCaseSelection(CaseStructure selection) : IIrCaseSelect
         {
             var whole = VhdlExpressionTree.ObjectOf(obj, scope);
             return selection.HasSelectorSlice
-                ? new IrSlice(whole, VhdlExpressionTree.Number(selection.SelectorSliceHigh), VhdlExpressionTree.Number(selection.SelectorSliceLow),
+                ? new IrSlice(whole, IrConst.Integer(selection.SelectorSliceHigh), IrConst.Integer(selection.SelectorSliceLow),
                     selection.SelectorSliceHigh >= selection.SelectorSliceLow, IrTypeKind.LogicVector,
                     Math.Abs(selection.SelectorSliceHigh - selection.SelectorSliceLow) + 1)
                 : whole;

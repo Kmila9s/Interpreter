@@ -2141,12 +2141,12 @@ public class VariableSyntetizer : ISControl
         if (low is null || high is null) return null;
         // A real bound makes it a floating type (LRM 5.2.5); else an integer type (LRM 5.2.3). An integer bound may come
         // as its text (`- 3` evaluates to "-3"), so a bound is real when it is a double or a text that is not an integer.
-        static bool IsReal(object v) => v is double || !HdlLiteral.TryInteger(v, out _);
+        static bool IsReal(object v) => v is double || !Ir.IrCodec.TryInteger(v, out _);
         if (IsReal(low) || IsReal(high))
             return RealOf(low, l, what) is { } realLeft
                 ? new TypeDefinition { Name = name, Kind = TypeKind.Subtype, BaseType = Constants.DATATYPES.INTEGER, BaseTypeName = "real", RealLeft = realLeft }
                 : null;
-        if (!HdlLiteral.TryInteger(low, out long first) || !HdlLiteral.TryInteger(high, out long last)
+        if (!Ir.IrCodec.TryInteger(low, out long first) || !Ir.IrCodec.TryInteger(high, out long last)
             || Math.Min(first, last) < int.MinValue || Math.Max(first, last) > int.MaxValue)
         {
             _comparator.Diagnostics.AddInfo("VHD-SCALAR-TYPE", name,
@@ -2185,7 +2185,7 @@ public class VariableSyntetizer : ISControl
     {
         if (value is null) return null;
         if (value is double d) return d;
-        if (HdlLiteral.TryInteger(value, out long n)) return n;
+        if (Ir.IrCodec.TryInteger(value, out long n)) return n;
         if (value is string text && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)) return parsed;
         _comparator.Diagnostics.AddInfo("VHD-SCALAR-RANGE", bound.Text,
             $"{what}: the bound '{bound.Text}' is '{value}', not a real; its objects start at real'left", bound.Line);

@@ -41,9 +41,6 @@ internal static class VhdlExpressionTree
         return stack.Pop();
     }
 
-    /// <summary>An integer constant.</summary>
-    public static IrConst Number(long n) => new(n.ToString(CultureInfo.InvariantCulture), n, IrTypeKind.Integer, 32);
-
     /// <summary>A read of the object <paramref name="v"/> (a described object, a constant, or an undescribed name).</summary>
     public static IrNode ObjectOf(Variable v, IrScope scope) => new Builder(scope).Operand(v);
 
@@ -90,7 +87,7 @@ internal static class VhdlExpressionTree
                         ? IrTypeKind.String : IrTypeKind.LogicVector)
                     : left.Type == IrTypeKind.Integer && right.Type != IrTypeKind.Integer && right.Type != IrTypeKind.Unknown ? right.Type
                     : left.Type;
-            int width = IrOps.ResultWidth(binary, left.Width, right.Width, left.Type == IrTypeKind.Integer, right.Type == IrTypeKind.Integer);
+            int width = VhdlOperatorRules.Instance.ResultWidth(binary, left.Width, left.Type, right.Width, right.Type);
             return new IrBinary(binary, symbol, left, right, type, width);
         }
 
@@ -113,10 +110,10 @@ internal static class VhdlExpressionTree
             Aggregate a => a.Describe(e => e.RootIn(scope), IndexOf),
             NowOperand => new IrNow(),
             IrExpr nested => nested.RootIn(scope),
-            int i => Number(i),
-            long l => new IrConst(l.ToString(CultureInfo.InvariantCulture), l, IrTypeKind.Integer, 32),
+            int i => IrConst.Integer(i),
+            long l => IrConst.Integer(l),
             string text => Text(text),
-            TypeAttribute { StaticBound: long bound } => new IrConst(bound.ToString(CultureInfo.InvariantCulture), bound, IrTypeKind.Integer, 32),
+            TypeAttribute { StaticBound: long bound } => IrConst.Integer(bound),
             IDeferredOperand other => new IrOpaque(other.GetType().Name, "an operand the IR does not describe"),
             _ => new IrOpaque(item.ToString() ?? string.Empty, $"an operand of type {item.GetType().Name} the IR does not describe"),
         };
@@ -124,7 +121,7 @@ internal static class VhdlExpressionTree
 
         /// <summary>An argument kept as text (a name not found in scope, a literal).</summary>
         private static IrNode Text(string text) =>
-            long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long n) ? Number(n)
+            long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long n) ? IrConst.Integer(n)
             : HdlLiteral.TryBits(text, out string bits) ? new IrConst(text, bits, bits.Length == 1 ? IrTypeKind.Logic : IrTypeKind.LogicVector, bits.Length)
             : new IrRef(null, text, IrTypeKind.Unknown, 0);
 
@@ -206,7 +203,7 @@ internal static class VhdlExpressionTree
                 "high" => Math.Max(left, right),
                 _ => Math.Min(left, right),
             };
-            return new IrConst(value.ToString(CultureInfo.InvariantCulture), value, IrTypeKind.Integer, 32);
+            return IrConst.Integer(value);
         }
 
         // The bounds of v when the body knows them: its declared range, or the range of the object it copies
@@ -236,8 +233,8 @@ internal static class VhdlExpressionTree
         private IrNode Index(DeferredIndex d)
         {
             var source = Object(d.Source);
-            if (!d.IsSlice) return Element(source, Number(d.High), d.Source);
-            return new IrSlice(source, Number(d.High), Number(d.Low), Downto(d.Source, d.High, d.Low),
+            if (!d.IsSlice) return Element(source, IrConst.Integer(d.High), d.Source);
+            return new IrSlice(source, IrConst.Integer(d.High), IrConst.Integer(d.Low), Downto(d.Source, d.High, d.Low),
                 source.Type is IrTypeKind.String ? IrTypeKind.String : IrTypeKind.LogicVector, Math.Abs(d.High - d.Low) + 1);
         }
 
@@ -265,7 +262,7 @@ internal static class VhdlExpressionTree
 
         /// <summary>An index value: fixed, an object, or an expression over objects.</summary>
         public IrNode IndexOf(IndexValue index) =>
-            index.StaticValue is int fixedIndex ? Number(fixedIndex)
+            index.StaticValue is int fixedIndex ? IrConst.Integer(fixedIndex)
             : index.Source is { } source ? Object(source)
             : index.Compiled is { } compiled ? compiled.RootIn(scope)
             : new IrOpaque(index.Expression ?? string.Empty, "the index expression did not compile");

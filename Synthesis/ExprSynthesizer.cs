@@ -46,33 +46,21 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
     /// <summary>The net of <paramref name="node"/>.</summary>
     public Net Of(IrNode node) => node.Accept(this);
 
-    /// <summary>The integer value of <paramref name="node"/> when it is a constant here, else null.</summary>
+    /// <summary>
+    /// The integer value of <paramref name="node"/> when it is a constant here, else null (an operator by the language's
+    /// integer arithmetic, <see cref="IIrOperatorRules.FoldInteger"/>).
+    /// </summary>
     public long? Fold(IrNode node) => node switch
     {
         IrConst c => Number(c.Value),
         IrRef { Signal: { } s } => frame.ConstantOf(s) ?? (s.Kind is IrObjectKind.Constant or IrObjectKind.Generic && s.StaticValue is { } v ? Number(v) : null),
         IrUnary { Op: IrOp.Negate } u => Fold(u.Operand) is long x ? -x : null,
         IrUnary { Op: IrOp.Identity } u => Fold(u.Operand),
-        IrBinary b when Fold(b.Left) is long l && Fold(b.Right) is long r => FoldBinary(b.Op, b.Symbol, l, r),
+        IrBinary b when Fold(b.Left) is long l && Fold(b.Right) is long r => ctx.Operators.FoldInteger(b.Op, l, r),
         _ => null,
     };
 
-    /// <summary>
-    /// <paramref name="l"/> <paramref name="op"/> <paramref name="r"/> by the simulator's integer rule
-    /// (<see cref="Interpreter.Vhdl.Models.IntegerArithmetic"/>); null when it is not folded here: a zero divisor
-    /// (the simulator's run-time error, left to the netlist's divider cell), an exponent out of
-    /// 0..62 or a power beyond 64 bits, or an operator that is not arithmetic.
-    /// </summary>
-    private static long? FoldBinary(IrOp op, string symbol, long l, long r) => op switch
-    {
-        IrOp.Div or IrOp.Mod or IrOp.Rem when r == 0 => null,
-        IrOp.Pow when r is < 0 or >= 63 => null,
-        IrOp.Pow => Interpreter.Vhdl.Semantics.NumericStd.Apply(symbol, l, r) is var p && p >= long.MinValue && p <= long.MaxValue ? (long)p : null,
-        IrOp.Add or IrOp.Sub or IrOp.Mul or IrOp.Div or IrOp.Mod or IrOp.Rem => Interpreter.Vhdl.Models.IntegerArithmetic.Apply(symbol, l, r),
-        _ => null,
-    };
-
-    private static long? Number(object? value) => Interpreter.Vhdl.Models.HdlLiteral.TryInteger(value, out long n) ? n : null;
+    private static long? Number(object? value) => IrCodec.TryInteger(value, out long n) ? n : null;
 
     public Net Visit(IrConst node)
     {
@@ -109,7 +97,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         if (node.Source is IrRef { Signal: { } formal } && frame.Actual(formal) is { } actual)
         {
             // A part of a formal is that part of its actual, read where the call is.
-            if (fixedIndex is long at) return actual.Caller.Of(node with { Source = actual.Node, Index = Interpreter.Vhdl.Lowering.VhdlExpressionTree.Number(at) });
+            if (fixedIndex is long at) return actual.Caller.Of(node with { Source = actual.Node, Index = IrConst.Integer(at) });
             var whole = actual.Caller.Of(actual.Node);
             return Select(whole, Of(node.Index), width, formal.Name);
         }
@@ -182,7 +170,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         if (Fold(node.Left) is not long l || Fold(node.Right) is not long r)
             throw new SynthesisUnsupported(Line, $"slice of '{(node.Source as IrRef)?.Name ?? "an expression"}'", "its bounds are not constant here");
         if (node.Source is IrRef { Signal: { } formal } && frame.Actual(formal) is { } actual)
-            return actual.Caller.Of(node with { Source = actual.Node, Left = Interpreter.Vhdl.Lowering.VhdlExpressionTree.Number(l), Right = Interpreter.Vhdl.Lowering.VhdlExpressionTree.Number(r) });
+            return actual.Caller.Of(node with { Source = actual.Node, Left = IrConst.Integer(l), Right = IrConst.Integer(r) });
         var (signal, whole) = SourceOf(node.Source);
         int high = (int)Math.Max(l, r), low = (int)Math.Min(l, r);
         return Cut(whole, high, low, high - low + 1);
@@ -279,9 +267,8 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
             a = ctx.Widen(a, common, SourceLine);
             b = ctx.Widen(b, common, SourceLine);
         }
-        // S15: a concatenation is as wide as its parts together (the IR's one width rule).
-        int width = Math.Max(1, IrOps.ResultWidth(node.Op, a.Width, b.Width,
-            node.Left.Type == IrTypeKind.Integer, node.Right.Type == IrTypeKind.Integer));
+        // The language's width of the result (S15: a concatenation is as wide as its parts together; v3.3.3 N4).
+        int width = Math.Max(1, ctx.Operators.ResultWidth(node.Op, a.Width, node.Left.Type, b.Width, node.Right.Type));
         // A product of two integers holds every value of its operands' widths together, up to the 32 bits GHDL computes
         // integers on (wreduce keeps those): `k * 8` with k in 0 to 3 is 5 bits, not the 4 of the wider operand (v3.2.7 L8).
         if (kind == CellKind.MUL && node.Left.Type == IrTypeKind.Integer && node.Right.Type == IrTypeKind.Integer)

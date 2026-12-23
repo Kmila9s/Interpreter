@@ -46,7 +46,7 @@ internal static class ElaborationValue
     public static int Int(Ir.IrExpr expression, AnalysisScope scope, string text, int line, string what, bool requireStatic = true)
     {
         var value = Of(expression, scope, text, line, what, requireStatic).Value;
-        long? number = HdlLiteral.TryInteger(value, out long parsed) ? parsed : null;
+        long? number = Ir.IrCodec.TryInteger(value, out long parsed) ? parsed : null;
         if (number is not { } n)
             throw new ParserException($"{what}: '{text}' is not an integer (its value is '{value}')", line, 0, text);
         if (n is < int.MinValue or > int.MaxValue)

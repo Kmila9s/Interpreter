@@ -1,4 +1,5 @@
 using Interpreter.Ir;
+using Interpreter.Ir.Expressions;
 using static Parser.Models.Constants;
 
 namespace Interpreter.Synthesis;
@@ -181,6 +182,20 @@ internal sealed class SynthesisContext
 
     /// <summary>How the design's language compares its identifiers (G45).</summary>
     public IrNames Names { get; }
+
+    private readonly IIrOperatorRules? _operators;
+
+    /// <summary>
+    /// The design's language's operator rules (v3.3.3 N4): result widths and the integer arithmetic constants fold with.
+    /// Set by <see cref="Synthesizer"/> from the design's runtime; a context that only lowers primitives never reads them.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The context was built without them.</exception>
+    public IIrOperatorRules Operators
+    {
+        get => _operators ?? throw new InvalidOperationException(
+            $"the synthesis context of \"{EntityName}\" was built without its language's operator rules: {nameof(Synthesizer)} sets them from design.Runtime.Operators");
+        init => _operators = value;
+    }
 
     /// <summary>
     /// Returns the existing net for a signal name, creating it lazily as

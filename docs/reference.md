@@ -127,13 +127,20 @@ contract (`ISourcePosition`, `IRelocatable`, the base `SourceException` of `Pars
 layout) is a compatibility extension of this repository (`Vhdl/Models/IrSignalRecordLayout.cs`) until the
 UI reads `IrType.RecordLeaves` on `main`; synthesis already reads the leaves.
 
+Since v3.3.3 (N4) operator rules are the language's (see «Language rules» in Core's `docs/reference.md`). VHDL's
+are `VhdlOperatorRules` (`Vhdl/Semantics/`: numeric_std's widths — `*` the sum, `/` the left, `mod`/`rem` the
+right, an integer operand takes the vector's length — and `IntegerArithmetic`/`NumericStd.Apply`); the lowering
+and the operators call it directly, synthesis reads it from the load (`SynthesisContext.Operators`). `HdlLiteral`
+keeps only the bit-string literals.
+
 ```
 Interpreter.Vhdl.Analysis   Vhdl/Analysis/   the VHDL analyzer: Entity, Architecture, Process, VariableSyntetizer,
                                              DesignContext (one load), AnalysisScope, registries, Visibility,
                                              SourceElaborator, DesignLibrary, ExpressionCompiler, ElaborationLineMap,
                                              PackageSubtypeScanner, IEEELibraryLoader, ParseTrace, SkipDiagnosticLog
 Interpreter.Vhdl.Semantics  Vhdl/Semantics/  VHDL operators and packages: Operation, Operator, StandardFunctions,
-                                             StandardProcedures
+                                             StandardProcedures, NumericStd, Std1164 (the logic system),
+                                             VhdlOperatorRules (result widths, integer folding)
 Interpreter.Vhdl.Readers    Vhdl/Readers/    the statement readers (IfStructure, CaseStructure, loops, …) and
                                              their contracts (ISControl, IOperation, …)
 Interpreter.Vhdl.Lowering   Vhdl/Lowering/   VHDL → IR: VhdlDesignAdapter, VhdlStatementLowering, VhdlPorts,
