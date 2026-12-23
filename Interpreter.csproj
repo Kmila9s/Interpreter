@@ -36,6 +36,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The language-neutral IR and engine (Interpreter.Ir.*, Interpreter.Engine.*) since v3.3.3 N1. -->
+    <ProjectReference Include="../Core/Interpreter.Core.csproj" />
     <ProjectReference Include="../Parser/Parser.csproj" />
     <ProjectReference Include="../LibraryCompiler/LibraryCompiler.csproj" />
   </ItemGroup>

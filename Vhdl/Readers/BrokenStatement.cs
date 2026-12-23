@@ -1,4 +1,5 @@
 using Parser.Models;
+using Interpreter.Engine.Models;
 using Parser.Repositories;
 using Interpreter.Vhdl.Analysis;
 using static Parser.Models.Constants.TYPE;
