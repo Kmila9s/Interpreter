@@ -1,5 +1,6 @@
 using System.Text;
 using Parser.Models;
+using Interpreter.Engine.Models;
 using Parser.Repositories;
 using Parser.Services;
 using Interpreter.Vhdl.Models;

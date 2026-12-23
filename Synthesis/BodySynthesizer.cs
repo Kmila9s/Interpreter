@@ -196,9 +196,18 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         key.Part.Length == 0 ? Ctx.NetOf(key.Signal) : Ctx.UniqueNetFor($"{Ctx.NetOf(key.Signal).Name}{key.Part}", PartWidth(key));
 
     // A field of a record object (`.target`) is as wide as the field (v3.2.8 L2; before, 1 bit: its register kept one bit
-    // of a vector field); any other part named here is a bit.
-    private static int PartWidth(DriveKey key) =>
-        key.Part.StartsWith('.') && key.Signal.Layout?.Field(key.Part[1..]) is { Width: > 0 } field ? field.Width : 1;
+    // of a vector field); any other part named here is a bit. The field is one of the record's own (a nested record counts
+    // whole): the IR's leaves of that field, packed, add up to its width (v3.3.3 N1; it read the VHDL record layout).
+    private int PartWidth(DriveKey key)
+    {
+        if (!key.Part.StartsWith('.') || key.Signal.DeclaredType.RecordLeaves is not { } leaves) return 1;
+        string field = key.Part[1..];
+        int width = leaves.Where(l => Ctx.Names.Same(TopField(l.Path), field)).Sum(l => l.Width);
+        return width > 0 ? width : 1;
+    }
+
+    // The record's own field a leaf belongs to: `a` of `a.lo`.
+    private static string TopField(string path) => path.IndexOf('.') is int dot and >= 0 ? path[..dot] : path;
 
     /// <summary>The current value of <paramref name="key"/> (its own net when not written yet).</summary>
     public virtual Net Current(DriveKey key) => Running.TryGetValue(key, out var v) ? v : KeyNet(key);
