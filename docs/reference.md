@@ -117,11 +117,15 @@ The VHDL analyzer and the language-neutral engine live apart. A namespace is its
 `NamespaceLayoutTests` (Tests, `Kmila.Engine.Tests/Interpreter`) keeps the list and the engine's
 remaining signature dependencies on VHDL types. Since v3.3.1, `IrNeutralityTests` scans the IL of every
 `Interpreter.Engine.*` and `Interpreter.Ir.*` type (signatures, locals and the tokens in method bodies)
-and lists what they still name of `Interpreter.Vhdl.*` or `Parser.*`; both lists only go down. Seven pairs
-remain, documented in the test:
-- the platform's error contract (`ParserException`, `ISourcePosition`, `IRelocatable`), which lives in Parser
-  (the lowest assembly) until the neutral core assembly of v3.3.3;
-- `IrSignal.Layout`, kept for the UI until it reads `IrType.RecordLeaves`.
+and lists what they still name of `Interpreter.Vhdl.*` or `Parser.*`; both lists only go down.
+
+Since v3.3.3 (N1) the IR and the engine are their own repository, **Core** (assembly `Interpreter.Core`,
+same namespaces), and both lists are empty: Core references only the .NET runtime (`CoreAssemblyTests`),
+Parser and this repository reference Core, and no IR or engine type is left here. The platform's error
+contract (`ISourcePosition`, `IRelocatable`, the base `SourceException` of `ParserException` and
+`SimulationRuntimeException`) is Core's, in `Interpreter.Engine.Models`. `IrSignal.Layout` (the VHDL record
+layout) is a compatibility extension of this repository (`Vhdl/Models/IrSignalRecordLayout.cs`) until the
+UI reads `IrType.RecordLeaves` on `main`; synthesis already reads the leaves.
 
 ```
 Interpreter.Vhdl.Analysis   Vhdl/Analysis/   the VHDL analyzer: Entity, Architecture, Process, VariableSyntetizer,
@@ -136,25 +140,17 @@ Interpreter.Vhdl.Lowering   Vhdl/Lowering/   VHDL → IR: VhdlDesignAdapter, Vhd
                                              VhdlWaitRules, VhdlTypes
 Interpreter.Vhdl.Models     Vhdl/Models/     VHDL objects: Variable, StdLogic, TypeDefinition, FunctionDefinition,
                                              Deferred*, Activation, SubprogramBody, TimeExpr, PhysicalTime, …
-Interpreter.Engine          Engine/          the neutral engine: SimulationRunner, DeltaCycleEngine, TimeQueue,
-                                             SignalScheduler, SignalHistory, SimulationContext (one run), ReportBus,
-                                             ProgressReporter, RunSeed, VcdFormat, SourceOrder, InitialValueSeeder
-Interpreter.Engine.Execution Engine/Execution/ the one statement executor (Executor, frames, Flow, ProcessState)
-Interpreter.Engine.Models   Engine/Models/   SimTime, SimulationConfig, SimulationEnd, RunMessage, LogicVector, …
-Interpreter.Ir.*            Ir/              the language-neutral design (IrDesign, IrExpr, IrStatement, IrValue,
-                                             IrType with RecordLeaves, IrLogicSystem, IrTime, IrCodec) and the
-                                             contracts a front-end implements: IrRuntime (one per load: StartRun,
-                                             DeclareDrivers, Elaboration), IrCells (a design's objects), IrScope
-                                             (opaque), IIrLineMap, IIrFrame (Engine.Execution) and the statement views
-                                             (IIrAssignView, IIrWaveform, IIrWaitSensitivity, IIrProcedureCall, …)
 Interpreter.Synthesis.*     Synthesis/       netlists, resource estimate (ResourceEstimator), layout
 ```
+
+The IR and the engine (`Interpreter.Ir.*`, `Interpreter.Engine.*`) are listed in Core's `docs/reference.md`.
 
 Outside the Interpreter a design is read through the IR and `Kmila.Frontend` (`DesignLoad`,
 `DesignUnit`, `PreparedLibraries`). Since v3.3.1 `IrDesign.Runtime` (an `IrRuntime`; for VHDL the load's
 `DesignContext`) replaces the internal `IrDesign.Context`, and `Kmila.Frontend` uses no internal of the
-Interpreter. The contracts a front-end implements are still internal: a second front-end lives in the
-Interpreter assembly until the public construction API of v3.3.3.
+Interpreter. The contracts a front-end implements are still internal (Core grants `InternalsVisibleTo` to this
+assembly and to the engine tests) until the public construction API of v3.3.3 (N2), preliminary until the
+SystemVerilog front-end validates it in v3.3.4.
 
 ### Class Hierarchy
 
@@ -367,7 +363,7 @@ Façade
 *   **`SimTime.cs`**: `readonly record struct SimTime(ulong Fs, int Delta)` — the engine's single time key, ordered by instant then delta; `Settled(fs)` is the last moment of an instant (v3.2.3).
 
 **Run-loop Façade:**
-*   **`SimulationRunner.cs`** *(`Engine/`)*: `IDisposable` façade with `RunAsync(SimulationConfig)`, `Pause()`, `Resume()`, `Stop()`, plus the `OnProgressChanged(double)`, `OnSimulationEnded(bool)`, and `OnError(string)` events. It is the entry point used by `Kmila.Shared.Services.SimulationCoordinator` (no other call site re-implements the pipeline).
+*   **`SimulationRunner.cs`** *(Core, `Engine/`)*: `IDisposable` façade with `RunAsync(SimulationConfig)`, `Pause()`, `Resume()`, `Stop()`, plus the `OnProgressChanged(double)`, `OnSimulationEnded(bool)`, and `OnError(string)` events. It is the entry point used by `Kmila.Shared.Services.SimulationCoordinator` (no other call site re-implements the pipeline).
 
 **Synthesis Namespace (`Interpreter.Synthesis`):**
 *   **`Synthesizer.cs`**: Static entry point — `Netlist Synthesize(Entity entity)` first calls `ComponentSynthesizer.SynthesizeAll` for the entity's instantiations, then walks the architecture body and dispatches each concurrent construct (`Operation` / conditional / selected / `Process`) to a per-construct synthesizer.
@@ -808,7 +804,7 @@ These are treated as 0 for simulation purposes.
 
 ### 5.8. SignalAttributeHandler - Attribute Tracker
 
-**File:** `Engine/SignalAttributeHandler.cs`
+**File:** `Engine/SignalAttributeHandler.cs` (repository Core since v3.3.3)
 
 **Purpose:** Singleton service tracking signal state for attribute queries.
 
@@ -851,7 +847,7 @@ LutEstimate luts = ResourceEstimator.LutsOf(netlist, FabricProfile.Ice40Hx);   /
 
 ### 5.10. ProgressReporter - Progress Tracking System
 
-**File:** `Engine/ProgressReporter.cs`
+**File:** `Engine/ProgressReporter.cs` (repository Core since v3.3.3)
 
 **Purpose:** Event-based progress reporting for UI integration and debugging.
 

@@ -12,7 +12,9 @@
 
 The simulation core of Kmila: a delta-cycle engine with signal drivers and IEEE 1164 resolution, waveform (VCD) output, and the synthesis of VHDL into a netlist that powers the schematic view.
 
-The engine runs a language-neutral design (`Interpreter.Ir`: `IrDesign`, `IrSignal`, `IrProcess`) that each HDL front-end lowers its parse tree to; `Ir.Vhdl.VhdlDesignAdapter` is the VHDL one. Every expression, time expression, case choice and report message is compiled once (`IrExpr`, `TimeExpr`, `CompiledChoice`, `ReportMessage`): nothing is parsed while simulating. Functions and procedures run their body, compiled once, in a fresh activation per call (copy-in/out, signal formals as the actual signal, recursion).
+Since v3.3.3 the language-neutral IR and the engine (`Interpreter.Ir.*`, `Interpreter.Engine.*`) are the sibling repository **Core** (assembly `Interpreter.Core`, which references no front-end); this repository is the VHDL front-end — analyzer, lowering to the IR — and synthesis, built on Core.
+
+The engine runs a language-neutral design (`Interpreter.Ir`: `IrDesign`, `IrSignal`, `IrProcess`) that each HDL front-end lowers its parse tree to; `Vhdl.Lowering.VhdlDesignAdapter` is the VHDL one. Every expression, time expression, case choice and report message is compiled once (`IrExpr`, `TimeExpr`, `CompiledChoice`, `ReportMessage`): nothing is parsed while simulating. Functions and procedures run their body, compiled once, in a fresh activation per call (copy-in/out, signal formals as the actual signal, recursion).
 
 Every process, concurrent statement and subprogram body is a list of IR statements (`IrStatement`) run by one executor (`Services.Execution.Executor`) over a frame stack: a `wait` suspends it and the process resumes where it was, with control flow (`exit`, `next`, `return`) as values rather than exceptions. Time is exact in femtoseconds, keyed by `SimTime` (instant, delta); there is no simulation tick. The engine's tables (drivers, history, attributes, wake-ups) are keyed by `IrSignal`, and writes from outside the design (clocks, stimuli, interactive inputs) go through `DeltaCycleEngine.Deposit`.
 
