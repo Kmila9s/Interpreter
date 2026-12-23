@@ -6,12 +6,18 @@ using Interpreter.Ir.Statements;
 namespace Interpreter.Synthesis;
 
 /// <summary>
-/// What an assignment writes: an object whole, or one of its record fields (<c>".lo"</c>);
+/// What an assignment writes: an object whole, or one of its record fields (<c>".lo"</c>, as wide as the field, <see cref="Width"/>);
 /// elements and slices with constant bounds are inserted into the whole value.
 /// </summary>
 internal sealed record DriveKey(IrSignal Signal, string Part)
 {
+    /// <summary>The width of a record field's key (the IR's field node carries it); 0 for a whole object.</summary>
+    public int Width { get; private init; }
+
     public static DriveKey Whole(IrSignal s) => new(s, "");
+
+    /// <summary>The key of the record field <paramref name="field"/> of <paramref name="s"/>.</summary>
+    public static DriveKey Field(IrSignal s, IrField field) => new(s, "." + field.Field) { Width = field.Width };
 }
 
 /// <summary>
@@ -196,18 +202,9 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         key.Part.Length == 0 ? Ctx.NetOf(key.Signal) : Ctx.UniqueNetFor($"{Ctx.NetOf(key.Signal).Name}{key.Part}", PartWidth(key));
 
     // A field of a record object (`.target`) is as wide as the field (v3.2.8 L2; before, 1 bit: its register kept one bit
-    // of a vector field); any other part named here is a bit. The field is one of the record's own (a nested record counts
-    // whole): the IR's leaves of that field, packed, add up to its width (v3.3.3 N1; it read the VHDL record layout).
-    private int PartWidth(DriveKey key)
-    {
-        if (!key.Part.StartsWith('.') || key.Signal.DeclaredType.RecordLeaves is not { } leaves) return 1;
-        string field = key.Part[1..];
-        int width = leaves.Where(l => Ctx.Names.Same(TopField(l.Path), field)).Sum(l => l.Width);
-        return width > 0 ? width : 1;
-    }
-
-    // The record's own field a leaf belongs to: `a` of `a.lo`.
-    private static string TopField(string path) => path.IndexOf('.') is int dot and >= 0 ? path[..dot] : path;
+    // of a vector field), the width of the IR's field node (v3.3.3 N1; it read the VHDL record layout); any other part named
+    // here is a bit.
+    private static int PartWidth(DriveKey key) => key.Width > 0 ? key.Width : 1;
 
     /// <summary>The current value of <paramref name="key"/> (its own net when not written yet).</summary>
     public virtual Net Current(DriveKey key) => Running.TryGetValue(key, out var v) ? v : KeyNet(key);
@@ -230,7 +227,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
                 Memories.Remove(DriveKey.Whole(signal));
                 return;
             case IrField field when field.Source is IrRef:
-                Running[new DriveKey(signal, "." + field.Field)] = value;
+                Running[DriveKey.Field(signal, field)] = value;
                 return;
             case IrIndex or IrSlice or IrField when StaticPath(target.Path, expressions) is { } selectors:
                 Insert(signal, selectors, value, WordFieldBits(target.Path, signal, expressions));
@@ -451,7 +448,7 @@ internal class BodySynthesizer : IIrStatementVisitor<bool>, ISynthFrame
         var expressions = Expressions(line);
         return target.Path switch
         {
-            IrField f when f.Source is IrRef => new DriveKey(signal, "." + f.Field),
+            IrField f when f.Source is IrRef => DriveKey.Field(signal, f),
             _ => DriveKey.Whole(signal),
         };
     }
