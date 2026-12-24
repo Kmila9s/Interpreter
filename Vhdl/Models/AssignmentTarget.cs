@@ -147,6 +147,8 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
             return true;
         }
         if (Path.Resolve(ctx) is not { } at) return false;
+        // The part's own subtype (an element of `array … of integer range 0 to 9`, a field `d : natural range 0 to 7`, v3.3.3 N6).
+        if (at.Shape is { } part && OutOfRange(part, value) is { } outside) throw outside.For(PartText(ctx));
         span = (at.Start, at.Width);
         value = at.Field is { } field ? FieldCodec.Encode(field, value) : FieldCodec.LogicBits(value);
         return true;
@@ -161,10 +163,7 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
     /// </summary>
     private object CheckBounds(EvalContext ctx, Variable b, object value)
     {
-        if (b.ScalarRange is { } range && value switch { int i => i, long l => l, _ => (long?)null } is long n
-            && (n < range.Low || n > range.High))
-            throw new SimulationRuntimeException(
-                $"bound check failure: \"{b.Name}\" takes {range.Low} to {range.High}, assigned {n}");
+        if (OutOfRange(b, value) is { } outside) throw outside.For(b.Name);
         if (b.Type == Constants.DATATYPES.STD_LOGIC_VECTOR && b.Size > 0 && b.Layout is null && b.ElementSize == 0
             && value is string bits && bits.Length != b.Size && bits.Length > 0 && StdLogic.IsVector(bits))
         {
@@ -182,6 +181,66 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
             return several[^1..];
         return value;
     }
+
+    /// <summary>
+    /// GHDL's <c>bound check failure</c>: <paramref name="value"/> outside the range of <paramref name="shape"/>'s scalar subtype;
+    /// null when it fits (or the subtype has no range). The target's text is built only for the error.
+    /// </summary>
+    private static BoundFailure? OutOfRange(Variable shape, object value)
+    {
+        var invariant = System.Globalization.CultureInfo.InvariantCulture;
+        if (shape.RealRange is { } real)
+            return ValueImage.TryDouble(value, out double d) && (d < real.Low || d > real.High)
+                ? new BoundFailure($"{RealText(real.Low)} to {RealText(real.High)}", RealText(d))
+                : null;
+        if (shape.ScalarRange is not { } range) return null;
+        // An enumeration's value is its literal (or its position); the message names literals, as the design writes them.
+        var literals = shape.EnumLiterals;
+        long? position = value switch
+        {
+            int i => i,
+            long l => l,
+            string literal when literals is not null && FindLiteral(literals, literal) is int at and >= 0 => at,
+            _ => null,
+        };
+        if (position is not long n || (n >= range.Low && n <= range.High)) return null;
+        string Image(long p) => literals is not null && p >= 0 && p < literals.Count ? literals[(int)p] : p.ToString(invariant);
+        return new BoundFailure($"{Image(range.Low)} to {Image(range.High)}", Image(n));
+    }
+
+    // A real as the design writes one: always with its point (1.0, not 1).
+    private static string RealText(double value) => value.ToString("0.0###############", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static int FindLiteral(IReadOnlyList<string> literals, string literal)
+    {
+        for (int i = 0; i < literals.Count; i++)
+            if (literals[i].Equals(literal, StringComparison.OrdinalIgnoreCase)) return i;
+        return -1;
+    }
+
+    private sealed record BoundFailure(string Range, string Value)
+    {
+        public SimulationRuntimeException For(string target) =>
+            new($"bound check failure: \"{target}\" takes {Range}, assigned {Value}");
+    }
+
+    /// <summary>The part written, as the design names it with the indices of this write: <c>s(1)</c>, <c>v.d</c>, <c>m(i = 2).hi</c>.</summary>
+    private string PartText(EvalContext ctx)
+    {
+        var text = new System.Text.StringBuilder(Base.Name);
+        foreach (var step in Path.Steps)
+            text.Append(step switch
+            {
+                ValuePath.FieldStep field => "." + field.Name,
+                ValuePath.IndexStep index => $"({IndexText(ctx, index.Left)})",
+                _ => "",
+            });
+        return text.ToString();
+    }
+
+    private static string IndexText(EvalContext ctx, IndexValue index) =>
+        index.StaticValue is int fixedIndex ? fixedIndex.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : $"{index.Source?.Name ?? index.Expression} = {index.Evaluate(ctx)?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "?"}";
 
     private void Write(EvalContext ctx, object value, (int Start, int Width)? span) =>
         ctx.Write(Base, span is { } part

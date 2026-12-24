@@ -506,6 +506,7 @@ public class VariableSyntetizer : ISControl
                     Value = initValue,
                     HasInitializer = hasInitializer,
                     ScalarRange = subtype.ScalarRange,
+                    RealRange = subtype.RealRange,
                 };
 
                 ApplyShape(newVar, subtype);
@@ -1084,7 +1085,7 @@ public class VariableSyntetizer : ISControl
         Constants.DATATYPES Type, TypeDefinition? Custom, int Width,
         int? Left, int? Right, bool IsDownto, bool Signed,
         string TypeName = "", long? ScalarLeft = null, (long Low, long High)? ScalarRange = null, string? CallRange = null,
-        double? RealLeft = null);
+        double? RealLeft = null, (double Low, double High)? RealRange = null);
 
     /// <summary>
     /// The LRM initial value of an object of <paramref name="subtype"/> declared without
@@ -1135,7 +1136,7 @@ public class VariableSyntetizer : ISControl
 
     /// <summary>A template object of <paramref name="subtype"/> (record fields, array elements, initializer shape).</summary>
     private Variable ShapeOf(SubtypeIndication subtype) =>
-        ApplyShape(new Variable { Type = subtype.Type, Size = subtype.Width, ScalarRange = subtype.ScalarRange }, subtype);
+        ApplyShape(new Variable { Type = subtype.Type, Size = subtype.Width, ScalarRange = subtype.ScalarRange, RealRange = subtype.RealRange }, subtype);
 
     /// <summary>
     /// Gives <paramref name="v"/> the shape declared by <paramref name="subtype"/>:
@@ -1161,9 +1162,11 @@ public class VariableSyntetizer : ISControl
                 break;
             case TypeKind.Enumeration:
                 // Kept apart from CustomTypeName so the case numeric/exhaustiveness
-                // gates that key on CustomTypeName are unaffected (precise-C10).
-                v.EnumTypeName = t.Name;
+                // gates that key on CustomTypeName are unaffected (precise-C10). A subtype's objects are of its
+                // enumeration (its literals), with the positions it takes as their range (v3.3.3 N6).
+                v.EnumTypeName = t.RootName ?? t.Name;
                 v.EnumLiterals = t.EnumValues;
+                if (t.EnumRange is var (low, high)) v.ScalarRange = (low, high);
                 break;
         }
         return v;
@@ -1366,6 +1369,7 @@ public class VariableSyntetizer : ISControl
         long? scalarLeft = IntegerSubtypeLow(dataTypeStr);
         (long Low, long High)? scalarRange = scalarLeft is long l0 ? (l0, int.MaxValue) : null;
         double? realLeft = null;   // a real's range constraint, or its subtype's (H6)
+        (double Low, double High)? realRange = null;   // and both its bounds, lowest first (N6)
         // v0.13.0: Handle custom types - they are IDENTIFIERS not KEYWORDS
         // For custom types found in the registry, consume the type identifier directly
         // A custom type name, or another name of a predefined one (numeric_std's UNRESOLVED_UNSIGNED: C24b).
@@ -1438,7 +1442,9 @@ public class VariableSyntetizer : ISControl
             if (_streamer.Current?.Value.Equals("range", StringComparison.OrdinalIgnoreCase) == true)
             {
                 _streamer.MoveNext(); // range
-                realLeft = ReadRealRange("the range of a real")?.Left;
+                var bounds = ReadRealRange("the range of a real");
+                realLeft = bounds?.Left;
+                realRange = bounds is var (l, r) ? (Math.Min(l, r), Math.Max(l, r)) : null;
             }
         }
         // Handle integer/natural/positive with optional range constraint
@@ -1516,7 +1522,11 @@ public class VariableSyntetizer : ISControl
                 // A subtype sized at each call (TryVectorSubtype in a subprogram): its objects too.
                 if (customTypeDef.CallRange is { } subtypeRange) callRange = subtypeRange;
                 // A real subtype's objects start at its left bound (H6).
-                if (customTypeDef.BaseTypeName.Equals("real", StringComparison.OrdinalIgnoreCase)) realLeft = customTypeDef.RealLeft;
+                if (customTypeDef.BaseTypeName.Equals("real", StringComparison.OrdinalIgnoreCase))
+                {
+                    realLeft = customTypeDef.RealLeft;
+                    realRange = customTypeDef.RealRange;
+                }
                 if (dataType is Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL
                     && !customTypeDef.BaseTypeName.Equals("real", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1543,7 +1553,7 @@ public class VariableSyntetizer : ISControl
             }
         }
         return new SubtypeIndication(dataType, customTypeDef, VectorSize, declLeft, declRight, declIsDownto, signedInt,
-            dataTypeStr, scalarLeft, scalarRange, callRange, realLeft);
+            dataTypeStr, scalarLeft, scalarRange, callRange, realLeft, realRange);
     }
 
     /// <summary>
@@ -2060,8 +2070,8 @@ public class VariableSyntetizer : ISControl
     /// v3.3.2 G5 (C8): <c>subtype small is integer range 0 to 15</c> (or of <c>natural</c>, <c>positive</c> or another
     /// integer subtype) as a named integer subtype with its range, in an architecture or a package alike: its objects start
     /// at its <c>'left</c> and take its width (before, the name was dropped and an object of it read as an opaque vector).
-    /// Null for any other base, or an integer subtype without a range (it stays its base type). The range is not enforced
-    /// on assignment (as for every scalar subtype, catalogued in «Pendientes»).
+    /// Null for any other base, or an integer subtype without a range (it stays its base type). The range is enforced on
+    /// assignment, to the object or to a part of it (GHDL's «bound check failure», v3.3.3 N6).
     /// </summary>
     private TypeDefinition? IntegerSubtype(string name)
     {
@@ -2086,8 +2096,8 @@ public class VariableSyntetizer : ISControl
 
     /// <summary>
     /// A subtype of <c>real</c> (<c>subtype principal_value is real range -math_pi to math_pi</c>, C24b): a real
-    /// subtype, with its left bound (its objects' <c>T'left</c>, v3.3.2 D, H6; the range is not enforced, as for the other
-    /// scalar subtypes); null for another base.
+    /// subtype, with its left bound (its objects' <c>T'left</c>, v3.3.2 D, H6) and its range, enforced on assignment
+    /// (v3.3.3 N6); null for another base.
     /// </summary>
     private TypeDefinition? RealSubtype(string subtypeName)
     {
@@ -2095,7 +2105,11 @@ public class VariableSyntetizer : ISControl
         bool real = mark.Name == "real" || mark.Custom is { Kind: TypeKind.Subtype, BaseTypeName: var b } && b.Equals("real", StringComparison.OrdinalIgnoreCase);
         if (!real) return null;
         var subtype = ParseSubtypeIndication(mark);
-        return new TypeDefinition { Name = subtypeName, Kind = TypeKind.Subtype, BaseType = Constants.DATATYPES.INTEGER, BaseTypeName = "real", RealLeft = subtype.RealLeft };
+        return new TypeDefinition
+        {
+            Name = subtypeName, Kind = TypeKind.Subtype, BaseType = Constants.DATATYPES.INTEGER, BaseTypeName = "real",
+            RealLeft = subtype.RealLeft, RealRange = subtype.RealRange,
+        };
     }
 
     /// <summary>
@@ -2143,8 +2157,12 @@ public class VariableSyntetizer : ISControl
         // as its text (`- 3` evaluates to "-3"), so a bound is real when it is a double or a text that is not an integer.
         static bool IsReal(object v) => v is double || !Ir.IrCodec.TryInteger(v, out _);
         if (IsReal(low) || IsReal(high))
-            return RealOf(low, l, what) is { } realLeft
-                ? new TypeDefinition { Name = name, Kind = TypeKind.Subtype, BaseType = Constants.DATATYPES.INTEGER, BaseTypeName = "real", RealLeft = realLeft }
+            return RealOf(low, l, what) is { } realLeft && RealOf(high, r, what) is { } realRight
+                ? new TypeDefinition
+                {
+                    Name = name, Kind = TypeKind.Subtype, BaseType = Constants.DATATYPES.INTEGER, BaseTypeName = "real",
+                    RealLeft = realLeft, RealRange = (Math.Min(realLeft, realRight), Math.Max(realLeft, realRight)),
+                }
                 : null;
         if (!Ir.IrCodec.TryInteger(low, out long first) || !Ir.IrCodec.TryInteger(high, out long last)
             || Math.Min(first, last) < int.MinValue || Math.Max(first, last) > int.MaxValue)
@@ -2173,9 +2191,10 @@ public class VariableSyntetizer : ISControl
         }
         catch (ParserException ex)
         {
-            // Best effort: a scalar range is not enforced; only T'left and the width read it. The notice says why it is unknown.
+            // Best effort: without its bounds the type has no range (none is checked); the notice says why it is unknown.
             _comparator.Diagnostics.AddInfo("VHD-SCALAR-RANGE", bound.Text,
-                $"{what}: the bound '{bound.Text}' could not be computed when the design was read ({ex.Message}); its objects start at the base type's 'left", bound.Line);
+                $"{what}: the bound '{bound.Text}' could not be computed when the design was read ({ex.Message}); its objects start at the base type's 'left " +
+                "and their values are not checked against the range", bound.Line);
             return null;
         }
     }
@@ -2220,6 +2239,35 @@ public class VariableSyntetizer : ISControl
             : null;
     }
 
+    /// <summary>
+    /// A subtype of an enumeration (<c>subtype rgb is color range r to b</c>, or <c>is color</c>): the enumeration, with the
+    /// positions its range takes (v3.3.3 N6; before, the subtype was dropped and its objects read as opaque 32-bit vectors).
+    /// Null for another base. A bound that is not a literal of the type is a notice, and the subtype takes the whole type.
+    /// </summary>
+    private TypeDefinition? EnumSubtype(string subtypeName, int line)
+    {
+        if (PeekTypeMark() is not { Custom: { Kind: TypeKind.Enumeration } baseType }) return null;
+        _streamer.MoveNext(); // the type mark
+        var subtype = baseType.Renamed(subtypeName);
+        if (_streamer.Current?.Value.Equals("range", StringComparison.OrdinalIgnoreCase) != true) return subtype;
+        _streamer.MoveNext(); // range
+        string left = _streamer.Current?.Value ?? string.Empty;
+        _streamer.MoveNext();
+        _streamer.MoveNext(); // to|downto
+        string right = _streamer.Current?.Value ?? string.Empty;
+        int first = baseType.EnumValues.FindIndex(l => l.Equals(left, StringComparison.OrdinalIgnoreCase));
+        int last = baseType.EnumValues.FindIndex(l => l.Equals(right, StringComparison.OrdinalIgnoreCase));
+        if (first < 0 || last < 0)
+        {
+            _comparator.Diagnostics.AddInfo("VHD-SUBTYPE-RANGE", subtypeName,
+                $"the range '{left}' to '{right}' of subtype '{subtypeName}' does not name two literals of '{baseType.Name}' " +
+                $"({string.Join(", ", baseType.EnumValues)}); its objects take every literal of '{baseType.Name}'", line);
+            return subtype;
+        }
+        subtype.EnumRange = (Math.Min(first, last), Math.Max(first, last));
+        return subtype;
+    }
+
     /// <summary>1-based line of the current token (0 at the end of the text), for skip notices.</summary>
     private int CurrentSourceLine => _streamer.Current is { } t ? t.Line + 1 : 0;
 
@@ -2236,7 +2284,8 @@ public class VariableSyntetizer : ISControl
         string subtypeName = _streamer.Current?.Value ?? string.Empty;
         _streamer.MoveNext(); // the name
         if (_streamer.Current?.Value.Equals("is", StringComparison.OrdinalIgnoreCase) == true) _streamer.MoveNext();
-        var named = ArraySubtype(subtypeName) ?? RealSubtype(subtypeName) ?? IntegerSubtype(subtypeName) ?? TryVectorSubtype(subtypeName);
+        var named = ArraySubtype(subtypeName) ?? EnumSubtype(subtypeName, declLine) ?? RealSubtype(subtypeName) ?? IntegerSubtype(subtypeName)
+                    ?? TryVectorSubtype(subtypeName);
         while (_streamer.Current != null && _streamer.Current.Value != ";")
         {
             ParseTrace.Step(ref _iter, _streamer, _currentCt);

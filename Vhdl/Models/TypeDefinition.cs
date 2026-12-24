@@ -131,6 +131,15 @@ public class TypeDefinition
     /// </summary>
     public double? RealLeft { get; init; }
 
+    /// <summary>The range of a floating subtype or type, lowest bound first (v3.3.3 N6: enforced on assignment); null without one.</summary>
+    public (double Low, double High)? RealRange { get; init; }
+
+    /// <summary>
+    /// The positions an enumeration subtype takes (<c>subtype rgb is color range r to b</c>: 0 to 2), lowest first (v3.3.3 N6);
+    /// null for the whole type.
+    /// </summary>
+    public (int Low, int High)? EnumRange { get; set; }
+
     /// <summary>
     /// Gets the total size in bits for this type.
     /// </summary>
