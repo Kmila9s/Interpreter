@@ -51,7 +51,7 @@ public sealed partial class SourceElaborator
         var generics = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         ExtractGenericDefaults(generics, top.EntityText);
         design.Packages.RegisterUnitContext(string.Empty, top.Context + "\n" + arch.Context);
-        var (decl, body, _) = Inline(design, arch, block, lib, generics, depth: 0, pathPrefix: string.Empty);
+        var (decl, body, _) = Inline(design, arch, block, lib, generics, path: [], pathPrefix: string.Empty);
 
         var sb = new StringBuilder();
         // Library / use clauses (and packages) of the top's files; children's
@@ -129,9 +129,9 @@ public sealed partial class SourceElaborator
 
     // ---------- Inlining ----------
 
-    // Recursion cap — 3-level and beyond testbenches (tb → dut → sub) inline
-    // correctly, but malformed circular references bail after this many hops.
-    private const int MaxElaborationDepth = 8;
+    // A hierarchy ends where an architecture comes back with the same generics on its own path (an instantiation that recurses
+    // for ever, v3.3.3 N6); this cap only guards against a design too deep to be meant (GHDL has none).
+    private const int MaxElaborationDepth = 256;
 
     /// <summary>What an instance elaborates to: the entity, its architecture and the block configuration that applies inside it.</summary>
     private sealed record Resolved(EntityRecord Entity, ArchRecord Arch, BlockConfig? Block, Binding? Binding = null);
@@ -199,14 +199,26 @@ public sealed partial class SourceElaborator
     /// </summary>
     private static (string Decl, string Body, List<string> NewLocals) Inline(
         DesignContext design, ArchRecord arch, BlockConfig? config,
-        DesignLibrary lib, IReadOnlyDictionary<string, string> generics, int depth, string pathPrefix)
+        DesignLibrary lib, IReadOnlyDictionary<string, string> generics, IReadOnlyList<string> path, string pathPrefix)
     {
         string decl = arch.DeclPart, body = arch.Body;
-        if (depth > MaxElaborationDepth)
+        // This architecture with these generics: met again on its own path, its instances would repeat for ever.
+        string key = $"{arch.Order}|{string.Join(",", generics.OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => $"{g.Key}={g.Value}"))}";
+        bool cycle = path.Contains(key);
+        if (cycle || path.Count > MaxElaborationDepth)
         {
-            Console.Error.WriteLine($"[SourceElaborator] Recursion depth {depth} exceeded — leaving remaining child instances unresolved.");
+            string instance = pathPrefix.TrimEnd('_').Replace(ElaborationScopes.Separator, ".", StringComparison.Ordinal);
+            // A design diagnostic (shown with the unit's notices), not a line on stderr nobody sees (rule 25).
+            design.Diagnostics.AddWarning("ELAB-DEPTH", arch.Name,
+                (cycle
+                    ? $"the instance \"{instance}\" of architecture {arch.Name} instantiates it again with the same generics, so " +
+                      "the hierarchy would never end; give it a generic that ends the recursion"
+                    : $"the instance \"{instance}\" (architecture {arch.Name}) is {path.Count} instances deep, more than the " +
+                      $"{MaxElaborationDepth} Kmila elaborates") +
+                ": its own instances stay unresolved", arch.BodyLine, arch.File);
             return (decl, body, []);
         }
+        path = [.. path, key];
 
         var specs = arch.Specs;
         var isUnit = lib.UnitNamed(arch);   // `u : leaf;` without a port map is an instance of a component or entity (v3.3.2 D H5)
@@ -330,7 +342,7 @@ public sealed partial class SourceElaborator
                 // unresolved `WIDTH-1` bounds).
                 var genericValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 ExtractGenericDefaults(genericValues, child.EntityText);
-                ApplyGenericMap(genericValues, child.Generics, genericMapRaw);
+                ApplyGenericMap(genericValues, child.Generics, genericMapRaw, generics);
                 // P4: port type text may reference the child's generics (`STD_LOGIC_VECTOR(WIDTH-1 downto 0)`):
                 // substituted, so the parent's parser sees concrete bounds.
                 string TypeTextOf(PortInfo info)
@@ -351,7 +363,7 @@ public sealed partial class SourceElaborator
 
                 // Flatten the child's own instances and generates first, so the
                 // fragments renamed here already have every descendant inlined.
-                var (grandDecl, grandBody, childLocals) = Inline(design, childArch, childBlock, lib, genericValues, depth + 1, aliasPrefix);
+                var (grandDecl, grandBody, childLocals) = Inline(design, childArch, childBlock, lib, genericValues, path, aliasPrefix);
                 foreach (var sig in childArch.LocalSignals.Concat(childLocals))
                     rename[sig] = aliasPrefix + sig;
 
@@ -599,9 +611,16 @@ public sealed partial class SourceElaborator
     private static void ApplyGenericMap(
         Dictionary<string, string> values,
         List<string> childGenerics,
-        string genericMapRaw)
+        string genericMapRaw,
+        IReadOnlyDictionary<string, string> parentGenerics)
     {
         if (string.IsNullOrWhiteSpace(genericMapRaw)) return;
+        // An actual is read in the parent's scope (LRM 6.5.7.2): the parent's generics in it take the parent's values, so
+        // a child of the same entity (`u : entity work.d generic map (n => n - 1)`) does not read its own n (v3.3.3 N6).
+        var outer = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in parentGenerics)
+            outer[name] = value.All(c => char.IsLetterOrDigit(c) || c is '_' or '.' or '"' or '\'') ? value : $"({value})";
+        string Outer(string actual) => outer.Count == 0 ? actual : VhdlUnitText.RenameTokens(actual, outer);
         var assocs = VhdlUnitText.SplitBalanced(genericMapRaw, ',');
         bool anyArrow = assocs.Any(a => a.Contains("=>"));
         if (anyArrow)
@@ -613,14 +632,14 @@ public sealed partial class SourceElaborator
                 var left  = a.Substring(0, arrow).Trim();
                 var right = a.Substring(arrow + 2).Trim();
                 if (string.IsNullOrEmpty(left) || string.IsNullOrEmpty(right)) continue;
-                values[left.ToLowerInvariant()] = right;
+                values[left.ToLowerInvariant()] = Outer(right);
             }
         }
         else
         {
             for (int i = 0; i < Math.Min(assocs.Count, childGenerics.Count); i++)
             {
-                values[childGenerics[i]] = assocs[i];
+                values[childGenerics[i]] = Outer(assocs[i]);
             }
         }
     }
