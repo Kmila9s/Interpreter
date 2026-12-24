@@ -18,6 +18,11 @@ internal sealed class Std1164 : IrLogicSystem
     public override string Name => "IEEE 1164";
 
     /// <inheritdoc />
+    /// <remarks>All nine canonical states, in std_ulogic's order (<see cref="StdLogic.Values"/>); a VCD writes them as they are,
+    /// as GHDL does, so <see cref="IrLogicSystem.VcdChar"/> keeps its canonical form.</remarks>
+    public override string States => StdLogic.Values;
+
+    /// <inheritdoc />
     public override char Resolve(char a, char b) => StdLogic.Resolve(a, b);
 
     /// <inheritdoc />

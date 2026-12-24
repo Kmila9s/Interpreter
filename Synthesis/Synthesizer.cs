@@ -19,7 +19,7 @@ public static class Synthesizer
     public static Netlist Synthesize(IrDesign design, Func<IrInstance, IrDesign?>? resolve = null)
     {
         ArgumentNullException.ThrowIfNull(design);
-        var ctx = new SynthesisContext(design.Name, design.Names) { Operators = design.Runtime.Operators };
+        var ctx = new SynthesisContext(design.Name, design.Names) { Operators = design.Runtime.Operators, Logic = design.Logic };
         foreach (var port in design.Ports) ctx.AddPort(port);
         foreach (var signal in design.Signals.Where(s => s.Kind != IrObjectKind.Constant)) ctx.NetOf(signal);
         foreach (var instance in design.Instances) ComponentSynthesizer.Synthesize(instance, resolve?.Invoke(instance) ?? design.Runtime.UnitInterface(instance.Unit), ctx);

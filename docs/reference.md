@@ -131,7 +131,8 @@ Since v3.3.3 (N4) operator rules are the language's (see «Language rules» in C
 are `VhdlOperatorRules` (`Vhdl/Semantics/`: numeric_std's widths — `*` the sum, `/` the left, `mod`/`rem` the
 right, an integer operand takes the vector's length — and `IntegerArithmetic`/`NumericStd.Apply`); the lowering
 and the operators call it directly, synthesis reads it from the load (`SynthesisContext.Operators`). `HdlLiteral`
-keeps only the bit-string literals.
+keeps only the bit-string literals. Since v3.3.3 (N5) so are the logic states: `Std1164.States` declares IEEE 1164's nine, written in a VCD as they are
+(`VcdChar` keeps the canonical form), and synthesis reads them from `SynthesisContext.Logic`.
 
 ```
 Interpreter.Vhdl.Analysis   Vhdl/Analysis/   the VHDL analyzer: Entity, Architecture, Process, VariableSyntetizer,

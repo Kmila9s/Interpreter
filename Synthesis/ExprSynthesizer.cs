@@ -78,7 +78,13 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         return ctx.Constant(text, width);
     }
 
-    private static int WidthOfText(string text) => text.All(c => c is '0' or '1' or 'U' or 'X' or 'Z' or '-' or 'L' or 'H' or 'W') ? text.Length : 1;
+    private int WidthOfText(string text) => IsStateText(text) ? text.Length : 1;
+
+    /// <summary>
+    /// True when every character of <paramref name="text"/> is one of the language's states exactly as the IR spells them
+    /// (upper case; the empty text too): the bits of a constant written as they are.
+    /// </summary>
+    private bool IsStateText(string text) => text.All(ctx.Logic.States.Contains);
 
     public Net Visit(IrRef node)
     {
@@ -287,9 +293,9 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
     };
 
     /// <summary>The bits of a constant net as written, exactly as wide as the net; null for anything else.</summary>
-    private static string? ConstantBits(Net net) =>
+    private string? ConstantBits(Net net) =>
         net.Origin == NetOrigin.Constant && net.ConstValue?.Trim('"', '\'') is { } bits
-        && bits.Length == net.Width && Interpreter.Vhdl.Models.StdLogic.IsVector(bits) ? bits : null;
+        && bits.Length == net.Width && ctx.Logic.IsVector(bits) ? bits : null;
 
     /// <summary>The cell of a two-operand operator (a concatenation is a CONCAT joining its inputs, attribute <c>Op=&amp;</c>).</summary>
     internal static CellKind Kind(IrOp op) => op switch
@@ -402,7 +408,7 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
         return net;
     }
 
-    private static string? Bits(IrConst c) => c.Value is string s && s.All(ch => ch is '0' or '1' or 'U' or 'X' or 'Z' or '-' or 'L' or 'H' or 'W') ? s : null;
+    private string? Bits(IrConst c) => c.Value is string s && IsStateText(s) ? s : null;
 
     public Net Visit(IrNow node) => ctx.UniqueNetFor("now", 64);
 

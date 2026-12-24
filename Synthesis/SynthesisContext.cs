@@ -197,6 +197,20 @@ internal sealed class SynthesisContext
         init => _operators = value;
     }
 
+    private readonly IrLogicSystem? _logic;
+
+    /// <summary>
+    /// The design's logic system (v3.3.3 N5): which characters of a constant are logic states. Set by <see cref="Synthesizer"/>
+    /// from <see cref="IrDesign.Logic"/>; a context that only lowers primitives never reads it.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The context was built without it.</exception>
+    public IrLogicSystem Logic
+    {
+        get => _logic ?? throw new InvalidOperationException(
+            $"the synthesis context of \"{EntityName}\" was built without its language's logic system: {nameof(Synthesizer)} sets it from design.Logic");
+        init => _logic = value;
+    }
+
     /// <summary>
     /// Returns the existing net for a signal name, creating it lazily as
     /// an internal net if it isn't a port or declared signal yet. Lookup
