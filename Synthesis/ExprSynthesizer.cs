@@ -82,9 +82,16 @@ internal sealed class ExprSynthesizer(SynthesisContext ctx, ISynthFrame frame, s
 
     /// <summary>
     /// True when every character of <paramref name="text"/> is one of the language's states exactly as the IR spells them
-    /// (upper case; the empty text too): the bits of a constant written as they are.
+    /// (upper case; the empty text too): the bits of a constant written as they are. Stricter than
+    /// <see cref="IrLogicSystem.IsVector"/> (any case, never empty), which <see cref="ConstantBits"/> uses: each keeps the
+    /// rule its caller had before v3.3.3 N5, so the netlists stay the same.
     /// </summary>
-    private bool IsStateText(string text) => text.All(ctx.Logic.States.Contains);
+    private bool IsStateText(string text)
+    {
+        string states = ctx.Logic.States;
+        foreach (char c in text) if (states.IndexOf(c) < 0) return false;
+        return true;
+    }
 
     public Net Visit(IrRef node)
     {
