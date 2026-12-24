@@ -110,6 +110,9 @@ public sealed class DesignContext : Interpreter.Ir.IrRuntime
     /// <summary>VHDL identifiers ignore case (LRM 15.4).</summary>
     public override Interpreter.Ir.IrNames Names => Interpreter.Ir.IrNames.CaseInsensitive;
 
+    /// <summary>VHDL's operator rules: numeric_std's result widths and VHDL's integer arithmetic (v3.3.3 N4).</summary>
+    public override Interpreter.Ir.Expressions.IIrOperatorRules Operators => Interpreter.Vhdl.Semantics.VhdlOperatorRules.Instance;
+
     /// <inheritdoc />
     internal override Interpreter.Ir.Values.EvalContext StartRun(Interpreter.Ir.IrDesign design, Interpreter.Engine.RunSeed seed,
         SimulationContext simulation, bool strict) => Interpreter.Vhdl.Lowering.InitialValueSeeder.Start(design, seed, simulation, strict);

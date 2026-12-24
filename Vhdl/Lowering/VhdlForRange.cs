@@ -35,9 +35,9 @@ internal sealed class VhdlForRange(ForLoopStructure loop) : IIrForRange
 
     IrSignal? IIrForRange.Parameter(IrScope scope) => Loop.LoopVar is { } v ? scope.Resolve(v) : null;
 
-    public IrNode First(IrScope scope) => Loop.StartExpression?.RootIn(scope) ?? VhdlExpressionTree.Number(Loop.RangeStart);
+    public IrNode First(IrScope scope) => Loop.StartExpression?.RootIn(scope) ?? IrConst.Integer(Loop.RangeStart);
 
-    public IrNode Last(IrScope scope) => Loop.EndExpression?.RootIn(scope) ?? VhdlExpressionTree.Number(Loop.RangeEnd);
+    public IrNode Last(IrScope scope) => Loop.EndExpression?.RootIn(scope) ?? IrConst.Integer(Loop.RangeEnd);
 
     public bool Ascending => Loop.IsAscending;
 

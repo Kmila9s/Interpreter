@@ -169,7 +169,7 @@ public sealed class Activation : Interpreter.Engine.Execution.IIrFrame
     }
 
     private int Bound(Ir.Values.EvalContext ctx, Ir.IrExpr bound) =>
-        HdlLiteral.TryInteger(bound.Evaluate(ctx), out long n) && n is >= int.MinValue and <= int.MaxValue ? (int)n
+        Ir.IrCodec.TryInteger(bound.Evaluate(ctx), out long n) && n is >= int.MinValue and <= int.MaxValue ? (int)n
         : throw new SimulationRuntimeException($"the range of a local of \"{Body.Definition.Name}\" is not an integer: '{bound.Text}' is '{bound.Evaluate(ctx)}'");
 
     // A local given its range at the call: its width, and its declared value (each element's 'left).

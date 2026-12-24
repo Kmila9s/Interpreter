@@ -317,7 +317,7 @@ public partial class Operator
         {
             if (lf.IsStub || rf.IsStub) return 0;
             string lb = StripLiteralQuotes(Text(l)), rb = StripLiteralQuotes(Text(r));
-            int width = Interpreter.Ir.Expressions.IrOps.ArithmeticWidth(Interpreter.Vhdl.Lowering.VhdlOperators.Of(op), leftVec ? Math.Max(1, lb.Length) : null, rightVec ? Math.Max(1, rb.Length) : null);
+            int width = VhdlOperatorRules.ArithmeticWidth(Interpreter.Vhdl.Lowering.VhdlOperators.Of(op), leftVec ? Math.Max(1, lb.Length) : null, rightVec ? Math.Max(1, rb.Length) : null);
             if (HasMeta(l, lf) || HasMeta(r, rf))
             {
                 if (!IsNumericStd(lf) && !IsNumericStd(rf))

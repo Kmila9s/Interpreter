@@ -90,7 +90,7 @@ internal static class ValueImage
     /// <summary>A natural (0 … int.MaxValue) from an integer or its text: a field width or a number of digits.</summary>
     public static bool TryNatural(object? value, out int n)
     {
-        bool ok = HdlLiteral.TryInteger(value, out long l) && l is >= 0 and <= int.MaxValue;
+        bool ok = Ir.IrCodec.TryInteger(value, out long l) && l is >= 0 and <= int.MaxValue;
         n = ok ? (int)l : 0;
         return ok;
     }

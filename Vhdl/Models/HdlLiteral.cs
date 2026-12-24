@@ -1,30 +1,11 @@
-using System.Globalization;
-using Interpreter.Engine.Models;
-
 namespace Interpreter.Vhdl.Models;
 
 /// <summary>
-/// Reads the literal shapes values take at run time: integers written in
-/// decimal, as a bit string or in hex. The single reader for index values and
-/// <c>case</c>/<c>with … select</c> choices.
+/// Reads the literal shapes VHDL values take: bit strings (<c>x"0F"</c>, <c>"0101"</c>, <c>'1'</c>) and their hex
+/// spelling. The integer an evaluated value holds is the IR's reader (<see cref="Ir.IrCodec.TryInteger"/>, v3.3.3 N4).
 /// </summary>
 public static class HdlLiteral
 {
-    /// <summary>
-    /// The integer an evaluated value holds: a boxed <c>int</c>/<c>long</c> or its text
-    /// (<see cref="Ir.IrCodec.TryParseInt"/>); false for anything else.
-    /// </summary>
-    public static bool TryInteger(object? value, out long n)
-    {
-        switch (value)
-        {
-            case int i: n = i; return true;
-            case long l: n = l; return true;
-            case string s: return Ir.IrCodec.TryParseInt(s.Trim(), out n);
-            default: n = 0; return false;
-        }
-    }
-
     /// <summary>
     /// Bits written by a literal: <c>x"0F"</c> → <c>00001111</c>, <c>o"7"</c> →
     /// <c>111</c>, <c>b"01"</c> / <c>"0101"</c> → the digits, <c>'1'</c> → <c>1</c>.
