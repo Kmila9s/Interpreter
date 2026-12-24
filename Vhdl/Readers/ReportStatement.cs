@@ -97,7 +97,7 @@ public sealed class ReportStatement : ISControl, ISimpleStatement
         if (_streamer.Current?.Value == ";") _streamer.MoveNext(); // consume ';'
 
         RawExpression = raw.ToString().TrimEnd();
-        _message = ReportMessage.Compile(_tokens, _variables);
+        _message = ReportMessage.Compile(_tokens, _variables, _line);
     }
 
     // The message, compiled once when the statement is read (v3.2.2).

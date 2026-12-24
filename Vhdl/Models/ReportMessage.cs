@@ -35,11 +35,11 @@ public sealed class ReportMessage
     /// <summary>What the message reads (objects and compiled expressions): part of a statement's read set (v3.2.5 D6).</summary>
     internal IEnumerable<object> ReadItems => _parts.SelectMany(p => p.Reads);
 
-    /// <summary>Compiles <paramref name="tokens"/> against <paramref name="scope"/>.</summary>
-    public static ReportMessage Compile(IReadOnlyList<string> tokens, AnalysisScope scope)
+    /// <summary>Compiles <paramref name="tokens"/> against <paramref name="scope"/>; <paramref name="line"/> is where they are written (what an error of a conversion in them names).</summary>
+    public static ReportMessage Compile(IReadOnlyList<string> tokens, AnalysisScope scope, int line)
     {
         scope.Parser.Profile.RecordCompile();
-        return new ReportMessage(Parts(tokens, 0, tokens.Count, scope));
+        return new ReportMessage(Parts(tokens, 0, tokens.Count, scope, line));
     }
 
     /// <summary>The message with the current values.</summary>
@@ -82,7 +82,7 @@ public sealed class ReportMessage
         needSpace = true;
     }
 
-    private static List<Part> Parts(IReadOnlyList<string> tokens, int from, int to, AnalysisScope scope)
+    private static List<Part> Parts(IReadOnlyList<string> tokens, int from, int to, AnalysisScope scope, int line)
     {
         var parts = new List<Part>();
         for (int i = from; i < to; i++)
@@ -92,14 +92,14 @@ public sealed class ReportMessage
 
             var lower = t.ToLowerInvariant();
             if ((lower == "to_string" || lower == "to_hstring" || lower == "to_bstring")
-                && TypedString.TryCompile(tokens, i, to, scope, lower) is { } typed)
+                && TypedString.TryCompile(tokens, i, to, scope, lower, line) is { } typed)
             {
                 parts.Add(typed);
                 i += typed.Consumed - 1;
                 continue;
             }
 
-            if (lower.EndsWith("'image", StringComparison.Ordinal) && Image.TryCompile(tokens, i, to, scope) is { } image)
+            if (lower.EndsWith("'image", StringComparison.Ordinal) && Image.TryCompile(tokens, i, to, scope, line) is { } image)
             {
                 parts.Add(image);
                 i += image.Consumed - 1;
@@ -199,6 +199,8 @@ public sealed class ReportMessage
         /// <summary><c>to_string(real, digits)</c>: the digits; <c>to_string(real, format)</c>: the format; <c>to_string(time, unit)</c>: the unit (H8).</summary>
         private IrExpr? _digits;
         private string? _format;
+        // The line the message is written at: what an error of to_string(real, format) names (also outside the executor).
+        private int _line;
         private (long Fs, string Name)? _unit;
 
         /// <summary>The tokens it spans.</summary>
@@ -221,7 +223,7 @@ public sealed class ReportMessage
             _time = expression is not null && caller == "to_string" && OverloadResolution.IsTime(expression);
         }
 
-        public static TypedString? TryCompile(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope, string caller)
+        public static TypedString? TryCompile(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope, string caller, int line)
         {
             // Minimum: `<caller>` `(` `<name>` `)` → 4 tokens.
             if (start + 3 >= to || tokens[start + 1] != "(") return null;
@@ -235,16 +237,16 @@ public sealed class ReportMessage
             {
                 bool downto = tokens[start + 5].Equals("downto", StringComparison.OrdinalIgnoreCase);
                 int high = downto ? hi : lo, low = downto ? lo : hi;
-                if (high >= low) return new TypedString(v, caller, (high, low), 9, FallbackParts(tokens, start, scope));
+                if (high >= low) return new TypedString(v, caller, (high, low), 9, FallbackParts(tokens, start, scope, line));
             }
-            return Expression(tokens, start, to, scope, caller);
+            return Expression(tokens, start, to, scope, caller, line);
         }
 
         /// <summary>
         /// <c>&lt;caller&gt;(expression)</c>: an element (<c>q(i)</c>), a slice with computed bounds or any other value,
         /// compiled once. A value that does not compile fails when the message is rendered, as <c>T'image</c> does.
         /// </summary>
-        private static TypedString? Expression(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope, string caller)
+        private static TypedString? Expression(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope, string caller, int line)
         {
             int close = Close(tokens, start + 1, to);
             if (close < 0) return null;
@@ -254,7 +256,7 @@ public sealed class ReportMessage
             Exception? error = null;
             try { expression = ExpressionCompiler.Compile(first, scope); }
             catch (Exception e) when (e is not SimulationRuntimeException) { error = e; }
-            var typed = new TypedString(expression, error, caller, close - start + 1, scope);
+            var typed = new TypedString(expression, error, caller, close - start + 1, scope) { _line = line };
             if (comma >= 0 && error is null) typed.ReadSecond(first, tokens, comma + 1, close, scope);
             return typed;
         }
@@ -289,10 +291,10 @@ public sealed class ReportMessage
 
 
         // The tokens of a to_string call rendered one by one (no to_string match at the start).
-        private static List<Part> FallbackParts(IReadOnlyList<string> tokens, int start, AnalysisScope scope)
+        private static List<Part> FallbackParts(IReadOnlyList<string> tokens, int start, AnalysisScope scope, int line)
         {
             var parts = new List<Part> { ObjectOrText(tokens[start], scope) };
-            parts.AddRange(Parts(tokens, start + 1, start + 9, scope));
+            parts.AddRange(Parts(tokens, start + 1, start + 9, scope, line));
             return parts;
         }
 
@@ -307,7 +309,7 @@ public sealed class ReportMessage
             if (_time && PhysicalTime.TryFs(value, out long fs))
                 return _unit is { } unit ? ValueImage.Time(fs, unit.Fs, unit.Name) : PhysicalTime.Image(fs);
             if (_real && (_format is not null || _digits is not null) && ValueImage.TryDouble(value, out double real))
-                return _format is not null ? ValueImage.RealFormat(real, _format, 0) : ValueImage.RealDigits(real, Digits(ctx));
+                return _format is not null ? ValueImage.RealFormat(real, _format, _line) : ValueImage.RealDigits(real, Digits(ctx));
             if (_expression is not null || _slice is not var (high, low)) return ParseTrace.FormatValue(value, null, _caller, _real);
             var raw = value?.ToString() ?? string.Empty;
             var (startChar, length) = ctx.ShapeOf(_object!).SliceToSpan(high, low, raw.Length);
@@ -353,7 +355,7 @@ public sealed class ReportMessage
 
         public override IEnumerable<object> Reads => _value is { } value ? [value] : [];
 
-        public static Image? TryCompile(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope)
+        public static Image? TryCompile(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope, int line)
         {
             if (start + 1 >= to || tokens[start + 1] != "(") return null;
             int close = Close(tokens, start + 1, to);
@@ -367,7 +369,7 @@ public sealed class ReportMessage
             int consumed = close - start + 1;
             bool real = OverloadResolution.IsRealMark(scope, type);
             if (close + 3 < to && tokens[close + 1] == "(" && tokens[close + 3] == ")" && int.TryParse(tokens[close + 2], out int n))
-                return new Image(type, real, value, error, n, consumed + 3, Parts(tokens, close + 1, close + 4, scope));
+                return new Image(type, real, value, error, n, consumed + 3, Parts(tokens, close + 1, close + 4, scope, line));
             return new Image(type, real, value, error, null, consumed, []);
         }
 

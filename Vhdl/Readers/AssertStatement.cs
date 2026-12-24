@@ -122,7 +122,7 @@ public sealed class AssertStatement : ISControl, ISimpleStatement
         }
 
         if (_streamer.Current?.Value == ";") _streamer.MoveNext();
-        if (_reportTokens.Count > 0) _message = ReportMessage.Compile(_reportTokens, _variables);
+        if (_reportTokens.Count > 0) _message = ReportMessage.Compile(_reportTokens, _variables, _line);
     }
 
     /// <summary>Evaluates the condition and emits an assertion violation report when it does not hold.</summary>
