@@ -31,6 +31,24 @@ public static class PhysicalTime
     /// <summary>True for the type mark of <c>time</c>.</summary>
     public static bool IsTimeMark(string? typeMark) => string.Equals(typeMark, TypeMark, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>What a binary operator over times gives (<see cref="ResultOf"/>).</summary>
+    public enum OperatorResult { NotTime, Time, Integer }
+
+    /// <summary>
+    /// The one table of operators over times (LRM 9.2, v3.3.3 N6): <c>t ± t</c>, <c>t × n</c>, <c>n × t</c>, <c>t / n</c>,
+    /// <c>t mod t</c> and <c>t rem t</c> are times and <c>t / t</c> a universal integer. A sign (<c>-t</c>, compiled
+    /// <c>0 - t</c>) is a time too, which is why <c>±</c> asks for either operand. <paramref name="left"/> and
+    /// <paramref name="right"/> say which operands are times.
+    /// </summary>
+    public static OperatorResult ResultOf(string op, bool left, bool right) => op switch
+    {
+        "+" or "-" or "*" when left || right => OperatorResult.Time,
+        "/" when left && right => OperatorResult.Integer,
+        "/" when left => OperatorResult.Time,
+        "mod" or "rem" when left => OperatorResult.Time,
+        _ => OperatorResult.NotTime,
+    };
+
     /// <summary>A time value of <paramref name="fs"/> femtoseconds.</summary>
     public static Variable Value(long fs, string name = "Time") =>
         new(name, fs, Constants.DATATYPES.INTEGER) { TypeMark = TypeMark, IsConstant = true };

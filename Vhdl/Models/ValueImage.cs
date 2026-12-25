@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Text;
 using Interpreter.Engine.Models;
+using Interpreter.Vhdl.Analysis;
 
 namespace Interpreter.Vhdl.Models;
 
@@ -64,6 +65,20 @@ internal static class ValueImage
         if (!converted)
             throw new SimulationRuntimeException($"to_string(real, \"{format}\"): the format has no conversion of the real (%f, %e or %g)", line);
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// The one rendering of a value by its static type for <c>to_string</c> and textio <c>write</c> (v3.3.3 N6): a time with its
+    /// <paramref name="unit"/> (fs when none), a real with its <paramref name="format"/> or <paramref name="digits"/> (asked
+    /// for only then). Null when neither applies: the caller writes the value as any other.
+    /// </summary>
+    public static string? Typed(object? value, OverloadResolution.ImageKind kind, (long Fs, string Name)? unit, string? format, Func<int>? digits, int line)
+    {
+        if (kind == OverloadResolution.ImageKind.Time && PhysicalTime.TryFs(value, out long fs))
+            return unit is { } u ? Time(fs, u.Fs, u.Name) : PhysicalTime.Image(fs);
+        if (kind == OverloadResolution.ImageKind.Real && (format is not null || digits is not null) && TryDouble(value, out double real))
+            return format is not null ? RealFormat(real, format, line) : RealDigits(real, digits!());
+        return null;
     }
 
     /// <summary><c>to_string(value, unit)</c> and <c>write(…, unit)</c> of a time: its exact value in <paramref name="unit"/>, without trailing zeros (<c>0.0015 us</c>).</summary>

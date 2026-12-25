@@ -192,10 +192,11 @@ public sealed class ReportMessage
         private readonly (int High, int Low)? _slice;
         private readonly IrExpr? _expression;
         private Exception? _error;
-        /// <summary>The value is a real by its static type: written as GHDL writes a real (H7).</summary>
-        private readonly bool _real;
-        /// <summary>The value is a time by its static type: written with its unit, fs unless <see cref="_unit"/> says (H8).</summary>
-        private readonly bool _time;
+        /// <summary>
+        /// The value's static type as it is rendered (H7/H8): a real as GHDL writes a real, a time (to_string only) with its unit,
+        /// fs unless <see cref="_unit"/> says.
+        /// </summary>
+        private readonly OverloadResolution.ImageKind _kind;
         /// <summary><c>to_string(real, digits)</c>: the digits; <c>to_string(real, format)</c>: the format; <c>to_string(time, unit)</c>: the unit (H8).</summary>
         private IrExpr? _digits;
         private string? _format;
@@ -212,15 +213,20 @@ public sealed class ReportMessage
         private TypedString(Variable obj, string caller, (int, int)? slice, int consumed, IReadOnlyList<Part> fallback)
         {
             _object = obj; _caller = caller; _slice = slice; Consumed = consumed; Fallback = fallback;
-            _real = slice is null && VhdlTypes.KindOf(obj) == IrTypeKind.Real;
-            _time = slice is null && caller == "to_string" && PhysicalTime.IsTime(obj);
+            _kind = slice is not null ? OverloadResolution.ImageKind.Other
+                : VhdlTypes.KindOf(obj) == IrTypeKind.Real ? OverloadResolution.ImageKind.Real
+                : caller == "to_string" && PhysicalTime.IsTime(obj) ? OverloadResolution.ImageKind.Time
+                : OverloadResolution.ImageKind.Other;
         }
 
         private TypedString(IrExpr? expression, Exception? error, string caller, int consumed, AnalysisScope scope)
         {
             _expression = expression; _error = error; _caller = caller; Consumed = consumed; Fallback = [];
-            _real = expression is not null && OverloadResolution.IsReal(scope, expression);
-            _time = expression is not null && caller == "to_string" && OverloadResolution.IsTime(expression);
+            _kind = expression is null ? OverloadResolution.ImageKind.Other : OverloadResolution.ImageKindOf(scope, expression) switch
+            {
+                OverloadResolution.ImageKind.Time when caller != "to_string" => OverloadResolution.ImageKind.Other,
+                var kind => kind,
+            };
         }
 
         public static TypedString? TryCompile(IReadOnlyList<string> tokens, int start, int to, AnalysisScope scope, string caller, int line)
@@ -268,13 +274,13 @@ public sealed class ReportMessage
             string second = Text(tokens, from, close);
             try
             {
-                if (_caller == "to_string" && _time)
+                if (_caller == "to_string" && _kind == OverloadResolution.ImageKind.Time)
                 {
                     if (close - from != 1 || !PhysicalTime.UnitFs.TryGetValue(tokens[from], out long fs))
                         throw new ParserException($"to_string({first}, {second}): the unit of a time is one of {string.Join(", ", PhysicalTime.UnitFs.Keys)}; '{second}' is not");
                     _unit = (fs, tokens[from]);
                 }
-                else if (_caller == "to_string" && _real)
+                else if (_caller == "to_string" && _kind == OverloadResolution.ImageKind.Real)
                 {
                     if (close - from == 1 && tokens[from] is { Length: >= 2 } s && s[0] == '"' && s[^1] == '"') _format = s[1..^1].Replace("\"\"", "\"");
                     else _digits = ExpressionCompiler.Compile(second, scope);
@@ -306,11 +312,8 @@ public sealed class ReportMessage
         {
             if (_error is not null) throw _error;
             var value = _expression is not null ? _expression.Evaluate(ctx) : ctx.Read(_object!);
-            if (_time && PhysicalTime.TryFs(value, out long fs))
-                return _unit is { } unit ? ValueImage.Time(fs, unit.Fs, unit.Name) : PhysicalTime.Image(fs);
-            if (_real && (_format is not null || _digits is not null) && ValueImage.TryDouble(value, out double real))
-                return _format is not null ? ValueImage.RealFormat(real, _format, _line) : ValueImage.RealDigits(real, Digits(ctx));
-            if (_expression is not null || _slice is not var (high, low)) return ParseTrace.FormatValue(value, null, _caller, _real);
+            if (ValueImage.Typed(value, _kind, _unit, _format, _digits is null ? null : () => Digits(ctx), _line) is { } typed) return typed;
+            if (_expression is not null || _slice is not var (high, low)) return ParseTrace.FormatValue(value, null, _caller, _kind == OverloadResolution.ImageKind.Real);
             var raw = value?.ToString() ?? string.Empty;
             var (startChar, length) = ctx.ShapeOf(_object!).SliceToSpan(high, low, raw.Length);
             if (startChar < 0 || length <= 0 || startChar + length > raw.Length) return null;

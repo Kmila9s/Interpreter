@@ -97,6 +97,13 @@ internal static class OverloadResolution
     /// </summary>
     public static bool IsReal(AnalysisScope scope, Ir.IrExpr expr) => KindOf(scope.Design.Packages, expr).Kind == Kind.Real;
 
+    /// <summary>How <c>to_string</c> and textio <c>write</c> render a value by its static type (<see cref="ValueImage.Typed"/>).</summary>
+    public enum ImageKind { Other, Real, Time }
+
+    /// <summary>The one decision of <see cref="ImageKind"/> for an expression (v3.3.3 N6): a time first, then a real.</summary>
+    public static ImageKind ImageKindOf(AnalysisScope scope, Ir.IrExpr expr) =>
+        IsTime(expr) ? ImageKind.Time : IsReal(scope, expr) ? ImageKind.Real : ImageKind.Other;
+
     /// <summary>
     /// True when <paramref name="expr"/> is a time by its static type (v3.3.2 D, H8): <c>to_string</c> and textio <c>write</c>
     /// write it with its unit (a time is kept as an integer of fs). Its operands' types through its operators: a time plus,
@@ -112,13 +119,7 @@ internal static class OverloadResolution
                 if (op.IsUnary) { if (stack.Count == 0) return false; continue; }   // abs t: a time still
                 if (stack.Count < 2) return false;
                 bool right = stack.Pop(), left = stack.Pop();
-                stack.Push(op.OperatorName switch
-                {
-                    "+" or "-" or "*" => left || right,
-                    "/" => left && !right,
-                    "mod" or "rem" => left,
-                    _ => false,
-                });
+                stack.Push(PhysicalTime.ResultOf(op.OperatorName, left, right) == PhysicalTime.OperatorResult.Time);
                 continue;
             }
             stack.Push(item switch

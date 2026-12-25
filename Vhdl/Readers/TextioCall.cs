@@ -40,15 +40,13 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     private readonly string? _literal;
     /// <summary>The value expression (built once at analysis); null for a literal or <c>writeline</c>.</summary>
     private readonly Ir.IrExpr? _value;
-    /// <summary>The value is a real by its static type: written as GHDL writes a real (v3.3.2 D, H7).</summary>
-    private readonly bool _real;
+    /// <summary>The value's static type as written (v3.3.2 D, H7/H8): a real as GHDL writes a real, a time in its unit.</summary>
+    private readonly OverloadResolution.ImageKind _kind;
     /// <summary>
     /// <c>write</c>'s optional arguments (LRM 16.4, v3.3.2 D, H8): <c>justified</c> (right unless <c>left</c>), <c>field</c>
-    /// (null: 0), and a real's <c>digits</c> or a time's <c>unit</c> (ns when left out; <see cref="_time"/>).
+    /// (null: 0), and a real's <c>digits</c> or a time's <c>unit</c> (ns when left out; <see cref="_kind"/>).
     /// </summary>
     private readonly WriteFormat? _format;
-    /// <summary>The value is a time by its static type: written in its unit (H8).</summary>
-    private readonly bool _time;
 
     /// <summary><c>write</c>'s <c>justified</c>, <c>field</c> and <c>digits</c>/<c>unit</c>, compiled once.</summary>
     private sealed record WriteFormat(bool Right, Ir.IrExpr? Field, Ir.IrExpr? Digits, (long Fs, string Name) Unit);
@@ -73,11 +71,10 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     private TextioCall(string procedure, Variable line, string? literal, Ir.IrExpr? value,
         Variable? file = null, AssignmentTarget? target = null, int sourceLine = 0,
         string? fileName = null, Variable? fileNameObject = null, TextioFiles.Mode mode = TextioFiles.Mode.Read, AssignmentTarget? status = null,
-        bool real = false, bool time = false, WriteFormat? format = null)
+        OverloadResolution.ImageKind kind = OverloadResolution.ImageKind.Other, WriteFormat? format = null)
     {
         _procedure = procedure;
-        _real = real;
-        _time = time;
+        _kind = kind;
         _format = format;
         _fileName = fileName;
         _fileNameObject = fileNameObject;
@@ -137,9 +134,9 @@ public sealed class TextioCall : ISControl, ISimpleStatement
         if (value.Count == 1 && value[0].Value is { Length: 3 } c && c[0] == '\'' && c[2] == '\'')
             return new TextioCall(name, LineVariable(args[0][0], scope), c[1].ToString(), null, sourceLine: line, format: Format(name, args, scope, line, time: false));
         var compiled = ExpressionCompiler.Compile(string.Join(' ', value.Select(t => t.Value)), scope, line);
-        bool isTime = OverloadResolution.IsTime(compiled);
-        return new TextioCall(name, LineVariable(args[0][0], scope), null, compiled, sourceLine: line, real: OverloadResolution.IsReal(scope, compiled),
-            time: isTime, format: Format(name, args, scope, line, isTime));
+        var kind = OverloadResolution.ImageKindOf(scope, compiled);
+        return new TextioCall(name, LineVariable(args[0][0], scope), null, compiled, sourceLine: line, kind: kind,
+            format: Format(name, args, scope, line, kind == OverloadResolution.ImageKind.Time));
     }
 
     /// <summary>
@@ -172,15 +169,14 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     private string Render(Ir.Values.EvalContext ctx)
     {
         var value = _value!.Evaluate(ctx);
-        if (_time && _format is { } f && PhysicalTime.TryFs(value, out long fs)) return ValueImage.Time(fs, f.Unit.Fs, f.Unit.Name);
-        if (_real && _format?.Digits is { } digits && ValueImage.TryDouble(value, out double real))
-            return ValueImage.RealDigits(real, Natural(ctx, digits, "digits"));
+        if (_format is { } f && ValueImage.Typed(value, _kind, f.Unit, null, f.Digits is { } digits ? () => Natural(ctx, digits, "digits") : null, _sourceLine) is { } typed)
+            return typed;
         return ParseTrace.FormatValue(value, null, _procedure switch
         {
             "hwrite" => "to_hstring",
             "owrite" => "to_ostring",
             _ => "to_string",
-        }, _real);
+        }, _kind == OverloadResolution.ImageKind.Real);
     }
 
     // A natural argument of write (field, digits), evaluated now.
