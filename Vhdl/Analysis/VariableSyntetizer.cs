@@ -472,7 +472,7 @@ public class VariableSyntetizer : ISControl
                 // (it may call a function whose locals do the same: math_real, fixed_pkg; C24b).
                 callInitial = CallInitialOf(_streamer.Position, _currentShape);
                 value = callInitial is not null ? new object()
-                    : subtype.TypeName == PhysicalTime.TypeMark ? ParseTimeInitializer() : ParseInitializationValue();
+                    : PhysicalTime.IsTimeMark(BaseTypeMark(subtype)) ? ParseTimeInitializer() : ParseInitializationValue();   // a time or a subtype of it (N6)
 
                 _currentShape = prevShape;
             }
@@ -1106,7 +1106,7 @@ public class VariableSyntetizer : ISControl
             Constants.DATATYPES.BOOLEAN => false,
             Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL =>
                 // Each branch boxed with its own type: a real a double, an integer (and time) a long, as it always was.
-                subtype.TypeName == PhysicalTime.TypeMark ? long.MinValue          // time'left
+                PhysicalTime.IsTimeMark(BaseTypeMark(subtype)) ? subtype.ScalarRange?.Low ?? long.MinValue   // time'left, or its subtype's
                 : BaseTypeMark(subtype) == "real" ? (object)(subtype.RealLeft ?? -double.MaxValue)
                 : (long)(int)(subtype.ScalarLeft ?? int.MinValue),
             Constants.DATATYPES.STRING => new string('\0', subtype.Width),
@@ -1333,7 +1333,8 @@ public class VariableSyntetizer : ISControl
         string name = Variable.CanonicalMark(_streamer.Current?.Value ?? string.Empty);
         var type = Variable.GetDatatype(name);
         TypeDefinition? custom = type != Constants.DATATYPES.UNKNOWN ? null
-            : _typeRegistry?.Get(name) ?? ParsedTypes.Get(name) ?? VisiblePackageType(name, _streamer.Current);
+            : _typeRegistry?.Get(name) ?? ParsedTypes.Get(name) ?? VisiblePackageType(name, _streamer.Current)
+              ?? (name == "delay_length" ? TypeDefinition.DelayLength : null);   // std.standard's (v3.3.3 N6)
         return (type, name, custom);
     }
 
@@ -1447,6 +1448,15 @@ public class VariableSyntetizer : ISControl
                 realRange = bounds is var (l, r) ? (Math.Min(l, r), Math.Max(l, r)) : null;
             }
         }
+        // A time with a range constraint (`time range 0 ns to 10 ns`, v3.3.3 N6): its bounds are times (in fs), not integers.
+        else if (PhysicalTime.IsTimeMark(dataTypeStr))
+        {
+            if (_streamer.Current?.Value.Equals("range", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                _streamer.MoveNext(); // range
+                scalarRange = ReadTimeRange("the range of a time");
+            }
+        }
         // Handle integer/natural/positive with optional range constraint
         else if (dataType == Constants.DATATYPES.INTEGER || dataType == Constants.DATATYPES.NATURAL ||
                  dataTypeStr == "positive")
@@ -1527,7 +1537,13 @@ public class VariableSyntetizer : ISControl
                     realLeft = customTypeDef.RealLeft;
                     realRange = customTypeDef.RealRange;
                 }
-                if (dataType is Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL
+                // A subtype of time: a time (no width), with its range in fs (v3.3.3 N6).
+                if (customTypeDef.IsTimeSubtype)
+                {
+                    VectorSize = 0;
+                    scalarRange = customTypeDef.TimeRange;
+                }
+                else if (dataType is Constants.DATATYPES.INTEGER or Constants.DATATYPES.NATURAL
                     && !customTypeDef.BaseTypeName.Equals("real", StringComparison.OrdinalIgnoreCase))
                 {
                     scalarLeft = customTypeDef.IsDownto ? customTypeDef.SubtypeRange.High : customTypeDef.SubtypeRange.Low;
@@ -2117,6 +2133,35 @@ public class VariableSyntetizer : ISControl
     /// notice that says which bound and why, when one is not known when the design is read: its objects then start at
     /// <c>real'left</c> (v3.3.2 D, H6).
     /// </summary>
+    /// <summary>
+    /// A subtype of <c>time</c> (<c>subtype short is time range 0 ns to 10 ns</c>, or of <c>delay_length</c>): a time with its
+    /// range (v3.3.3 N6; before, the subtype was dropped and its objects read as opaque 32-bit vectors). Null for another base.
+    /// </summary>
+    private TypeDefinition? TimeSubtype(string subtypeName)
+    {
+        var mark = PeekTypeMark();
+        if (!PhysicalTime.IsTimeMark(mark.Name) && mark.Custom is not { IsTimeSubtype: true }) return null;
+        var subtype = ParseSubtypeIndication(mark);
+        return new TypeDefinition
+        {
+            Name = subtypeName, Kind = TypeKind.Subtype, BaseType = Constants.DATATYPES.INTEGER, BaseTypeName = PhysicalTime.TypeMark,
+            TimeRange = subtype.ScalarRange,
+        };
+    }
+
+    /// <summary>The bounds of <c>time range L to|downto R</c> in fs, lowest first; null when they are not known now.</summary>
+    private (long Low, long High)? ReadTimeRange(string what)
+    {
+        var left = ExpressionUpTo(["to", "downto"], any: true);
+        if (_streamer.Current?.Value is not { } dir || !(dir.Equals("to", StringComparison.OrdinalIgnoreCase) || dir.Equals("downto", StringComparison.OrdinalIgnoreCase)))
+            return null;
+        _streamer.MoveNext(); // to|downto
+        var right = ExpressionUpTo([":=", ";", ")", "units"], any: true);
+        if (left is null || right is null) return null;
+        return Ir.IrCodec.TryInteger(BoundValue(left.Value, what), out long l) && Ir.IrCodec.TryInteger(BoundValue(right.Value, what), out long r)
+            ? (Math.Min(l, r), Math.Max(l, r)) : null;
+    }
+
     private (double Left, double Right)? ReadRealRange(string what)
     {
         var left = ExpressionUpTo(["to", "downto"], any: true);
@@ -2284,8 +2329,8 @@ public class VariableSyntetizer : ISControl
         string subtypeName = _streamer.Current?.Value ?? string.Empty;
         _streamer.MoveNext(); // the name
         if (_streamer.Current?.Value.Equals("is", StringComparison.OrdinalIgnoreCase) == true) _streamer.MoveNext();
-        var named = ArraySubtype(subtypeName) ?? EnumSubtype(subtypeName, declLine) ?? RealSubtype(subtypeName) ?? IntegerSubtype(subtypeName)
-                    ?? TryVectorSubtype(subtypeName);
+        var named = ArraySubtype(subtypeName) ?? EnumSubtype(subtypeName, declLine) ?? TimeSubtype(subtypeName) ?? RealSubtype(subtypeName)
+                    ?? IntegerSubtype(subtypeName) ?? TryVectorSubtype(subtypeName);
         while (_streamer.Current != null && _streamer.Current.Value != ";")
         {
             ParseTrace.Step(ref _iter, _streamer, _currentCt);

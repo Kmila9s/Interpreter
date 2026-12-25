@@ -141,6 +141,22 @@ public class TypeDefinition
     public (int Low, int High)? EnumRange { get; set; }
 
     /// <summary>
+    /// The range of a subtype of <c>time</c> in femtoseconds, lowest first (<c>delay_length</c>: 0 to <c>time'high</c>;
+    /// <c>subtype short is time range 0 ns to 10 ns</c>; v3.3.3 N6): its objects are times, checked against it.
+    /// </summary>
+    public (long Low, long High)? TimeRange { get; init; }
+
+    /// <summary>True for a subtype of <c>time</c> (<see cref="TimeRange"/>).</summary>
+    public bool IsTimeSubtype => Kind == TypeKind.Subtype && BaseTypeName.Equals(PhysicalTime.TypeMark, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary><c>std.standard.delay_length</c>, the predefined subtype of <c>time</c> that takes no negative delay.</summary>
+    public static TypeDefinition DelayLength { get; } = new()
+    {
+        Name = "delay_length", Kind = TypeKind.Subtype, BaseType = Parser.Models.Constants.DATATYPES.INTEGER,
+        BaseTypeName = PhysicalTime.TypeMark, TimeRange = (0, long.MaxValue),
+    };
+
+    /// <summary>
     /// Gets the total size in bits for this type.
     /// </summary>
     public int TotalSize

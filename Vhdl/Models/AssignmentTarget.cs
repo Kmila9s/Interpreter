@@ -204,7 +204,9 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
             _ => null,
         };
         if (position is not long n || (n >= range.Low && n <= range.High)) return null;
-        string Image(long p) => literals is not null && p >= 0 && p < literals.Count ? literals[(int)p] : p.ToString(invariant);
+        // A time with its unit, as GHDL's time'image writes one (fs).
+        string unit = PhysicalTime.IsTime(shape) ? " fs" : "";
+        string Image(long p) => literals is not null && p >= 0 && p < literals.Count ? literals[(int)p] : p.ToString(invariant) + unit;
         return new BoundFailure($"{Image(range.Low)} to {Image(range.High)}", Image(n));
     }
 
