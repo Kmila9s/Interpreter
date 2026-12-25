@@ -65,23 +65,16 @@ public partial class Operator
     }
 
     /// <summary>
-    /// The mark of a physical result (LRM 9.2.7, v3.2.5 E): <c>time × n</c>, <c>n × time</c>, <c>time / n</c>
-    /// and <c>time ± time</c> are times; <c>time / time</c> is a universal integer; null when no
-    /// operand is a time or the result is a vector (the other rules apply).
+    /// The mark of a physical result by the one table (<see cref="PhysicalTime.ResultOf"/>): a time, a universal integer
+    /// (<c>time / time</c>), or null when it is not a time (the other rules apply).
     /// </summary>
-    private string? TimeResultMark(string? left, string? right)
-    {
-        bool l = PhysicalTime.IsTimeMark(left), r = PhysicalTime.IsTimeMark(right);
-        if (!l && !r) return null;
-        return OperatorName switch
+    private string? TimeResultMark(string? left, string? right) =>
+        PhysicalTime.ResultOf(OperatorName, PhysicalTime.IsTimeMark(left), PhysicalTime.IsTimeMark(right)) switch
         {
-            "*" => PhysicalTime.TypeMark,
-            "/" when l && r => "integer",
-            "/" when l => PhysicalTime.TypeMark,
-            "+" or "-" when l && r => PhysicalTime.TypeMark,
+            PhysicalTime.OperatorResult.Time => PhysicalTime.TypeMark,
+            PhysicalTime.OperatorResult.Integer => "integer",
             _ => null,
         };
-    }
 
     /// <summary>The unary operator (<c>not</c>, <c>abs</c>, <c>??</c>, reductions) on <paramref name="v"/>, and the form of the result.</summary>
     public IrValue Apply(Ir.Values.EvalContext ctx, IrValue v, OperandForm vf, out OperandForm form)
@@ -336,7 +329,7 @@ public partial class Operator
         {
             double real = IntegerArithmetic.ApplyReal(OperatorName, Double(l), Double(r));
             // time × real, real × time, time / real (G131): a time, rounded to the femtosecond as GHDL does.
-            bool timeResult = OperatorName == "*" && time || OperatorName == "/" && PhysicalTime.IsTimeMark(lf.TypeMark);
+            bool timeResult = OperatorName is "*" or "/" && PhysicalTime.ResultOf(OperatorName, PhysicalTime.IsTimeMark(lf.TypeMark), PhysicalTime.IsTimeMark(rf.TypeMark)) == PhysicalTime.OperatorResult.Time;
             return timeResult ? (object)(long)Math.Round(real, MidpointRounding.AwayFromZero) : real;
         }
         TryInteger(l, out var x);

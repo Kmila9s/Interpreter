@@ -131,6 +131,31 @@ public class TypeDefinition
     /// </summary>
     public double? RealLeft { get; init; }
 
+    /// <summary>The range of a floating subtype or type, lowest bound first (v3.3.3 N6: enforced on assignment); null without one.</summary>
+    public (double Low, double High)? RealRange { get; init; }
+
+    /// <summary>
+    /// The positions an enumeration subtype takes (<c>subtype rgb is color range r to b</c>: 0 to 2), lowest first (v3.3.3 N6);
+    /// null for the whole type.
+    /// </summary>
+    public (int Low, int High)? EnumRange { get; set; }
+
+    /// <summary>
+    /// The range of a subtype of <c>time</c> in femtoseconds, lowest first (<c>delay_length</c>: 0 to <c>time'high</c>;
+    /// <c>subtype short is time range 0 ns to 10 ns</c>; v3.3.3 N6): its objects are times, checked against it.
+    /// </summary>
+    public (long Low, long High)? TimeRange { get; init; }
+
+    /// <summary>True for a subtype of <c>time</c> (<see cref="TimeRange"/>).</summary>
+    public bool IsTimeSubtype => Kind == TypeKind.Subtype && PhysicalTime.IsTimeMark(BaseTypeName);
+
+    /// <summary><c>std.standard.delay_length</c>, the predefined subtype of <c>time</c> that takes no negative delay.</summary>
+    public static TypeDefinition DelayLength { get; } = new()
+    {
+        Name = "delay_length", Kind = TypeKind.Subtype, BaseType = Parser.Models.Constants.DATATYPES.INTEGER,
+        BaseTypeName = PhysicalTime.TypeMark, TimeRange = (0, long.MaxValue),
+    };
+
     /// <summary>
     /// Gets the total size in bits for this type.
     /// </summary>
