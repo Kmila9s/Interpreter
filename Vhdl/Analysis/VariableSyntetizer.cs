@@ -2581,6 +2581,15 @@ public class VariableSyntetizer : ISControl
                 returnTypeSize = named.TotalSize;
                 returnTypeMark = named.BaseTypeName.ToLowerInvariant();
             }
+            // A subtype of time (delay_length, a user's `time range …`): the function returns a time (v3.3.3 N6).
+            else if (customReturnTypeName is not null
+                     && ((_typeRegistry?.Get(customReturnTypeName) ?? ParsedTypes.Get(customReturnTypeName) ?? VisiblePackageType(customReturnTypeName, null))
+                         ?? (customReturnTypeName.Equals("delay_length", StringComparison.OrdinalIgnoreCase) ? TypeDefinition.DelayLength : null))
+                        is { IsTimeSubtype: true })
+            {
+                returnType = Constants.DATATYPES.INTEGER;
+                returnTypeMark = PhysicalTime.TypeMark;
+            }
         }
 
         // A declaration ahead of its body (`function f(...) return t;`, for mutual recursion): no
