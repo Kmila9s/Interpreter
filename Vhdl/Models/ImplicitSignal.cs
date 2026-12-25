@@ -31,7 +31,6 @@ public sealed class ImplicitSignal : Variable
         Line = line;
         Size = source.Size;
         ScalarRange = source.ScalarRange;
-        RealRange = source.RealRange;
         HasInitializer = source.HasInitializer; // its initial value is S's, under either policy
         CopyShapeFrom(source);
     }

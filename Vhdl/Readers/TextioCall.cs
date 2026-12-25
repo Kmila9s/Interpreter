@@ -41,7 +41,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     /// <summary>The value expression (built once at analysis); null for a literal or <c>writeline</c>.</summary>
     private readonly Ir.IrExpr? _value;
     /// <summary>The value's static type as written (v3.3.2 D, H7/H8): a real as GHDL writes a real, a time in its unit.</summary>
-    private readonly OverloadResolution.ImageKind _kind;
+    private readonly ImageKind _kind;
     /// <summary>
     /// <c>write</c>'s optional arguments (LRM 16.4, v3.3.2 D, H8): <c>justified</c> (right unless <c>left</c>), <c>field</c>
     /// (null: 0), and a real's <c>digits</c> or a time's <c>unit</c> (ns when left out; <see cref="_kind"/>).
@@ -71,7 +71,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     private TextioCall(string procedure, Variable line, string? literal, Ir.IrExpr? value,
         Variable? file = null, AssignmentTarget? target = null, int sourceLine = 0,
         string? fileName = null, Variable? fileNameObject = null, TextioFiles.Mode mode = TextioFiles.Mode.Read, AssignmentTarget? status = null,
-        OverloadResolution.ImageKind kind = OverloadResolution.ImageKind.Other, WriteFormat? format = null)
+        ImageKind kind = ImageKind.Other, WriteFormat? format = null)
     {
         _procedure = procedure;
         _kind = kind;
@@ -136,7 +136,7 @@ public sealed class TextioCall : ISControl, ISimpleStatement
         var compiled = ExpressionCompiler.Compile(string.Join(' ', value.Select(t => t.Value)), scope, line);
         var kind = OverloadResolution.ImageKindOf(scope, compiled);
         return new TextioCall(name, LineVariable(args[0][0], scope), null, compiled, sourceLine: line, kind: kind,
-            format: Format(name, args, scope, line, kind == OverloadResolution.ImageKind.Time));
+            format: Format(name, args, scope, line, kind == ImageKind.Time));
     }
 
     /// <summary>
@@ -169,15 +169,18 @@ public sealed class TextioCall : ISControl, ISimpleStatement
     private string Render(Ir.Values.EvalContext ctx)
     {
         var value = _value!.Evaluate(ctx);
-        if (_format is { } f && ValueImage.Typed(value, _kind, f.Unit, null, f.Digits is { } digits ? () => Natural(ctx, digits, "digits") : null, _sourceLine) is { } typed)
-            return typed;
+        if (_kind != ImageKind.Other && _format is { } f && TypedText(value, f, ctx) is { } typed) return typed;
         return ParseTrace.FormatValue(value, null, _procedure switch
         {
             "hwrite" => "to_hstring",
             "owrite" => "to_ostring",
             _ => "to_string",
-        }, _kind == OverloadResolution.ImageKind.Real);
+        }, _kind == ImageKind.Real);
     }
+
+    // A real or a time as its static type writes it (its own method: the digits' closure is made only for one).
+    private string? TypedText(object? value, WriteFormat f, Ir.Values.EvalContext ctx) =>
+        ValueImage.Typed(value, _kind, f.Unit, null, f.Digits is { } digits ? () => Natural(ctx, digits, "digits") : null, _sourceLine);
 
     // A natural argument of write (field, digits), evaluated now.
     private int Natural(Ir.Values.EvalContext ctx, Ir.IrExpr argument, string what)

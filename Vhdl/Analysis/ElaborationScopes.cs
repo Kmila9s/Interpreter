@@ -20,7 +20,7 @@ public sealed class ElaborationScopes
     /// </summary>
     public sealed record InoutFormal(string Formal, string Actual, IrRange? Range);
 
-    internal const string Separator = "__";
+    private const string Separator = "__";
     private readonly Dictionary<string, Entry> _byPrefix = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _order = [];
     private readonly Dictionary<string, (bool Block, IReadOnlyList<string> Names)> _copies = new(StringComparer.OrdinalIgnoreCase);

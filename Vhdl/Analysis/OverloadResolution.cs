@@ -97,8 +97,9 @@ internal static class OverloadResolution
     /// </summary>
     public static bool IsReal(AnalysisScope scope, Ir.IrExpr expr) => KindOf(scope.Design.Packages, expr).Kind == Kind.Real;
 
-    /// <summary>How <c>to_string</c> and textio <c>write</c> render a value by its static type (<see cref="ValueImage.Typed"/>).</summary>
-    public enum ImageKind { Other, Real, Time }
+    /// <summary>The one decision of <see cref="ImageKind"/> for an object, by its declared type: a time first, then a real.</summary>
+    public static ImageKind ImageKindOf(Variable obj) =>
+        PhysicalTime.IsTime(obj) ? ImageKind.Time : VhdlTypes.KindOf(obj) == Ir.IrTypeKind.Real ? ImageKind.Real : ImageKind.Other;
 
     /// <summary>The one decision of <see cref="ImageKind"/> for an expression (v3.3.3 N6): a time first, then a real.</summary>
     public static ImageKind ImageKindOf(AnalysisScope scope, Ir.IrExpr expr) =>

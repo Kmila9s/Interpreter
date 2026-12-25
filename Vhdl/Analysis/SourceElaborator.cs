@@ -207,7 +207,7 @@ public sealed partial class SourceElaborator
         bool cycle = path.Contains(key);
         if (cycle || path.Count > MaxElaborationDepth)
         {
-            string instance = pathPrefix.TrimEnd('_').Replace(ElaborationScopes.Separator, ".", StringComparison.Ordinal);
+            string instance = design.Scopes.Place(pathPrefix + "x", []).PathText;   // as GHDL names it: g(3) for a for-generate copy
             // A design diagnostic (shown with the unit's notices), not a line on stderr nobody sees (rule 25).
             design.Diagnostics.AddWarning("ELAB-DEPTH", arch.Name,
                 (cycle

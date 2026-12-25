@@ -48,20 +48,21 @@ internal static class VhdlExpressionLowering
     /// </summary>
     private sealed class SignKernel(Operator op) : IIrBinaryKernel
     {
+        private readonly bool _negate = op.OperatorName == "-";
+
         public IrValue Apply(EvalContext ctx, IrValue l, IrForm lf, IrValue r, IrForm rf, out IrForm form)
         {
             var result = ((IIrBinaryKernel)op).Apply(ctx, l, lf, r, rf, out form);
             if (result.Kind != IrValueKind.Real || !TryReal(r, out double x)) return result;
-            return IrValue.Real(op.OperatorName == "-" ? -x : x);
+            return IrValue.Real(_negate ? -x : x);
         }
 
-        // A real operand: a double, or a real held as its text.
+        // A real operand: a double, or a real held as its text (never an integer's text: that stays the binary result).
         private static bool TryReal(IrValue v, out double x)
         {
             if (v.Kind == IrValueKind.Real) { x = v.Double; return true; }
             x = 0;
-            return v.Kind == IrValueKind.Text
-                   && double.TryParse(v.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x);
+            return v.Kind == IrValueKind.Text && ValueImage.TryDouble(v.ToString(), out x);
         }
     }
 

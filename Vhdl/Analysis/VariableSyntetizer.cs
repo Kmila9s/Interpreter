@@ -1332,11 +1332,17 @@ public class VariableSyntetizer : ISControl
     {
         string name = Variable.CanonicalMark(_streamer.Current?.Value ?? string.Empty);
         var type = Variable.GetDatatype(name);
-        TypeDefinition? custom = type != Constants.DATATYPES.UNKNOWN ? null
-            : _typeRegistry?.Get(name) ?? ParsedTypes.Get(name) ?? VisiblePackageType(name, _streamer.Current)
-              ?? (name == "delay_length" ? TypeDefinition.DelayLength : null);   // std.standard's (v3.3.3 N6)
+        TypeDefinition? custom = type != Constants.DATATYPES.UNKNOWN ? null : LookupType(name, _streamer.Current);
         return (type, name, custom);
     }
+
+    /// <summary>
+    /// A type or subtype by its mark: this region's, the design's, then a visible package's (G139), then std.standard's
+    /// <c>delay_length</c> (v3.3.3 N6). Null when none declares it.
+    /// </summary>
+    private TypeDefinition? LookupType(string name, Token? at) =>
+        _typeRegistry?.Get(name) ?? ParsedTypes.Get(name) ?? VisiblePackageType(name, at)
+        ?? (name.Equals(TypeDefinition.DelayLength.Name, StringComparison.OrdinalIgnoreCase) ? TypeDefinition.DelayLength : null);
 
     /// <summary>
     /// A package's type by its mark as this text sees it (v3.2.7 C8, G139): a selected name (<c>work.pkg.t</c>,
@@ -2129,11 +2135,6 @@ public class VariableSyntetizer : ISControl
     }
 
     /// <summary>
-    /// <c>L to|downto R</c> of a real range at the cursor (after <c>range</c>), both bounds evaluated now. Null, with a
-    /// notice that says which bound and why, when one is not known when the design is read: its objects then start at
-    /// <c>real'left</c> (v3.3.2 D, H6).
-    /// </summary>
-    /// <summary>
     /// A subtype of <c>time</c> (<c>subtype short is time range 0 ns to 10 ns</c>, or of <c>delay_length</c>): a time with its
     /// range (v3.3.3 N6; before, the subtype was dropped and its objects read as opaque 32-bit vectors). Null for another base.
     /// </summary>
@@ -2150,27 +2151,29 @@ public class VariableSyntetizer : ISControl
     }
 
     /// <summary>The bounds of <c>time range L to|downto R</c> in fs, lowest first; null when they are not known now.</summary>
-    private (long Low, long High)? ReadTimeRange(string what)
-    {
-        var left = ExpressionUpTo(["to", "downto"], any: true);
-        if (_streamer.Current?.Value is not { } dir || !(dir.Equals("to", StringComparison.OrdinalIgnoreCase) || dir.Equals("downto", StringComparison.OrdinalIgnoreCase)))
-            return null;
-        _streamer.MoveNext(); // to|downto
-        var right = ExpressionUpTo([":=", ";", ")", "units"], any: true);
-        if (left is null || right is null) return null;
-        return Ir.IrCodec.TryInteger(BoundValue(left.Value, what), out long l) && Ir.IrCodec.TryInteger(BoundValue(right.Value, what), out long r)
+    private (long Low, long High)? ReadTimeRange(string what) =>
+        ReadRangeBounds() is var (left, right)
+        && Ir.IrCodec.TryInteger(BoundValue(left, what), out long l) && Ir.IrCodec.TryInteger(BoundValue(right, what), out long r)
             ? (Math.Min(l, r), Math.Max(l, r)) : null;
-    }
 
-    private (double Left, double Right)? ReadRealRange(string what)
+    /// <summary>
+    /// <c>L to|downto R</c> of a real range at the cursor (after <c>range</c>), both bounds evaluated now. Null, with a
+    /// notice that says which bound and why, when one is not known when the design is read: its objects then start at
+    /// <c>real'left</c> (v3.3.2 D, H6).
+    /// </summary>
+    private (double Left, double Right)? ReadRealRange(string what) =>
+        ReadRangeBounds() is var (left, right)
+        && RealOf(BoundValue(left, what), left, what) is { } l && RealOf(BoundValue(right, what), right, what) is { } r ? (l, r) : null;
+
+    // The texts of `L to|downto R` at the cursor (after `range`), the stream left after R; null when one is missing.
+    private ((string Text, int Line) Left, (string Text, int Line) Right)? ReadRangeBounds()
     {
         var left = ExpressionUpTo(["to", "downto"], any: true);
         if (_streamer.Current?.Value is not { } dir || !(dir.Equals("to", StringComparison.OrdinalIgnoreCase) || dir.Equals("downto", StringComparison.OrdinalIgnoreCase)))
             return null;
         _streamer.MoveNext(); // to|downto
         var right = ExpressionUpTo([":=", ";", ")", "units"], any: true);
-        if (left is null || right is null) return null;
-        return RealOf(BoundValue(left.Value, what), left.Value, what) is { } l && RealOf(BoundValue(right.Value, what), right.Value, what) is { } r ? (l, r) : null;
+        return left is { } l && right is { } r ? (l, r) : null;
     }
 
     /// <summary>
@@ -2300,8 +2303,8 @@ public class VariableSyntetizer : ISControl
         _streamer.MoveNext();
         _streamer.MoveNext(); // to|downto
         string right = _streamer.Current?.Value ?? string.Empty;
-        int first = baseType.EnumValues.FindIndex(l => l.Equals(left, StringComparison.OrdinalIgnoreCase));
-        int last = baseType.EnumValues.FindIndex(l => l.Equals(right, StringComparison.OrdinalIgnoreCase));
+        int first = baseType.EnumValues.FindIndex(l => Ir.IrNames.CaseInsensitive.SameLiteral(l, left));
+        int last = baseType.EnumValues.FindIndex(l => Ir.IrNames.CaseInsensitive.SameLiteral(l, right));
         if (first < 0 || last < 0)
         {
             _comparator.Diagnostics.AddInfo("VHD-SUBTYPE-RANGE", subtypeName,
@@ -2572,20 +2575,16 @@ public class VariableSyntetizer : ISControl
                 }
                 if (_streamer.Current?.Value == ")") _streamer.MoveNext();
             }
+            var returnSubtype = customReturnTypeName is null ? null : LookupType(customReturnTypeName, null);
             // G133: a return type named by a constrained vector subtype has its width and base mark.
-            if (customReturnTypeName is not null
-                && (_typeRegistry?.Get(customReturnTypeName) ?? ParsedTypes.Get(customReturnTypeName) ?? VisiblePackageType(customReturnTypeName, null))
-                    is { Kind: TypeKind.Subtype, BaseType: Constants.DATATYPES.STD_LOGIC_VECTOR } named)
+            if (returnSubtype is { Kind: TypeKind.Subtype, BaseType: Constants.DATATYPES.STD_LOGIC_VECTOR } named)
             {
                 returnType = Constants.DATATYPES.STD_LOGIC_VECTOR;
                 returnTypeSize = named.TotalSize;
                 returnTypeMark = named.BaseTypeName.ToLowerInvariant();
             }
             // A subtype of time (delay_length, a user's `time range …`): the function returns a time (v3.3.3 N6).
-            else if (customReturnTypeName is not null
-                     && ((_typeRegistry?.Get(customReturnTypeName) ?? ParsedTypes.Get(customReturnTypeName) ?? VisiblePackageType(customReturnTypeName, null))
-                         ?? (customReturnTypeName.Equals("delay_length", StringComparison.OrdinalIgnoreCase) ? TypeDefinition.DelayLength : null))
-                        is { IsTimeSubtype: true })
+            else if (returnSubtype is { IsTimeSubtype: true })
             {
                 returnType = Constants.DATATYPES.INTEGER;
                 returnTypeMark = PhysicalTime.TypeMark;

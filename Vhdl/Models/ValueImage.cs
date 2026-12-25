@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Numerics;
 using System.Text;
 using Interpreter.Engine.Models;
-using Interpreter.Vhdl.Analysis;
 
 namespace Interpreter.Vhdl.Models;
 
@@ -12,6 +11,9 @@ namespace Interpreter.Vhdl.Models;
 /// <c>to_string(time, unit)</c>, and textio <c>write</c>'s <c>justified</c>/<c>field</c> (LRM 16.4). Digits are those of
 /// the double's exact value, rounded half to even, as C rounds them.
 /// </summary>
+/// <summary>How <c>to_string</c> and textio <c>write</c> render a value by its static type (<see cref="ValueImage.Typed"/>).</summary>
+internal enum ImageKind { Other, Real, Time }
+
 internal static class ValueImage
 {
     /// <summary>
@@ -72,11 +74,11 @@ internal static class ValueImage
     /// <paramref name="unit"/> (fs when none), a real with its <paramref name="format"/> or <paramref name="digits"/> (asked
     /// for only then). Null when neither applies: the caller writes the value as any other.
     /// </summary>
-    public static string? Typed(object? value, OverloadResolution.ImageKind kind, (long Fs, string Name)? unit, string? format, Func<int>? digits, int line)
+    public static string? Typed(object? value, ImageKind kind, (long Fs, string Name)? unit, string? format, Func<int>? digits, int line)
     {
-        if (kind == OverloadResolution.ImageKind.Time && PhysicalTime.TryFs(value, out long fs))
+        if (kind == ImageKind.Time && PhysicalTime.TryFs(value, out long fs))
             return unit is { } u ? Time(fs, u.Fs, u.Name) : PhysicalTime.Image(fs);
-        if (kind == OverloadResolution.ImageKind.Real && (format is not null || digits is not null) && TryDouble(value, out double real))
+        if (kind == ImageKind.Real && (format is not null || digits is not null) && TryDouble(value, out double real))
             return format is not null ? RealFormat(real, format, line) : RealDigits(real, digits!());
         return null;
     }

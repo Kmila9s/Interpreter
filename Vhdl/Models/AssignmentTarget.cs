@@ -204,19 +204,19 @@ public sealed partial class AssignmentTarget : Ir.IrTarget
             _ => null,
         };
         if (position is not long n || (n >= range.Low && n <= range.High)) return null;
-        // A time with its unit, as GHDL's time'image writes one (fs).
-        string unit = PhysicalTime.IsTime(shape) ? " fs" : "";
-        string Image(long p) => literals is not null && p >= 0 && p < literals.Count ? literals[(int)p] : p.ToString(invariant) + unit;
+        bool time = PhysicalTime.IsTime(shape);   // written with its unit, as GHDL's time'image writes one (fs)
+        string Image(long p) => literals is not null && p >= 0 && p < literals.Count ? literals[(int)p] : time ? PhysicalTime.Image(p) : p.ToString(invariant);
         return new BoundFailure($"{Image(range.Low)} to {Image(range.High)}", Image(n));
     }
 
     // A real as the design writes one: always with its point (1.0, not 1).
     private static string RealText(double value) => value.ToString("0.0###############", System.Globalization.CultureInfo.InvariantCulture);
 
+    // A literal's position by VHDL's rule (an identifier ignores case, a character literal does not; FieldCodec's), or -1.
     private static int FindLiteral(IReadOnlyList<string> literals, string literal)
     {
         for (int i = 0; i < literals.Count; i++)
-            if (literals[i].Equals(literal, StringComparison.OrdinalIgnoreCase)) return i;
+            if (Ir.IrNames.CaseInsensitive.SameLiteral(literals[i], literal)) return i;
         return -1;
     }
 

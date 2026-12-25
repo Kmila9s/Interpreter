@@ -147,7 +147,7 @@ public class TypeDefinition
     public (long Low, long High)? TimeRange { get; init; }
 
     /// <summary>True for a subtype of <c>time</c> (<see cref="TimeRange"/>).</summary>
-    public bool IsTimeSubtype => Kind == TypeKind.Subtype && BaseTypeName.Equals(PhysicalTime.TypeMark, StringComparison.OrdinalIgnoreCase);
+    public bool IsTimeSubtype => Kind == TypeKind.Subtype && PhysicalTime.IsTimeMark(BaseTypeName);
 
     /// <summary><c>std.standard.delay_length</c>, the predefined subtype of <c>time</c> that takes no negative delay.</summary>
     public static TypeDefinition DelayLength { get; } = new()
