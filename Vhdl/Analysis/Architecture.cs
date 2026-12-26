@@ -320,6 +320,8 @@ public class Architecture
 
     private void SyntetizeOneStatement(CancellationToken cancellationToken)
     {
+        // A block reads its body by recursion: a nesting deeper than the stack stops here, with its line.
+        Interpreter.Engine.Models.NestingTooDeepException.ThrowIfTooDeep((_streamer.Current?.Line ?? -1) + 1);
         // Scope for every sub-construct. Set by SyntetizeBehaviour before the loop;
         // block-local signals are added to this same backing set as blocks open.
         var comparators = AssignmentScope;
@@ -364,7 +366,7 @@ public class Architecture
                                 // architecture still gets synthesized.
                                 try
                                 {
-                                    GenerateBlock forGen = new(comparators, _streamer, label);
+                                    GenerateBlock forGen = new(comparators, _streamer, label) { Cancellation = cancellationToken };
                                     forGen.Syntetize();
                                     Tasks.Add(forGen);
                                     Instances.AddRange(forGen.Instances);
@@ -383,7 +385,7 @@ public class Architecture
                                 // If-generate — same skip-on-failure policy as for-generate.
                                 try
                                 {
-                                    GenerateBlock ifGen = new(comparators, _streamer, label);
+                                    GenerateBlock ifGen = new(comparators, _streamer, label) { Cancellation = cancellationToken };
                                     ifGen.Syntetize();
                                     Tasks.Add(ifGen);
                                     Instances.AddRange(ifGen.Instances);
