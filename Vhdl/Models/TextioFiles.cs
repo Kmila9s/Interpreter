@@ -38,6 +38,23 @@ public static class TextioFiles
     public static string OutputDirectory { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kmila-textio");
 
     /// <summary>
+    /// The <see cref="AppContext"/> switch a host that runs designs it does not trust sets for the whole process
+    /// (<c>AppContext.SetSwitch("Kmila.Textio.Confined", true)</c>, before any load): a design then reads only files inside its
+    /// load's <see cref="Interpreter.Vhdl.Analysis.DesignContext.TextioDirectory"/> (no rooted name, no <c>..</c> out of it, no
+    /// symbolic link) or files its own run wrote; each run writes to a folder of its own, at most <see cref="ConfinedWriteLimit"/>
+    /// bytes, and a refusal never says whether a file exists nor where the folder is. Off (the default): as GHDL, any path.
+    /// </summary>
+    public const string ConfinedSwitch = "Kmila.Textio.Confined";
+
+    /// <summary>The bytes one confined run may write in all (<see cref="ConfinedSwitch"/>).</summary>
+    public const long ConfinedWriteLimit = 8L * 1024 * 1024;
+
+    /// <summary>Where confined runs write, one folder each; a folder older than an hour is removed when a run starts.</summary>
+    public static string ConfinedOutputRoot { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kmila-textio-runs");
+
+    private static bool Confined => AppContext.TryGetSwitch(ConfinedSwitch, out bool on) && on;
+
+    /// <summary>
     /// Declares <paramref name="file"/> of <paramref name="design"/> opened on <paramref name="path"/> in
     /// <paramref name="mode"/> (its open at the start of every run).
     /// </summary>
@@ -56,6 +73,8 @@ public static class TextioFiles
         var state = run.FrontEnd<TextioRunState>();
         state.OpenFiles.Clear();
         state.WrittenFiles.Clear();
+        state.Written = 0;
+        if (Confined) state.OutputDirectory = NewConfinedFolder();
         foreach (var (file, open) in ctx.Design.TextioDeclared) Open(run, file, open.Path, open.Mode, 0);
     }
 
@@ -72,11 +91,13 @@ public static class TextioFiles
         if (mode != Mode.Read)
         {
             var written = state.WrittenFiles;
-            f.WrittenTo = WritePath(path);
+            f.WrittenTo = WritePath(state.OutputDirectory ?? OutputDirectory, path);
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(f.WrittenTo)!);
             if (mode == Mode.Write || !written.ContainsKey(path)) File.WriteAllText(f.WrittenTo, string.Empty);
             if (!written.ContainsKey(path))
-                run.Reports.Emit($"kmila: file \"{path}\" of \"{file.Name}\" is written to {f.WrittenTo} (outside the project)", severity: null, line);
+                run.Reports.Emit(state.OutputDirectory is null
+                    ? $"kmila: file \"{path}\" of \"{file.Name}\" is written to {f.WrittenTo} (outside the project)"
+                    : $"kmila: file \"{path}\" of \"{file.Name}\" is written to a folder of this run (outside the project)", severity: null, line);
             written[path] = f.WrittenTo;
         }
         state.OpenFiles.AddOrUpdate(file, f);
@@ -85,12 +106,49 @@ public static class TextioFiles
     /// <summary><c>file_close(f)</c>: closing a file that is not open does nothing (LRM 5.5.2).</summary>
     internal static void Close(Ir.Values.EvalContext ctx, Variable file) => ctx.Simulation.FrontEnd<TextioRunState>().OpenFiles.Remove(file);
 
-    // Where a written file goes: its name under OutputDirectory (a rooted name or one that climbs out keeps only its file name).
-    private static string WritePath(string path)
+    // Where a written file goes: its name under the output folder (a rooted name or one that climbs out keeps only its file name).
+    private static string WritePath(string folder, string path)
     {
-        string root = System.IO.Path.GetFullPath(OutputDirectory);
+        string root = System.IO.Path.GetFullPath(folder);
         string full = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, System.IO.Path.IsPathRooted(path) ? System.IO.Path.GetFileName(path) : path));
-        return full.StartsWith(root, StringComparison.Ordinal) ? full : System.IO.Path.Combine(root, System.IO.Path.GetFileName(path));
+        return Inside(root, full) ? full : System.IO.Path.Combine(root, System.IO.Path.GetFileName(path));
+    }
+
+    // Whether full (normalized) is root itself or below it: compared with the separator, so "/a/bc" is not inside "/a/b".
+    private static bool Inside(string root, string full)
+    {
+        string withSeparator = System.IO.Path.EndsInDirectorySeparator(root) ? root : root + System.IO.Path.DirectorySeparatorChar;
+        return full.StartsWith(withSeparator, StringComparison.Ordinal);
+    }
+
+    // A new folder for one confined run; folders of runs older than an hour go (no run outlives that on a server that confines).
+    private static string NewConfinedFolder()
+    {
+        var root = Directory.CreateDirectory(ConfinedOutputRoot);
+        foreach (var old in root.EnumerateDirectories().Where(d => d.CreationTimeUtc < DateTime.UtcNow.AddHours(-1)))
+        {
+            try { old.Delete(recursive: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Best effort: another process may still hold it; the next run tries again.
+                System.Diagnostics.Trace.TraceWarning($"[textio] could not remove the old run folder {old.FullName}: {e.Message}");
+            }
+        }
+        return root.CreateSubdirectory(Guid.NewGuid().ToString("N")).FullName;
+    }
+
+    // Confined (ConfinedSwitch): the file a design may read for name, or null. Inside the load's folder only, with no symbolic
+    // link on the way (a link could lead anywhere).
+    private static string? ConfinedRead(string? folder, string name)
+    {
+        if (folder is null || System.IO.Path.IsPathRooted(name)) return null;
+        string root = System.IO.Path.GetFullPath(folder);
+        if (new DirectoryInfo(root).LinkTarget is not null) root = System.IO.Path.GetFullPath(new DirectoryInfo(root).ResolveLinkTarget(true)!.FullName);
+        string full = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, name));
+        if (!Inside(root, full)) return null;
+        for (string? p = full; p is not null && p.Length > root.Length; p = System.IO.Path.GetDirectoryName(p))
+            if (new FileInfo(p).LinkTarget is not null) return null;
+        return full;
     }
 
     private static OpenFile Opened(Ir.Values.EvalContext ctx, Variable file, int line, Mode want)
@@ -102,18 +160,39 @@ public static class TextioFiles
                 $"file \"{file.Name}\" is open for {(f.Mode == Mode.Read ? "reading" : "writing")} (\"{f.Path}\"); it cannot be {(want == Mode.Read ? "read" : "written")}", line);
         if (want == Mode.Read && f.Lines is null)
         {
-            string full = ctx.Simulation.FrontEnd<TextioRunState>().WrittenFiles.TryGetValue(f.Path, out var written) ? written
-                : System.IO.Path.IsPathRooted(f.Path) ? f.Path
-                : System.IO.Path.Combine(ctx.Design.TextioDirectory ?? Directory.GetCurrentDirectory(), f.Path);
-            if (!File.Exists(full)) throw new SimulationRuntimeException($"cannot open file \"{f.Path}\" (looked for {full})", line);
-            f.Lines = File.ReadAllLines(full);
+            var state = ctx.Simulation.FrontEnd<TextioRunState>();
+            if (state.WrittenFiles.TryGetValue(f.Path, out var written)) f.Lines = File.ReadAllLines(written);
+            else if (Confined)
+            {
+                // Never whether the file exists, nor where the folder is: the same answer for both.
+                string? allowed = ConfinedRead(ctx.Design.TextioDirectory, f.Path);
+                if (allowed is null || !File.Exists(allowed))
+                    throw new SimulationRuntimeException(
+                        $"cannot open file \"{f.Path}\" of \"{file.Name}\": here a design reads only the files of its project, by a name relative to it " +
+                        "(no absolute path, no \"..\" out of it), or a file its run wrote", line);
+                f.Lines = File.ReadAllLines(allowed);
+            }
+            else
+            {
+                string full = System.IO.Path.IsPathRooted(f.Path) ? f.Path
+                    : System.IO.Path.Combine(ctx.Design.TextioDirectory ?? Directory.GetCurrentDirectory(), f.Path);
+                if (!File.Exists(full)) throw new SimulationRuntimeException($"cannot open file \"{f.Path}\" (looked for {full})", line);
+                f.Lines = File.ReadAllLines(full);
+            }
         }
         return f;
     }
 
     /// <summary><c>writeline(f, l)</c> on a file the design opened for writing or appending.</summary>
-    internal static void WriteLine(Ir.Values.EvalContext ctx, Variable file, string text, int line) =>
-        File.AppendAllText(Opened(ctx, file, line, Mode.Write).WrittenTo!, text + "\n");
+    internal static void WriteLine(Ir.Values.EvalContext ctx, Variable file, string text, int line)
+    {
+        var f = Opened(ctx, file, line, Mode.Write);
+        var state = ctx.Simulation.FrontEnd<TextioRunState>();
+        if (state.OutputDirectory is not null && (state.Written += text.Length + 1) > ConfinedWriteLimit)
+            throw new SimulationRuntimeException(
+                $"writeline on \"{file.Name}\": this run already wrote {ConfinedWriteLimit / (1024 * 1024)} MiB, all a run may write here", line);
+        File.AppendAllText(f.WrittenTo!, text + "\n");
+    }
 
     /// <summary><c>endfile(f)</c>.</summary>
     internal static bool EndOfFile(Ir.Values.EvalContext ctx, Variable file) => Opened(ctx, file, 0, Mode.Read) is var f && f.Next >= f.Lines!.Length;
@@ -204,6 +283,12 @@ internal sealed class TextioRunState
 {
     /// <summary>The files open now (by their file object).</summary>
     public System.Runtime.CompilerServices.ConditionalWeakTable<Variable, TextioFiles.OpenFile> OpenFiles { get; } = new();
+
+    /// <summary>The folder of this confined run (<see cref="TextioFiles.ConfinedSwitch"/>); null when not confined.</summary>
+    public string? OutputDirectory { get; set; }
+
+    /// <summary>The characters this confined run wrote so far (its limit is <see cref="TextioFiles.ConfinedWriteLimit"/>).</summary>
+    public long Written { get; set; }
 
     /// <summary>The files this run wrote (by the name the design gave), so a later read finds them.</summary>
     public Dictionary<string, string> WrittenFiles { get; } = new(StringComparer.Ordinal);
