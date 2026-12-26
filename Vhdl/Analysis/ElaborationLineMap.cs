@@ -77,6 +77,7 @@ public sealed class ElaborationLineMap : Interpreter.Ir.IIrLineMap
         SimulationRuntimeException runtime => Relocate(runtime),
         ParserException parse => Relocate(parse),
         InternalRunException kmila => Relocate(kmila),
+        NestingTooDeepException deep => Relocate(deep),
         _ => error,
     };
 

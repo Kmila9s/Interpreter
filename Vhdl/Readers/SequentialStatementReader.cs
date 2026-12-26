@@ -129,6 +129,8 @@ public sealed class SequentialStatementReader
         }
         var cur = Stream.Current
             ?? throw new ParserException("Unexpected end of input after a statement label", Stream.Previous);
+        // A compound statement reads its body by recursion: a nesting deeper than the stack stops here, with its line.
+        Interpreter.Engine.Models.NestingTooDeepException.ThrowIfTooDeep(cur.Line + 1);
         if (cur.Type != KEYWORDS) return ReadSimple(cur);
 
         switch (cur.Value.ToLowerInvariant())

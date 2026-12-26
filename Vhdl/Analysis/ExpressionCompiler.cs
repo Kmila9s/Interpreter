@@ -59,6 +59,8 @@ internal sealed class ExpressionCompiler
     /// <summary>The compiled expression.</summary>
     public IrExpr Compile()
     {
+        // A call or an aggregate inside the expression compiles its own by recursion: deeper than the stack stops here, with its line.
+        Interpreter.Engine.Models.NestingTooDeepException.ThrowIfTooDeep(SourceLine);
         if (Variables.Design.ReservedNames.OperatorNameIn(_text) is { } word)
             throw new ParserException(
                 $"Kmila cannot yet read the operator word '{word}' as the name declared with it inside an expression " +

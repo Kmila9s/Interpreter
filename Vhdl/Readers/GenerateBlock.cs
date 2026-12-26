@@ -331,8 +331,12 @@ public class GenerateBlock : ISControl
     /// </summary>
     /// <param name="bodyTokens">The tokens comprising the generate body.</param>
     /// <param name="iterationValue">The loop variable value for this iteration.</param>
+    /// <summary>Cancels the load (a host's time limit): a generate of millions of copies stops between copies.</summary>
+    public CancellationToken Cancellation { get; init; }
+
     private void UnrollIteration(List<Token> bodyTokens, int iterationValue)
     {
+        Cancellation.ThrowIfCancellationRequested();
         // Create loop variable
         // The generate parameter is a constant in each copy (LRM 11.8): readers may fold it.
         Variable loopVar = new(LoopVariableName, iterationValue.ToString(CultureInfo.InvariantCulture), Constants.DATATYPES.INTEGER) { IsConstant = true };
@@ -590,6 +594,8 @@ public class GenerateBlock : ISControl
     private void DispatchBodyStatement(TokenStream stream, AnalysisScope variables)
     {
         if (stream.Current == null) return;
+        // A nested generate or block reads its body by recursion: a nesting deeper than the stack stops here, with its line.
+        Interpreter.Engine.Models.NestingTooDeepException.ThrowIfTooDeep(stream.Current.Line + 1);
 
         if (stream.Current.Type == KEYWORDS)
         {
@@ -714,7 +720,7 @@ public class GenerateBlock : ISControl
     /// <summary>A generate nested in this one's body: it sees the parameters in scope, and its instances are this one's.</summary>
     private void Nested(AnalysisScope variables, TokenStream stream, string label)
     {
-        GenerateBlock nested = new(variables, stream, label) { _outer = _parameters, _outerCopy = _copy };
+        GenerateBlock nested = new(variables, stream, label) { _outer = _parameters, _outerCopy = _copy, Cancellation = Cancellation };
         nested.Syntetize();
         Tasks.Add(nested);
         Instances.AddRange(nested.Instances);
