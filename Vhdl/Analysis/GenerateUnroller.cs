@@ -40,10 +40,10 @@ internal static class GenerateUnroller
     /// <summary>A branch boundary of an if generate (<c>elsif C generate</c>, <c>else generate</c>), outside literals and nesting.</summary>
     private static readonly Regex IfBranchRe = new(@"\b(?:elsif\b(?<cond>[^;]*?)|else\s*)\bgenerate\b", RegexOptions.IgnoreCase | RegexOptions.Singleline);
     /// <summary>An alternative of a case generate: <c>[label :] when choices =&gt;</c>.</summary>
-    private static readonly Regex CaseAlternativeRe = new(@"(?:\b[A-Za-z]\w*\s*:\s*)?\bwhen\b(?<choices>[^;]*?)=>", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+    private static readonly Regex CaseAlternativeRe = new(@"(?:\b[A-Za-z]\w*\s*:\s*)?\bwhen\b(?<choices>[^;]*?)=>", RegexOptions.IgnoreCase | RegexOptions.Singleline, RegexLimits.Timeout);
     private static readonly Regex GenerateWordRe = new(@"\b(?:end\s+generate|generate)\b", RegexOptions.IgnoreCase);
     private static readonly Regex ForHeaderRe = new(@"^\s*(?<k>\w+)\s+in\s+(?<a>.+?)\s+(?<dir>to|downto)\s+(?<b>.+?)\s*$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
-    private static readonly Regex StatementLabelRe = new(@"(?:^|;|\bbegin\b|\bgenerate\b)\s*(?<l>[A-Za-z]\w*)\s*:(?!=)", RegexOptions.IgnoreCase | RegexOptions.Multiline);
+    private static readonly Regex StatementLabelRe = new(@"(?:^|;|\bbegin\b|\bgenerate\b)\s*(?<l>[A-Za-z]\w*)\s*:(?!=)", RegexOptions.IgnoreCase | RegexOptions.Multiline, RegexLimits.Timeout);
     private static readonly Regex TypeNameRe = new(@"\b(?:sub)?type\s+(?<n>\w+)\s+is\b", RegexOptions.IgnoreCase);
     private static readonly Regex NestingRe = new(
         @"\b(process|block|function|procedure|generate|begin|end)\b(?:[ \t]+(process|block|function|procedure|generate|if|case|loop|record|units|component)\b)?",

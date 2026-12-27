@@ -64,6 +64,8 @@ internal static class SynthWidth
     // The flat bits of `(outer)(inner)` (constants) in an array of arrays whose words are `word` bits wide; null otherwise.
     private static (long High, long Low)? NestedBits(string selectors, IrSignal s, int word)
     {
+        // No RegexLimits here: the selectors are the IR's own short text and the pattern is anchored and linear; synthesis names no
+        // front-end type (IrNeutralityTests).
         var m = System.Text.RegularExpressions.Regex.Match(selectors, @"^\((\d+)\)\((\d+)\)$");
         if (!m.Success || word <= 0 || s.ElementWidth <= 0 || s.ElementWidth % word != 0 || s.Length <= 0) return null;
         long outer = long.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);

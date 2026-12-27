@@ -31,7 +31,7 @@ public static class PackageSubtypeScanner
     // we operate on the raw file text with re-multiline options set.
     private static readonly Regex PackageRe = new(
         @"\bpackage\s+(?<name>\w+)\s+is\b(?<body>[\s\S]*?)\bend(?:\s+package)?(?:\s+\k<name>)?\s*;",
-        RegexOptions.IgnoreCase | RegexOptions.Multiline);
+        RegexOptions.IgnoreCase | RegexOptions.Multiline, RegexLimits.Timeout);
 
     // package body X is … — up to `end package body`, or the next design unit.
     private static readonly Regex PackageBodyRe = new(

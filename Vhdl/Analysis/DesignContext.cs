@@ -21,6 +21,20 @@ public sealed class DesignContext : Interpreter.Ir.IrRuntime
     /// <summary>Where the load reports its progress and is cancelled: its host's (a build's) or one nobody listens to.</summary>
     public ProgressReporter Progress { get; init; } = new();
 
+    /// <summary>The caller's cut for this load (a host's wall clock): the elaboration and the scan stop on it, as the run does.</summary>
+    public CancellationToken Cancellation { get; init; }
+
+    /// <summary>
+    /// Throws <see cref="OperationCanceledException"/> once the caller's cut (<see cref="Cancellation"/>) or the host's reporter
+    /// (<see cref="Progress"/>, a build the user stopped) asks this load to stop. Called once per instance the elaboration inlines and per file
+    /// the scan reads, so a design that grows past any size stops at its host's limit instead of loading for ever.
+    /// </summary>
+    public void ThrowIfCancellationRequested()
+    {
+        Cancellation.ThrowIfCancellationRequested();
+        Progress.ThrowIfCancellationRequested();
+    }
+
     /// <summary>What the analysis logged: skipped text, forms GHDL rejects, warnings (rule 25/26).</summary>
     public SkipDiagnosticLog Diagnostics { get; } = new();
 

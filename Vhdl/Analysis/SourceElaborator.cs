@@ -249,6 +249,9 @@ public sealed partial class SourceElaborator
         {
             foreach (Match im in VhdlUnitText.InstanceRe.Matches(body))
             {
+                // Each level may instantiate the next several times: the copies grow exponentially with no level too deep,
+                // so the load stops at its host's cut here, once per instance.
+                design.ThrowIfCancellationRequested();
                 current = im;
                 bodySb.Append(body, cursor, im.Index - cursor);
                 cursor = im.Index + im.Length;

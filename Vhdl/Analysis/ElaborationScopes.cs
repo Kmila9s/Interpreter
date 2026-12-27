@@ -90,7 +90,8 @@ public sealed class ElaborationScopes
     private static string PathText(IReadOnlyList<IrScopeSegment> path) => string.Join('.', path.Select(s => s.Display));
 
     private static readonly System.Text.RegularExpressions.Regex ActualRe = new(
-        @"^\s*(?<base>[A-Za-z]\w*)\s*(?:\(\s*(?<l>-?\d+)\s*(?:(?<dir>to|downto)\s*(?<r>-?\d+)\s*)?\))?\s*$",
+        // Matched on the trimmed actual: no \s* at either end, so a long run of spaces inside the actual stays linear.
+        @"^(?<base>[A-Za-z]\w*)\s*(?:\(\s*(?<l>-?\d+)\s*(?:(?<dir>to|downto)\s*(?<r>-?\d+)\s*)?\))?$",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <summary>
@@ -100,7 +101,7 @@ public sealed class ElaborationScopes
     private string? Target(string parent, string actual, Func<string, bool> exists, int depth, out IrRange? part)
     {
         part = null;
-        var m = ActualRe.Match(actual);
+        var m = ActualRe.Match(actual.Trim());
         if (!m.Success || depth > 64) return null;
         if (m.Groups["l"].Success)
         {
