@@ -57,7 +57,7 @@ internal static class ObjectAliases
             ? named : v;
 
     // `a` or `a(7 downto 4)`: the target is an object or a slice of it (its indices can be mapped).
-    private static bool IsName(string target) => System.Text.RegularExpressions.Regex.IsMatch(target, @"^\s*\w+\s*(\(.*\))?\s*$");
+    private static bool IsName(string target) => System.Text.RegularExpressions.Regex.IsMatch(target, @"^\s*\w+\s*(\(.*\))?\s*$", System.Text.RegularExpressions.RegexOptions.None, RegexLimits.Timeout);
 
     private static string TargetBase(string target) => System.Text.RegularExpressions.Regex.Match(target, @"^\s*\w+").Value.Trim();
 

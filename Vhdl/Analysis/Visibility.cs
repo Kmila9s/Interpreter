@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Interpreter.Vhdl.Models;
+using Parser.Models;
 
 namespace Interpreter.Vhdl.Analysis;
 
@@ -187,5 +188,5 @@ public sealed class Visibility
             .Where(p => p.Length >= 3)
             .Select(p => (p[1], p[2].Equals("all", StringComparison.OrdinalIgnoreCase) ? null : (string?)p[2]))];
 
-    private static readonly Regex UseRe = new(@"\buse\s+(?<names>[\w.\s,]+?)\s*;", RegexOptions.IgnoreCase);
+    private static readonly Regex UseRe = new(@"\buse\s+(?<names>[\w.\s,]+?)\s*;", RegexOptions.IgnoreCase, RegexLimits.Timeout);
 }

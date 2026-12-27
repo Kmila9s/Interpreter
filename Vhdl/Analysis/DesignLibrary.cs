@@ -222,7 +222,7 @@ internal sealed class DesignLibrary
     // `end entity <name>;` (GAP-ELAB-001).
     private static readonly Regex EntityRe = new(
         @"^\s*entity\s+(?<name>\w+)\s+is\b(?<body>.*?)\bend\b\s*(?:entity\b\s*)?(?:\k<name>\b\s*)?;",
-        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Multiline);
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Multiline, RegexLimits.Timeout);
 
 
     /// <summary>The entity declarations of <paramref name="text"/> (<c>entity X is … end …;</c>), in order, as written.</summary>
@@ -261,7 +261,7 @@ internal sealed class DesignLibrary
     // `is` after the component name is optional since VHDL-93.
     private static readonly Regex ComponentDeclRe = new(
         @"\bcomponent\s+(?<cname>\w+)(?:\s+is)?\b.*?\bend\s+component(?:\s+\k<cname>)?\s*;",
-        RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        RegexOptions.IgnoreCase | RegexOptions.Singleline, RegexLimits.Timeout);
 
     // A configuration specification: `for (labels|all|others) : comp use <binding>;`.
     internal static readonly Regex ConfigSpecRe = new(

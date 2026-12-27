@@ -457,6 +457,12 @@ public class PackageRegistry
     /// genuinely-undeclared identifier (which appears in no declaration position)
     /// is still caught.
     /// </summary>
+    // Identifier(s) before a ':' that is not ':='. It reads whole sources (the IEEE packages too), so it is compiled; it backtracks
+    // quadratically inside a long run of word characters, so it runs under RegexLimits.
+    private static readonly System.Text.RegularExpressions.Regex DeclaredNamesRe = new(
+        @"([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*:(?!=)",
+        System.Text.RegularExpressions.RegexOptions.Compiled, RegexLimits.Timeout);
+
     public void RegisterDeclaredNamesFromSource(string source)
     {
         if (string.IsNullOrEmpty(source)) return;
@@ -468,10 +474,7 @@ public class PackageRegistry
 
         // identifier(s) before a ':' that is NOT ':=' — ports, generics,
         // parameters, signals/constants/variables, record fields, labels.
-        foreach (System.Text.RegularExpressions.Match m in
-                 System.Text.RegularExpressions.Regex.Matches(
-                     source,
-                     @"([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*:(?!=)"))
+        foreach (System.Text.RegularExpressions.Match m in DeclaredNamesRe.Matches(source))
         {
             foreach (var part in m.Groups[1].Value.Split(','))
                 Add(part);

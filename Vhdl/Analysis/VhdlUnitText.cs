@@ -25,7 +25,7 @@ internal static class VhdlUnitText
     // instance, and the rest collide across repeated instances (duplicate c1).
     private static readonly Regex SignalDeclRe = new(
         @"(?:^|;)\s*(signal|constant)\s+(?<names>[\w,\s]+?)\s*:",
-        RegexOptions.IgnoreCase | RegexOptions.Multiline);
+        RegexOptions.IgnoreCase | RegexOptions.Multiline, RegexLimits.Timeout);
 
     /// <summary>Names (lowercased) of the signals and constants a declarative part declares.</summary>
     internal static List<string> DeclaredNames(string decl)
@@ -56,7 +56,7 @@ internal static class VhdlUnitText
 
     private static readonly Regex OtherObjectDeclRe = new(
         @"(?:^|;)\s*(?:alias\s+(?<names>[A-Za-z]\w*)|shared\s+variable\s+(?<names>[\w,\s]+?)\s*:|file\s+(?<names>[\w,\s]+?)\s*:)",
-        RegexOptions.IgnoreCase | RegexOptions.Multiline);
+        RegexOptions.IgnoreCase | RegexOptions.Multiline, RegexLimits.Timeout);
 
     private static readonly Regex SubprogramDeclRe = new(
         @"\b(?:pure\s+|impure\s+)?(?:function|procedure)\s+(?<name>[A-Za-z]\w*)",
