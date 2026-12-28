@@ -36,7 +36,7 @@ public static partial class GenericPackages
     }
 
     /// <summary>The text of <paramref name="path"/> as every reader of the design sees it (<see cref="Expand"/>).</summary>
-    public static string Read(DesignContext design, string path) => Expand(design, File.ReadAllText(path));
+    public static string Read(DesignContext design, string path) => Expand(design, design.SourceText(path));
 
     /// <summary>
     /// <paramref name="text"/> with its generic packages blanked and each instance appended as an

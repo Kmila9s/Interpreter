@@ -175,11 +175,21 @@ public sealed class Visibility
     /// </summary>
     public static string ContextBefore(string text, int index)
     {
-        var ends = UnitEndRe.Matches(text[..index]);
-        return ends.Count == 0 ? text[..index] : text[(ends[^1].Index + ends[^1].Length)..index];
+        // Backwards, one statement at a time (the text between two semicolons), to the last one with an "end": each character is
+        // read once, however many "end" have no semicolon after them.
+        for (int close = LastSemicolon(text, index); close >= 0;)
+        {
+            int previous = LastSemicolon(text, close);
+            if (EndRe.IsMatch(text.AsSpan(previous + 1, close - previous - 1))) return text[(close + 1)..index];
+            close = previous;
+        }
+        return text[..index];
     }
 
-    private static readonly Regex UnitEndRe = new(@"\bend\b[^;]*;", RegexOptions.IgnoreCase);
+    // The last semicolon of text before end, or -1.
+    private static int LastSemicolon(string text, int end) => text.AsSpan(0, end).LastIndexOf(';');
+
+    private static readonly Regex EndRe = new(@"\bend\b", RegexOptions.IgnoreCase);
 
     private static IReadOnlyList<(string Package, string? Item)> UsesOf(string? context) =>
         [.. UseRe.Matches(global::Parser.Models.VhdlText.StripLineComments(context ?? string.Empty))
