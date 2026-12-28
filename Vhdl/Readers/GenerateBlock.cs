@@ -326,14 +326,14 @@ public class GenerateBlock : ISControl
         return tokens;
     }
 
+    /// <summary>Cancels the load (a host's time limit): a generate of millions of copies stops between copies.</summary>
+    public CancellationToken Cancellation { get; init; }
+
     /// <summary>
     /// Unrolls a single iteration of the for-generate.
     /// </summary>
     /// <param name="bodyTokens">The tokens comprising the generate body.</param>
     /// <param name="iterationValue">The loop variable value for this iteration.</param>
-    /// <summary>Cancels the load (a host's time limit): a generate of millions of copies stops between copies.</summary>
-    public CancellationToken Cancellation { get; init; }
-
     private void UnrollIteration(List<Token> bodyTokens, int iterationValue)
     {
         Cancellation.ThrowIfCancellationRequested();

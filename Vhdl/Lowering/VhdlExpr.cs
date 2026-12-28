@@ -105,9 +105,9 @@ internal sealed class VhdlExpr : IrExpr
     private IrValue Packed(EvalContext ctx, string? target, out OperandForm form)
     {
         try { return EvaluateValue(ctx, target, out form); }
-        // Only an error with no line yet (At would return it unchanged): a recursion's outer levels then do not re-throw, and
+        // Only when At locates it (an error with no line yet): a recursion's outer levels then do not re-throw, and
         // re-throwing at every level of a deep one uses up the stack while the exception is dispatched.
-        catch (SimulationRuntimeException e) when (e.Line <= 0 && SourceLine > 0) { throw e.At(SourceLine); }
+        catch (SimulationRuntimeException e) when (e.At(SourceLine) is var located && !ReferenceEquals(located, e)) { throw located; }
     }
 
     /// <summary>
@@ -129,9 +129,9 @@ internal sealed class VhdlExpr : IrExpr
             var value = EvaluateValue(ctx, target, out var form);
             return ResultObject.Of(value, form);
         }
-        // Only an error with no line yet (At would return it unchanged): a recursion's outer levels then do not re-throw, and
+        // Only when At locates it (an error with no line yet): a recursion's outer levels then do not re-throw, and
         // re-throwing at every level of a deep one uses up the stack while the exception is dispatched.
-        catch (SimulationRuntimeException e) when (e.Line <= 0 && SourceLine > 0) { throw e.At(SourceLine); }
+        catch (SimulationRuntimeException e) when (e.At(SourceLine) is var located && !ReferenceEquals(located, e)) { throw located; }
     }
 
 

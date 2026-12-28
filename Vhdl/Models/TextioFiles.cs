@@ -114,7 +114,7 @@ public static class TextioFiles
         return Inside(root, full) ? full : System.IO.Path.Combine(root, System.IO.Path.GetFileName(path));
     }
 
-    // Whether full (normalized) is root itself or below it: compared with the separator, so "/a/bc" is not inside "/a/b".
+    // Whether full (normalized) is below root: compared with the separator, so "/a/bc" is not inside "/a/b".
     private static bool Inside(string root, string full)
     {
         string withSeparator = System.IO.Path.EndsInDirectorySeparator(root) ? root : root + System.IO.Path.DirectorySeparatorChar;
