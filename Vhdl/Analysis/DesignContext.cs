@@ -109,6 +109,40 @@ public sealed class DesignContext : Interpreter.Ir.IrRuntime
     /// </summary>
     public Func<string, bool>? ReadsSource { get; set; }
 
+    /// <summary>
+    /// The text of the source file <paramref name="path"/>. While <see cref="ReadEachSourceOnce"/> is on, a file is read the first
+    /// time and its text kept: the scan, the elaboration and the parse of one load ask for it many times (M20).
+    /// </summary>
+    /// <exception cref="IOException">The file cannot be read (nothing is kept: the next call tries again).</exception>
+    public string SourceText(string path)
+    {
+        if (_sourceTexts?.TryGetValue(path, out var known) == true) return known;
+        SourceReads++;
+        string text = File.ReadAllText(path);
+        _sourceTexts?.TryAdd(path, text);
+        return text;
+    }
+
+    /// <summary>
+    /// Until the result is disposed, <see cref="SourceText"/> reads each file once: the sources do not change under one load. Afterwards
+    /// the texts are let go, and a later read of the same load (a parse of an edited file) sees the file as it is then.
+    /// </summary>
+    public IDisposable ReadEachSourceOnce()
+    {
+        _sourceTexts = new(StringComparer.Ordinal);
+        return new SourceTexts(this);
+    }
+
+    /// <summary>How many times this load read a source file from disk.</summary>
+    internal int SourceReads { get; private set; }
+
+    private Dictionary<string, string>? _sourceTexts;
+
+    private sealed class SourceTexts(DesignContext load) : IDisposable
+    {
+        public void Dispose() => load._sourceTexts = null;
+    }
+
     /// <summary>The load's last analysis of its sources, by their names, sizes and write times (<see cref="DesignLibrary.Scan"/>).</summary>
     internal (string Key, DesignLibrary Library)? LastScan { get; set; }
 

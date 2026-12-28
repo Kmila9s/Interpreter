@@ -146,11 +146,6 @@ public static class PackageSubtypeScanner
                     // string-compare against it.
                     valObj = cVal.Substring(1, cVal.Length - 2);
                 }
-                else if (cVal.Length == 3 && cVal[0] == '\'' && cVal[^1] == '\'')
-                {
-                    // Single-bit literal — keep the bare character.
-                    valObj = cVal.Substring(1, 1);
-                }
                 else if (cn.Groups["type"].Value.ToLowerInvariant() is "integer" or "natural" or "positive"
                          && StaticExpression.TryEvaluate(cVal, PackageConstant(registry, pkgDef), out long folded)
                          && folded is >= int.MinValue and <= int.MaxValue)
@@ -159,6 +154,9 @@ public static class PackageSubtypeScanner
                     // (`2 ** WIDTH - 1`, `WIDTH * 2`; C24b): before, only a literal had a value.
                     valObj = (int)folded;
                 }
+
+                // A character literal (`constant IDLE : std_logic := '1'`) needs its declared type, or an operator takes it for an
+                // integer (M23): RegisterPackageConstants reads it with the object declaration parser.
 
                 // A real literal (`MATH_PI : REAL := 3.14159_26535…`, C24b): a real object, as an architecture's.
                 if (valObj is null && cn.Groups["type"].Value.Equals("real", StringComparison.OrdinalIgnoreCase)

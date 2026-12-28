@@ -219,9 +219,9 @@ internal sealed class DesignLibrary
     // ---------- Entities ----------
 
     // Closer forms accepted (IEEE 1076-1993+): `end;`, `end entity;`, `end <name>;`,
-    // `end entity <name>;` (GAP-ELAB-001).
+    // `end entity <name>;` (GAP-ELAB-001). A unit starts a line or follows a `;` on it (M22).
     private static readonly Regex EntityRe = new(
-        @"^\s*entity\s+(?<name>\w+)\s+is\b(?<body>.*?)\bend\b\s*(?:entity\b\s*)?(?:\k<name>\b\s*)?;",
+        @"(?<=^|;)\s*entity\s+(?<name>\w+)\s+is\b(?<body>.*?)\bend\b\s*(?:entity\b\s*)?(?:\k<name>\b\s*)?;",
         RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Multiline, RegexLimits.Timeout);
 
 

@@ -9,8 +9,8 @@ namespace Interpreter.Vhdl.Models;
 /// (<c>file f : text open read_mode is "data.txt";</c>) or opened with <c>file_open</c>, for
 /// reading, writing or appending. Read files are found relative to the load's
 /// <see cref="Interpreter.Vhdl.Analysis.DesignContext.TextioDirectory"/> (the project folder, where GHDL's working directory would be,
-/// v3.2.7 C1); a file the run wrote is read from where it was written. Written files go to <see cref="OutputDirectory"/>,
-/// never inside the project (rule 4), and the run says where. Every run starts from the declared opens
+/// v3.2.7 C1); a file the run wrote is read from where it was written. Written files go to a folder of the run's own under
+/// <see cref="OutputDirectory"/>, never inside the project (rule 4), and the run says where. Every run starts from the declared opens
 /// (<see cref="StartRun"/>): readers at their first line, written files empty. What is open and written
 /// belongs to the run (<see cref="Interpreter.Engine.SimulationContext"/>, v3.2.7 C2), reached through the evaluation's context
 /// (v3.2.7 C3a); the declared opens to the design, whose readers are open during its load too
@@ -34,7 +34,10 @@ public static class TextioFiles
     // written (the run's).
     internal sealed record DeclaredOpen(string Path, Mode Mode);
 
-    /// <summary>The folder written files go to (rule 4: never the project): a temporary folder.</summary>
+    /// <summary>
+    /// The temporary folder written files go to (rule 4: never the project), one folder per run, so two runs at once that write a file
+    /// of the same name do not empty each other's; a run's folder older than a week is removed when another one writes.
+    /// </summary>
     public static string OutputDirectory { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kmila-textio");
 
     /// <summary>
@@ -49,7 +52,7 @@ public static class TextioFiles
     /// <summary>The bytes one confined run may write in all (<see cref="ConfinedSwitch"/>).</summary>
     public const long ConfinedWriteLimit = 8L * 1024 * 1024;
 
-    /// <summary>Where confined runs write, one folder each; a folder older than an hour is removed when a run starts.</summary>
+    /// <summary>Where confined runs write, one folder each; a folder older than an hour is removed when another run writes.</summary>
     public static string ConfinedOutputRoot { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kmila-textio-runs");
 
     private static bool Confined => AppContext.TryGetSwitch(ConfinedSwitch, out bool on) && on;
@@ -74,7 +77,7 @@ public static class TextioFiles
         state.OpenFiles.Clear();
         state.WrittenFiles.Clear();
         state.Written = 0;
-        if (Confined) state.OutputDirectory = NewConfinedFolder();
+        state.OutputDirectory = null;   // its folder is made when it first writes
         foreach (var (file, open) in ctx.Design.TextioDeclared) Open(run, file, open.Path, open.Mode, 0);
     }
 
@@ -91,13 +94,13 @@ public static class TextioFiles
         if (mode != Mode.Read)
         {
             var written = state.WrittenFiles;
-            f.WrittenTo = WritePath(state.OutputDirectory ?? OutputDirectory, path);
+            f.WrittenTo = WritePath(state.OutputDirectory ??= NewRunFolder(), path);
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(f.WrittenTo)!);
             if (mode == Mode.Write || !written.ContainsKey(path)) File.WriteAllText(f.WrittenTo, string.Empty);
             if (!written.ContainsKey(path))
-                run.Reports.Emit(state.OutputDirectory is null
-                    ? $"kmila: file \"{path}\" of \"{file.Name}\" is written to {f.WrittenTo} (outside the project)"
-                    : $"kmila: file \"{path}\" of \"{file.Name}\" is written to a folder of this run (outside the project)", severity: null, line);
+                run.Reports.Emit(Confined
+                    ? $"kmila: file \"{path}\" of \"{file.Name}\" is written to a folder of this run (outside the project)"
+                    : $"kmila: file \"{path}\" of \"{file.Name}\" is written to {f.WrittenTo} (outside the project)", severity: null, line);
             written[path] = f.WrittenTo;
         }
         state.OpenFiles.AddOrUpdate(file, f);
@@ -121,11 +124,14 @@ public static class TextioFiles
         return full.StartsWith(withSeparator, StringComparison.Ordinal);
     }
 
-    // A new folder for one confined run; folders of runs older than an hour go (no run outlives that on a server that confines).
-    private static string NewConfinedFolder()
+    // A new folder for what one run writes. Folders of older runs go: after an hour when confined (no run outlives that on a server
+    // that confines), else after a week (the user may still want the file the run named). Only folders this method made: their
+    // names are GUIDs.
+    private static string NewRunFolder()
     {
-        var root = Directory.CreateDirectory(ConfinedOutputRoot);
-        foreach (var old in root.EnumerateDirectories().Where(d => d.CreationTimeUtc < DateTime.UtcNow.AddHours(-1)))
+        var root = Directory.CreateDirectory(Confined ? ConfinedOutputRoot : OutputDirectory);
+        var oldest = DateTime.UtcNow - (Confined ? TimeSpan.FromHours(1) : TimeSpan.FromDays(7));
+        foreach (var old in root.EnumerateDirectories().Where(d => d.CreationTimeUtc < oldest && Guid.TryParseExact(d.Name, "N", out _)))
         {
             try { old.Delete(recursive: true); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -188,7 +194,7 @@ public static class TextioFiles
     {
         var f = Opened(ctx, file, line, Mode.Write);
         var state = ctx.Simulation.FrontEnd<TextioRunState>();
-        if (state.OutputDirectory is not null && (state.Written += text.Length + 1) > ConfinedWriteLimit)
+        if (Confined && (state.Written += text.Length + 1) > ConfinedWriteLimit)
             throw new SimulationRuntimeException(
                 $"writeline on \"{file.Name}\": this run already wrote {ConfinedWriteLimit / (1024 * 1024)} MiB, all a run may write here", line);
         File.AppendAllText(f.WrittenTo!, text + "\n");
@@ -284,7 +290,7 @@ internal sealed class TextioRunState
     /// <summary>The files open now (by their file object).</summary>
     public System.Runtime.CompilerServices.ConditionalWeakTable<Variable, TextioFiles.OpenFile> OpenFiles { get; } = new();
 
-    /// <summary>The folder of this confined run (<see cref="TextioFiles.ConfinedSwitch"/>); null when not confined.</summary>
+    /// <summary>The folder of this run's written files; null until it writes one.</summary>
     public string? OutputDirectory { get; set; }
 
     /// <summary>The characters this confined run wrote so far (its limit is <see cref="TextioFiles.ConfinedWriteLimit"/>).</summary>
