@@ -445,6 +445,12 @@ public class PackageRegistry
     public bool IsDeclaredName(string name) =>
         !string.IsNullOrEmpty(name) && _declaredNames.Contains(name);
 
+    // Identifier(s) before a ':' that is not ':='. It reads whole sources (the IEEE packages too), so it is compiled; it backtracks
+    // quadratically inside a long run of word characters, so it runs under RegexLimits.
+    private static readonly System.Text.RegularExpressions.Regex DeclaredNamesRe = new(
+        @"([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*:(?!=)",
+        System.Text.RegularExpressions.RegexOptions.Compiled, RegexLimits.Timeout);
+
     /// <summary>
     /// v1.17.0 (P3): scan one source file's text for declaration positions and
     /// record every declared identifier in <see cref="_declaredNames"/>. The scan
@@ -457,12 +463,6 @@ public class PackageRegistry
     /// genuinely-undeclared identifier (which appears in no declaration position)
     /// is still caught.
     /// </summary>
-    // Identifier(s) before a ':' that is not ':='. It reads whole sources (the IEEE packages too), so it is compiled; it backtracks
-    // quadratically inside a long run of word characters, so it runs under RegexLimits.
-    private static readonly System.Text.RegularExpressions.Regex DeclaredNamesRe = new(
-        @"([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*:(?!=)",
-        System.Text.RegularExpressions.RegexOptions.Compiled, RegexLimits.Timeout);
-
     public void RegisterDeclaredNamesFromSource(string source)
     {
         if (string.IsNullOrEmpty(source)) return;
