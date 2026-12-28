@@ -127,24 +127,20 @@ public sealed class DesignContext : Interpreter.Ir.IrRuntime
     /// Until the result is disposed, <see cref="SourceText"/> reads each file once: the sources do not change under one load. Afterwards
     /// the texts are let go, and a later read of the same load (a parse of an edited file) sees the file as it is then.
     /// </summary>
-    public IDisposable ReadEachSourceOnce() => new SourceTexts(this);
+    public IDisposable ReadEachSourceOnce()
+    {
+        _sourceTexts = new(StringComparer.Ordinal);
+        return new SourceTexts(this);
+    }
 
     /// <summary>How many times this load read a source file from disk.</summary>
     internal int SourceReads { get; private set; }
 
     private Dictionary<string, string>? _sourceTexts;
 
-    private sealed class SourceTexts : IDisposable
+    private sealed class SourceTexts(DesignContext load) : IDisposable
     {
-        private readonly DesignContext _load;
-
-        public SourceTexts(DesignContext load)
-        {
-            _load = load;
-            load._sourceTexts = new(StringComparer.Ordinal);
-        }
-
-        public void Dispose() => _load._sourceTexts = null;
+        public void Dispose() => load._sourceTexts = null;
     }
 
     /// <summary>The load's last analysis of its sources, by their names, sizes and write times (<see cref="DesignLibrary.Scan"/>).</summary>
